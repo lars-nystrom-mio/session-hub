@@ -1,4 +1,7 @@
-// Colors and fonts, in one place.
+// Colors, sizes and the small parts that everything is built of. They come from the layout in docs/design, at the size
+// that it was chosen in: 110% of its own numbers.
+import { ScrollView } from "std-widgets.slint";
+
 export global Look {
     out property <color> bg: #1b1d21;
     out property <color> side: #15171a;
@@ -6,18 +9,178 @@ export global Look {
     out property <color> line: #34383f;
     out property <color> text: #e6e6e3;
     out property <color> dim: #a3a7ae;
+    out property <color> rail: #7d828b;
     out property <color> accent: #8ab4f8;
     out property <color> warn: #f2b84b;
+    out property <color> warn-bg: #332c1c;
     out property <color> good: #7fd19b;
     out property <color> bad: #f28b82;
+    out property <color> bad-bg: #35252a;
     out property <color> hover: #2a2e35;
-    out property <color> selected: #34383f;
+    out property <color> selected: #2f343c;
     out property <color> selection: #3d5a80;
+    out property <color> edge: #4a505a;
     out property <color> person: #2a3340;
+    // What Claude does on its way.
+    out property <color> step: #22252a;
     // Between sessions.
-    out property <color> letter: #b9a9e8;
-    out property <color> letter-bg: #25232f;
+    out property <color> letter: #2d2a3a;
     out property <color> added: #1f3d2b;
     out property <color> removed: #46272a;
+
+    out property <length> size: 15.4px;
+    out property <length> small: 13.8px;
+    out property <length> tiny: 12.6px;
+    out property <length> code: 14px;
+    // The conversation and the message box.
+    out property <length> column: 792px;
+    out property <length> margin: 22px;
+
+    in property <string> font: "Segoe UI";
     in property <string> mono: "Consolas";
+}
+
+export component Chevron inherits Rectangle {
+    in property <bool> open;
+    width: 11px;
+    height: 11px;
+    Path {
+        width: 14px;
+        height: 14px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.open ? "M 1.5 3 L 5 7 L 8.5 3" : "M 3 1.5 L 7 5 L 3 8.5";
+        stroke: Look.dim;
+        stroke-width: 1.7px;
+    }
+}
+
+// Named after the standard one, which it replaces.
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> chosen;
+    in property <bool> enabled: true;
+    callback clicked();
+    min-width: label.preferred-width + 30px;
+    preferred-width: self.min-width;
+    height: 37px;
+    vertical-stretch: 0;
+    border-radius: 6.6px;
+    border-width: 1px;
+    property <color> face: !root.enabled ? #3a3f48 : root.primary ? (touch.has-hover ? #a9c8fa : Look.accent) : root.chosen ? Look.selection : touch.has-hover ? #3a3f48 : Look.selected;
+    background: root.face;
+    border-color: focus.has-focus && root.primary ? Look.text : focus.has-focus || root.chosen ? Look.accent : root.primary || !root.enabled ? root.face : Look.edge;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    label := Text {
+        text: root.text;
+        color: !root.enabled ? Look.dim : root.primary ? Look.side : Look.text;
+        font-size: Look.size;
+        font-weight: root.primary ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Something to write in, of one line or several.
+export component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    in property <bool> single-line: true;
+    // The height that all of the text takes.
+    out property <length> wanted: input.preferred-height + 24px;
+    callback edited(string);
+    callback accepted();
+    callback key-pressed(KeyEvent) -> EventResult;
+    key-pressed(e) => { reject }
+    public function set-cursor-at-end() {
+        input.set-selection-offsets(1000000, 1000000);
+    }
+    forward-focus: input;
+    min-width: 80px;
+    preferred-height: root.single-line ? 41px : root.wanted;
+    min-height: root.single-line ? 41px : 0px;
+    vertical-stretch: 0;
+    horizontal-stretch: 1;
+    border-radius: 8.8px;
+    border-width: 1px;
+    border-color: input.has-focus ? Look.accent : Look.edge;
+    background: Look.card;
+    accessible-role: text-input;
+    accessible-value <=> root.text;
+    accessible-placeholder-text: root.placeholder;
+    accessible-enabled: root.enabled;
+    accessible-action-set-value(v) => { root.text = v; root.edited(v); }
+
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "Cut"; enabled: input.has-selection; activated => { input.cut(); } }
+            MenuItem { title: "Copy"; enabled: input.has-selection; activated => { input.copy(); } }
+            MenuItem { title: "Paste"; activated => { input.paste(); } }
+            MenuItem { title: "Select all"; activated => { input.select-all(); } }
+        }
+        scroll := ScrollView {
+            x: 14px;
+            y: root.single-line ? 10px : 12.5px;
+            width: parent.width - 18px;
+            height: parent.height - 2 * self.y;
+            content-width: root.single-line ? max(self.visible-width, input.preferred-width + 2px) : self.visible-width;
+            content-height: max(self.visible-height, input.preferred-height);
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            input := TextInput {
+                color: Look.text;
+                font-size: Look.size;
+                enabled: root.enabled;
+                single-line: root.single-line;
+                wrap: root.single-line ? no-wrap : word-wrap;
+                selection-background-color: Look.selection;
+                accessible-role: none;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(); }
+                key-pressed(e) => { root.key-pressed(e) }
+                cursor-position-changed(at) => {
+                    if (at.x + scroll.content-x < 0px) {
+                        scroll.content-x = -at.x;
+                    } else if (at.x + scroll.content-x > scroll.visible-width - 2px) {
+                        scroll.content-x = scroll.visible-width - 2px - at.x;
+                    }
+                    if (at.y + scroll.content-y < 0px) {
+                        scroll.content-y = -at.y;
+                    } else if (at.y + scroll.content-y > scroll.visible-height - 21px) {
+                        scroll.content-y = min(0px, scroll.visible-height - 21px - at.y);
+                    }
+                }
+            }
+        }
+    }
+    if root.text == "" && input.preedit-text == "": Text {
+        x: 14px;
+        y: scroll.y;
+        width: parent.width - 26px;
+        text: root.placeholder;
+        color: Look.dim;
+        font-size: Look.size;
+        overflow: elide;
+        accessible-role: none;
+    }
 }

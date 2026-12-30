@@ -4,6 +4,8 @@ Newest first. Add a line when something is settled that a later reader would oth
 
 | Date | Decision | Why |
 | --- | --- | --- |
+| 2026-12-31 | The window is compared with the chosen layout by a tool, `tools/look.mjs`, at every change. | The first build had drifted from the layout, and nobody saw it before the person who had chosen it. |
+| 2026-12-31 | Steps between answers are folded to one line, in all sessions, and long output shows ten lines. | Every command on its own line hid the conversation. |
 | 2026-12-30 | An orchestrator can span several repositories. It starts with a main one, and more can be added later. | Work crosses repositories at times, and this is harder to add afterwards. |
 | 2026-12-30 | Orchestrators and their sessions in a list on the left with "Needs you" on top, the conversation in the middle, and the plan in a panel to its right that can be hidden. [Mockup](https://claude.ai/artifact/6mYwgg339o6xW99xjz4Lsx#play-Beside). | The plan stays visible while talking to the orchestrator. The conversation gets narrower. The other choices were the plan as its own view, and all plans first. |
 | 2026-12-30 | The app has its own repository. | Another language than session-board and almost no shared code. session-board stays usable until the switch. |

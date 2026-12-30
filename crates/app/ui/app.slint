@@ -1,5 +1,4 @@
-import { TextEdit, Button } from "std-widgets.slint";
-import { Look } from "look.slint";
+import { Look, Button, Field } from "look.slint";
 import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line } from "conversation.slint";
 import { NeedCard, NeedsPage, NeedView, Question, Choice } from "needs.slint";
 import { NewOrchestrator, Settings, Setup } from "setup.slint";
@@ -8,7 +7,7 @@ import { CommandMenu, Hit } from "menu.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
 export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart }
 
-// The layout is in docs/decisions.md.
+// The layout is in docs/design.
 export component App inherits Window {
     in property <string> version;
     in property <bool> claude-missing;
@@ -43,6 +42,9 @@ export component App inherits Window {
     // The session that is shown.
     in property <string> name;
     in property <string> about;
+    // The name of its orchestrator, if it has one.
+    in property <string> under;
+    callback show-parent();
     in property <bool> busy;
     in property <bool> in-terminal;
     callback interrupt();
@@ -87,8 +89,8 @@ export component App inherits Window {
     in property <string> plan-title;
     in property <string> plan-tally;
     in property <[PlanRow]> plan-items;
-    in property <int> plan-lanes;
     in property <[PlanRow]> plan-others;
+    in property <string> plan-others-are;
     in property <NeedView> go;
 
     // The message box.
@@ -102,20 +104,27 @@ export component App inherits Window {
     in property <bool> menu-looking;
 
     title: "Session hub";
-    preferred-width: 1280px;
-    preferred-height: 820px;
+    preferred-width: 1440px;
+    preferred-height: 900px;
     min-width: 1000px;
     min-height: 400px;
     background: Look.bg;
+    default-font-family: Look.font;
+    default-font-size: Look.size;
 
     VerticalLayout {
+        // With a place of its own, so that something inside may depend on the height of the window.
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
         if !root.connected: Rectangle {
             height: 30px;
             background: Look.card;
             Text {
                 text: "Connecting to the hub. What you write stays here meanwhile.";
                 color: Look.warn;
-                font-size: 13px;
+                font-size: Look.size;
             }
         }
         if root.costs != "": Rectangle {
@@ -125,7 +134,7 @@ export component App inherits Window {
                 Text {
                     text: root.costs;
                     color: Look.text;
-                    font-size: 13px;
+                    font-size: Look.size;
                     font-weight: 700;
                     wrap: word-wrap;
                     horizontal-alignment: center;
@@ -135,11 +144,11 @@ export component App inherits Window {
         HorizontalLayout {
             vertical-stretch: 1;
             SessionList {
-                width: 270px;
+                width: 321px;
                 sessions: root.sessions;
                 account: root.account;
                 signed-in-as: root.signed-in-as;
-                selected: root.needs-open ? "" : root.selected;
+                selected: root.needs-open || root.making ? "" : root.selected;
                 needs: root.needs.length;
                 needs-shown: root.needs-open;
                 show-needs => { root.making = false; root.needs-open = true; }
@@ -161,7 +170,7 @@ export component App inherits Window {
                     Text {
                         text: root.claude-missing ? "Claude Code was not found on PATH. Install it to start." : "No orchestrators yet.";
                         color: root.claude-missing ? Look.warn : Look.dim;
-                        font-size: 14px;
+                        font-size: Look.size;
                         horizontal-alignment: center;
                     }
                 }
@@ -193,35 +202,48 @@ export component App inherits Window {
                 VerticalLayout {
                     visible: root.sessions.length > 0 && !root.making && !root.needs-open;
                     Rectangle {
-                        height: 52px;
+                        height: 63px;
                         HorizontalLayout {
-                            padding-left: 20px;
-                            padding-right: 16px;
-                            spacing: 12px;
+                            padding-left: Look.margin;
+                            padding-right: Look.margin;
+                            spacing: 9px;
                             VerticalLayout {
                                 alignment: center;
                                 horizontal-stretch: 1;
                                 min-width: 90px;
-                                Text { text: root.name; color: Look.text; font-size: 15px; font-weight: 700; overflow: elide; }
-                                Text { text: root.about; color: Look.dim; font-size: 12px; overflow: elide; }
+                                Text { text: root.name; color: Look.text; font-size: 16.5px; font-weight: 700; overflow: elide; }
+                                Rectangle { height: 3px; }
+                                HorizontalLayout {
+                                    spacing: 9px;
+                                    if root.under != "": back := Text {
+                                        text: "Back to " + root.under;
+                                        color: Look.accent;
+                                        font-size: Look.small;
+                                        accessible-role: button;
+                                        accessible-action-default => { root.show-parent(); }
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.show-parent(); } }
+                                    }
+                                    Text { text: root.about; color: Look.dim; font-size: Look.small; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+                                }
+                            }
+                            if root.busy: VerticalLayout {
+                                alignment: center;
+                                Button { text: "Interrupt"; clicked => { root.interrupt(); } }
                             }
                             VerticalLayout {
                                 alignment: center;
                                 Button {
-                                    text: root.runs-with + (root.settings-open ? "  ▴" : "  ▾");
+                                    text: root.runs-with;
+                                    chosen: root.settings-open;
                                     clicked => { root.settings-open = !root.settings-open; }
                                 }
                             }
                             if root.orchestrator: VerticalLayout {
                                 alignment: center;
                                 Button {
-                                    text: root.plan-open ? "Hide plan" : "Show plan";
+                                    text: root.plan-open ? "Hide the plan" : "Show the plan";
                                     clicked => { root.show-plan(!root.plan-open); }
                                 }
-                            }
-                            if root.busy: VerticalLayout {
-                                alignment: center;
-                                Button { text: "Interrupt"; clicked => { root.interrupt(); } }
                             }
                         }
                         Rectangle { y: parent.height - 1px; height: 1px; background: Look.line; }
@@ -242,131 +264,130 @@ export component App inherits Window {
                         remove-repo(i) => { root.remove-repo(i); }
                         set-put-away(away) => { root.set-put-away(away); }
                     }
-                    conversation := Conversation {
-                        vertical-stretch: 1;
-                        rows: root.rows;
-                        when-empty: "Nothing here yet.";
-                        toggle(i) => { root.toggle(i); }
-                        link(url) => { root.link(url); }
-                        text-to-copy(i, whole) => { root.text-to-copy(i, whole) }
-                    }
-                    if root.need.id != "": HorizontalLayout {
-                        vertical-stretch: 0;
-                        padding-left: 14px;
-                        padding-right: 14px;
-                        padding-top: 8px;
-                        NeedCard {
-                            need: root.need;
-                            allow => { root.allow(root.need.id); }
-                            refuse => { root.refuse(root.need.id); }
-                            submit => { root.submit(root.need.id); }
-                            pick(q, o) => { root.pick(root.need.id, q, o); }
-                            write(q, text) => { root.write(root.need.id, q, text); }
-                        }
-                    }
-                    if root.problem != "": HorizontalLayout {
-                        padding-left: 20px;
-                        padding-right: 20px;
-                        padding-top: 6px;
-                        Text { text: root.problem; color: Look.bad; font-size: 13px; wrap: word-wrap; }
-                    }
-                    menu := CommandMenu {
-                        hits: root.menu;
-                        looking: root.menu-looking;
-                        fill(text) => {
-                            root.draft = text;
-                            input.set-selection-offsets(10000, 10000);
-                            input.focus();
-                        }
-                        run(text) => {
-                            root.draft = text;
-                            root.send(text);
-                        }
-                    }
-                    if root.in-terminal: HorizontalLayout {
-                        padding: 14px;
-                        padding-left: 20px;
-                        spacing: 12px;
-                        Text {
-                            text: "This conversation is open in a terminal. When you have ended it there with /exit, take it back and go on here.";
-                            color: Look.dim;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            Button { text: "Take it back"; primary: true; clicked => { root.from-terminal(); } }
-                        }
-                    }
                     HorizontalLayout {
-                        visible: !root.in-terminal;
-                        height: root.in-terminal ? 0px : self.preferred-height;
-                        padding: 10px;
-                        padding-left: 14px;
-                        padding-right: 14px;
-                        spacing: 8px;
-                        // The box can't ask for its own text's height.
-                        Rectangle {
-                            width: 0px;
-                            clip: true;
-                            measure := Text {
-                                width: input.width - 24px;
-                                text: root.draft;
-                                font-size: 14px;
-                                wrap: word-wrap;
-                            }
-                        }
-                        input := TextEdit {
-                            horizontal-stretch: 1;
-                            // Grows with the text, up to a point.
-                            height: clamp(measure.preferred-height + 36px, 58px, 260px);
-                            font-size: 14px;
-                            enabled: !root.in-terminal;
-                            text <=> root.draft;
-                            placeholder-text: "Enter sends, Shift+Enter makes a new line";
-                            key-pressed(e) => {
-                                if (menu.key(e, self.text) == EventResult.accept) {
-                                    return accept;
-                                }
-                                if (e.text == Key.Return && !e.modifiers.shift) {
-                                    root.send(self.text);
-                                    return accept;
-                                }
-                                if (e.text == Key.Escape && root.busy) {
-                                    root.interrupt();
-                                    return accept;
-                                }
-                                reject
-                            }
-                        }
+                        vertical-stretch: 1;
                         VerticalLayout {
-                            alignment: end;
-                            Button {
-                                text: root.sending ? "Sending" : "Send";
-                                primary: true;
-                                enabled: !root.sending && root.draft != "" && !root.in-terminal;
-                                clicked => { root.send(root.draft); }
+                            horizontal-stretch: 1;
+                            conversation := Conversation {
+                                vertical-stretch: 1;
+                                rows: root.rows;
+                                when-empty: "Nothing here yet.";
+                                toggle(i) => { root.toggle(i); }
+                                link(url) => { root.link(url); }
+                                text-to-copy(i, whole) => { root.text-to-copy(i, whole) }
                             }
+                            if root.need.id != "": HorizontalLayout {
+                                vertical-stretch: 0;
+                                padding-left: Look.margin;
+                                padding-right: Look.margin;
+                                padding-top: 8px;
+                                padding-bottom: 13px;
+                                NeedCard {
+                                    max-width: Look.column;
+                                    horizontal-stretch: 1000;
+                                    need: root.need;
+                                    // Leaves the message box and some of the conversation in a low window.
+                                    room: clamp(root.height - 400px, 90px, 380px);
+                                    allow => { root.allow(root.need.id); }
+                                    refuse => { root.refuse(root.need.id); }
+                                    submit => { root.submit(root.need.id); }
+                                    pick(q, o) => { root.pick(root.need.id, q, o); }
+                                    write(q, text) => { root.write(root.need.id, q, text); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if root.problem != "": HorizontalLayout {
+                                padding-left: Look.margin;
+                                padding-right: Look.margin;
+                                padding-bottom: 7px;
+                                Text { text: root.problem; color: Look.bad; font-size: Look.size; wrap: word-wrap; }
+                            }
+                            menu := CommandMenu {
+                                hits: root.menu;
+                                looking: root.menu-looking;
+                                fill(text) => {
+                                    root.draft = text;
+                                    input.set-cursor-at-end();
+                                    input.focus();
+                                }
+                                run(text) => {
+                                    root.draft = text;
+                                    root.send(text);
+                                }
+                            }
+                            if root.in-terminal: HorizontalLayout {
+                                padding: 14px;
+                                padding-left: Look.margin;
+                                spacing: 12px;
+                                Text {
+                                    text: "This conversation is open in a terminal. When you have ended it there with /exit, take it back and go on here.";
+                                    color: Look.dim;
+                                    font-size: Look.size;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Button { text: "Take it back"; primary: true; clicked => { root.from-terminal(); } }
+                                }
+                            }
+                            composer := Rectangle {
+                                visible: !root.in-terminal;
+                                height: root.in-terminal ? 0px : input.height + 17.6px;
+                                input := Field {
+                                    x: Look.margin;
+                                    y: 0px;
+                                    width: min(Look.column, parent.width - 2 * Look.margin) - send.width - 9px;
+                                    // Grows with the text, up to a point.
+                                    height: clamp(self.wanted, 69px, 290px);
+                                    single-line: false;
+                                    enabled: !root.in-terminal;
+                                    text <=> root.draft;
+                                    placeholder: root.orchestrator ? "Write to the orchestrator" : "Write to this session";
+                                    key-pressed(e) => {
+                                        if (menu.key(e, self.text) == EventResult.accept) {
+                                            return accept;
+                                        }
+                                        if (e.text == Key.Return && !e.modifiers.shift) {
+                                            root.send(self.text);
+                                            return accept;
+                                        }
+                                        if (e.text == Key.Escape && root.busy) {
+                                            root.interrupt();
+                                            return accept;
+                                        }
+                                        reject
+                                    }
+                                }
+                                send := Button {
+                                    x: input.x + input.width + 9px;
+                                    y: input.height - self.height;
+                                    width: self.min-width;
+                                    text: root.sending ? "Sending" : "Send";
+                                    primary: true;
+                                    enabled: !root.sending && !root.in-terminal;
+                                    clicked => { root.send(root.draft); }
+                                }
+                            }
+                        }
+                        if root.orchestrator && root.plan-open: PlanPanel {
+                            horizontal-stretch: 0;
+                            min-width: 280px;
+                            preferred-width: 462px;
+                            max-width: 462px;
+                            title: root.plan-title;
+                            tally: root.plan-tally;
+                            items: root.plan-items;
+                            others: root.plan-others;
+                            others-are: root.plan-others-are;
+                            go: root.go;
+                            open(id) => { root.choose(id); input.focus(); }
+                            submit(id) => { root.submit(id); }
+                            write(id, q, text) => { root.write(id, q, text); }
                         }
                     }
                 }
-            }
-            if root.orchestrator && root.plan-open && root.sessions.length > 0 && !root.making && !root.needs-open: PlanPanel {
-                horizontal-stretch: 0;
-                min-width: 250px;
-                preferred-width: 320px;
-                max-width: 320px;
-                title: root.plan-title;
-                tally: root.plan-tally;
-                items: root.plan-items;
-                lanes: root.plan-lanes;
-                others: root.plan-others;
-                go: root.go;
-                open(id) => { root.choose(id); input.focus(); }
-                submit(id) => { root.submit(id); }
-                write(id, q, text) => { root.write(id, q, text); }
             }
         }
     }

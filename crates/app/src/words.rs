@@ -1,5 +1,6 @@
 //! Tool calls and messages between sessions, said in a few words for the line they fold to.
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// What a tool call does. `text` is what `describe_tool` made of its input.
 pub fn of_call(name: &str, text: &str) -> String {
@@ -26,6 +27,71 @@ pub fn of_call(name: &str, text: &str) -> String {
             Some(tool) => of_hub_call(tool, &input),
             None => of_other_call(name, &input),
         },
+    }
+}
+
+/// Whether a call only matters to Claude, and not to somebody who follows the work.
+pub fn is_step(name: &str) -> bool {
+    match name.strip_prefix("mcp__hub__") {
+        Some(tool) => !matches!(tool, "start_session" | "message_session" | "report"),
+        None => !matches!(name, "AskUserQuestion" | "ExitPlanMode"),
+    }
+}
+
+/// What some steps did together, such as "Read 3 files, ran 2 commands". Each is a call's name and text.
+pub fn of_steps<'a>(steps: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    let (mut read, mut changed) = (HashSet::new(), HashSet::new());
+    let (mut searched, mut ran, mut agents, mut other) = (0, 0, 0, 0);
+    let (mut looked, mut planned) = (false, false);
+    let mut skills = vec![];
+    for (name, text) in steps {
+        match name {
+            "Read" => drop(read.insert(text)),
+            "Edit" | "Write" | "NotebookEdit" => drop(changed.insert(text.lines().next())),
+            "Glob" | "Grep" | "WebSearch" => searched += 1,
+            "Bash" | "PowerShell" => ran += 1,
+            "Agent" | "Task" => agents += 1,
+            "Skill" => skills.push(of_call(name, text)),
+            "mcp__hub__list_sessions" | "mcp__hub__read_session" => looked = true,
+            "mcp__hub__plan" => planned = true,
+            _ => other += 1,
+        }
+    }
+    let count = |n: usize, does: &str, one: &str, more: &str| match n {
+        0 => None,
+        1 => Some(format!("{does} {one}")),
+        _ => Some(format!("{does} {n} {more}")),
+    };
+    let mut parts = skills;
+    parts.extend(looked.then(|| "Looked at its sessions".into()));
+    parts.extend(count(read.len(), "Read", "a file", "files"));
+    parts.extend(count(searched, "Searched", "once", "times"));
+    parts.extend(count(changed.len(), "Changed", "a file", "files"));
+    parts.extend(count(ran, "Ran", "a command", "commands"));
+    parts.extend(count(agents, "Used", "a helper", "helpers"));
+    parts.extend(count(other, "Used", "a tool", "tools"));
+    parts.extend(planned.then(|| "Updated its plan".into()));
+    for p in parts.iter_mut().skip(1) {
+        if let Some(first) = p.get_mut(..1) {
+            first.make_ascii_lowercase();
+        }
+    }
+    parts.join(", ")
+}
+
+/// What a step under way does, in plain words.
+pub fn of_running(name: &str, text: &str) -> String {
+    let path = text.lines().next().unwrap_or("");
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    match name {
+        "Read" => format!("Reading {file}"),
+        "Edit" | "Write" => format!("Changing {file}"),
+        "Glob" | "Grep" => "Searching".into(),
+        "WebSearch" => "Searching the web".into(),
+        "WebFetch" => "Reading a web page".into(),
+        "Bash" | "PowerShell" => "Running a command".into(),
+        "Agent" | "Task" => "Waiting for a helper".into(),
+        _ => "Using a tool".into(),
     }
 }
 
@@ -88,11 +154,19 @@ fn of_other_call(name: &str, input: &Value) -> String {
 
 /// A session's last report, for its line in the list.
 pub fn of_report(kind: &str, summary: &str) -> String {
-    let mut kind = kind_in_words(kind);
+    format!("{}: {}", of_kind(kind), first_line(summary))
+}
+
+/// A kind of report, as the beginning of a line.
+pub fn of_kind(kind: &str) -> String {
+    let mut kind = match kind {
+        "PR" => "pull request open".into(),
+        k => kind_in_words(k),
+    };
     if let Some(first) = kind.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    format!("{kind}: {}", first_line(summary))
+    kind
 }
 
 /// The kinds of report are the ones the delivery skills use.
@@ -177,6 +251,25 @@ mod tests {
             call("Agent", json!({"description":"Look"})),
             "Used Agent: Look"
         );
+    }
+
+    #[test]
+    fn steps_together() {
+        let steps = [
+            ("Bash", "ls"),
+            ("Read", "/a"),
+            ("Read", "/b"),
+            ("Read", "/a"),
+            ("Edit", "/a\n-x\n+y"),
+            ("Grep", "{}"),
+            ("mcp__hub__plan", "{}"),
+        ];
+        assert_eq!(
+            of_steps(steps.into_iter()),
+            "Read 2 files, searched once, changed a file, ran a command, updated its plan"
+        );
+        assert!(is_step("Bash") && !is_step("mcp__hub__report"));
+        assert_eq!(of_running("Read", "C:\\a\\b.rs"), "Reading b.rs");
     }
 
     #[test]
