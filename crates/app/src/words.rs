@@ -42,7 +42,7 @@ pub fn is_step(name: &str) -> bool {
 pub fn of_steps<'a>(steps: impl Iterator<Item = (&'a str, &'a str)>) -> String {
     let (mut read, mut changed) = (HashSet::new(), HashSet::new());
     let (mut searched, mut ran, mut agents, mut other) = (0, 0, 0, 0);
-    let (mut looked, mut planned) = (false, false);
+    let (mut looked, mut planned, mut listed) = (false, false, false);
     let mut skills = vec![];
     for (name, text) in steps {
         match name {
@@ -54,6 +54,8 @@ pub fn of_steps<'a>(steps: impl Iterator<Item = (&'a str, &'a str)>) -> String {
             "Skill" => skills.push(of_call(name, text)),
             "mcp__hub__list_sessions" | "mcp__hub__read_session" => looked = true,
             "mcp__hub__plan" => planned = true,
+            // The list itself stands above the conversation.
+            "mcp__hub__steps" => listed = true,
             _ => other += 1,
         }
     }
@@ -71,6 +73,9 @@ pub fn of_steps<'a>(steps: impl Iterator<Item = (&'a str, &'a str)>) -> String {
     parts.extend(count(agents, "Used", "a helper", "helpers"));
     parts.extend(count(other, "Used", "a tool", "tools"));
     parts.extend(planned.then(|| "Updated its plan".into()));
+    if parts.is_empty() && listed {
+        parts.push("Updated its steps".into());
+    }
     for p in parts.iter_mut().skip(1) {
         if let Some(first) = p.get_mut(..1) {
             first.make_ascii_lowercase();
@@ -124,6 +129,7 @@ fn of_hub_call(tool: &str, input: &Value) -> String {
         "message_session" => format!("Wrote to {}: {}", s("name"), first_line(s("text"))),
         "plan" if input["clear"] == true => "Cleared its plan".into(),
         "plan" => "Updated its plan".into(),
+        "steps" => "Updated its steps".into(),
         "read_session" => format!("Read what {} has done", s("name")),
         "list_sessions" => "Looked at its sessions".into(),
         "report" => {

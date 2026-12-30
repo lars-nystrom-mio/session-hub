@@ -4,6 +4,7 @@ use hub_core::commands::Command;
 use hub_core::conversation::{Item, Kind, describe_tool};
 use hub_core::plan::{Gate, Plan};
 use hub_core::session::{Mode, Need, Reported, Role, Session, Setup, State};
+use hub_core::steps::{Progress, Step};
 use serde_json::{Value, json};
 
 pub struct Sample {
@@ -27,6 +28,25 @@ pub fn account() -> Account {
     }
 }
 
+/// Long, and with one that takes several lines.
+const VAT_STEPS: [&str; 14] = [
+    "Read the price code",
+    "Find every rounding",
+    "Write down the rules",
+    "Round per row",
+    "Round the total",
+    "Move old orders",
+    "Compare the new totals with what the old code gave for last month's orders, and look at each one that differs \
+     by more than an öre to see which of the two is right",
+    "Fix what differs",
+    "Run the tests",
+    "Update the docs",
+    "Open the pull request",
+    "Watch the checks",
+    "Answer the review",
+    "Merge and clean up",
+];
+
 /// Items in the long conversation, which shows whether the window stays quick.
 const LONG: usize = 40_000;
 
@@ -46,7 +66,9 @@ pub fn samples() -> Vec<Sample> {
         )
         .needing(vec![permission(), change()])
         .on("webshop#1412"),
-        sample("1415-vat", Delivery, Some("checkout"), Working, vat()).on("webshop#1415"),
+        sample("1415-vat", Delivery, Some("checkout"), Working, vat())
+            .on("webshop#1415")
+            .at_step(6, &VAT_STEPS),
         sample(
             "why-slow-cart",
             Exploration,
@@ -127,8 +149,30 @@ pub fn layout() -> Vec<Sample> {
         .reporting("DONE", "Pull request 102 is merged"),
         sample("97", Delivery, runs, Waiting, end_time())
             .on("session-board#97")
+            .at_step(
+                3,
+                &[
+                    "Read how run files are listed",
+                    "Keep runs without an end time",
+                    "Add tests and run them",
+                    "Settle how long they stay",
+                    "Open the pull request",
+                    "Watch the checks",
+                    "Merge and clean up",
+                ],
+            )
             .needing(vec![ask("l1", "AskUserQuestion", how_long, 2)]),
-        one("99", Delivery, runs, Working, "Running the tests.").on("session-board#99"),
+        one("99", Delivery, runs, Working, "Running the tests.")
+            .on("session-board#99")
+            .at_step(
+                2,
+                &[
+                    "Read the code",
+                    "Retire dead runs",
+                    "Run the tests",
+                    "Open the pull request",
+                ],
+            ),
         one(
             "Where do run files get their end time?",
             Exploration,
@@ -157,6 +201,16 @@ pub fn layout() -> Vec<Sample> {
         .needing(vec![ask("l2", "Bash", update, 3)]),
         one("232", Delivery, import, Working, "The CSV format is moved.")
             .on("orders-api#232")
+            .at_step(
+                2,
+                &[
+                    "Read the code",
+                    "Move the format",
+                    "Answer the review",
+                    "Merge",
+                    "Clean up",
+                ],
+            )
             .reporting("IN_REVIEW", "Pull request 88"),
         one(
             "Which formats use the old parser?",
@@ -343,6 +397,19 @@ impl Sample {
     }
     fn on(mut self, item: &str) -> Self {
         self.session.item = Some(item.into());
+        self
+    }
+    /// `done` steps, then the one that it is at.
+    fn at_step(mut self, done: usize, steps: &[&str]) -> Self {
+        let one = |(i, text): (usize, &&str)| Step {
+            text: (*text).into(),
+            state: match i {
+                _ if i < done => Progress::Done,
+                _ if i == done => Progress::Now,
+                _ => Progress::Todo,
+            },
+        };
+        self.session.steps = steps.iter().enumerate().map(one).collect();
         self
     }
     fn planning(mut self, plan: Plan) -> Self {

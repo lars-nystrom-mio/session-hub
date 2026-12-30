@@ -7,12 +7,14 @@ use crate::menu::Menu;
 use crate::needs::{Ask as Asked, Questions, asked_by};
 use crate::plan::{self, Row, Worker};
 use crate::rows::Conversation;
+use crate::steps::{self, Shown};
 use crate::{App, Light, NeedView, SessionRow, Setup as SetupView, link, needs, words};
 use hub::client::Event;
 use hub::terminal::InTerminal;
 use hub_core::account::{Account, Window as Period};
 use hub_core::conversation::{Item, Kind};
 use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
+use hub_core::steps::{now, progress};
 use hub_core::wire::{Answer, NewSession, Outcome, Request};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, TimerMode, VecModel, Weak};
 use std::cell::RefCell;
@@ -58,6 +60,8 @@ pub struct Window {
     to_open: Option<(String, InTerminal)>,
     /// The plan beside the conversation, and the sessions outside it.
     plan: (Vec<Row>, Vec<Row>),
+    /// How much of a session's list of steps is shown, where the person has chosen.
+    steps: HashMap<String, Shown>,
     kept: Kept,
     /// Where `kept` is saved.
     file: Option<PathBuf>,
@@ -96,6 +100,7 @@ impl Window {
             menu: Menu::default(),
             to_open: None,
             plan: Default::default(),
+            steps: HashMap::new(),
             kept,
             file,
         };
@@ -136,6 +141,10 @@ impl Window {
         app.on_to_terminal(|| with(Window::open_in_terminal));
         app.on_from_terminal(|| with(Window::take_back));
         app.on_show_plan(|open| with(|w| w.open_plan(open)));
+        app.on_fold_steps(|| {
+            with(|w| w.change_steps(|shown, open| shown.open = Some(!open)));
+        });
+        app.on_show_more_steps(|| with(|w| w.change_steps(|shown, _| shown.all = !shown.all)));
         app.on_allow(|id| with(|w| w.answer(&id, |_| Some(Answer::Allow))));
         app.on_refuse(|id| with(|w| w.answer(&id, |_| Some(Answer::Refuse))));
         app.on_submit(|id| with(|w| w.submit(&id)));
@@ -351,8 +360,38 @@ impl Window {
         app.set_for_sessions(setup_view(s.for_sessions.as_ref().unwrap_or(&s.setup)));
         let repos: Vec<SharedString> = all_repos(s).iter().map(|f| path_text(f)).collect();
         app.set_repos(ModelRc::new(VecModel::from(repos)));
+        self.show_steps();
         self.show_need();
         self.show_plan();
+    }
+
+    fn show_steps(&self) {
+        let Some(at) = self.find(&self.selected) else {
+            return;
+        };
+        let app = self.app.unwrap();
+        let steps = &self.entries[at].session.steps;
+        let shown = self.steps.get(&self.selected).copied().unwrap_or_default();
+        let (rows, more) = steps::rows(steps, shown);
+        // Only when it differs, so that it isn't drawn again for every change of the session.
+        if !app.get_steps().iter().eq(rows.iter().cloned()) {
+            app.set_steps(ModelRc::new(VecModel::from(rows)));
+        }
+        app.set_steps_more(more.into());
+        app.set_steps_open(steps::is_open(steps, shown));
+        app.set_steps_progress(progress(steps).unwrap_or_default().into());
+    }
+
+    /// `change` is also told whether the list is open.
+    fn change_steps(&mut self, change: impl Fn(&mut Shown, bool)) {
+        let Some(at) = self.find(&self.selected) else {
+            return;
+        };
+        let shown = self.steps.entry(self.selected.clone()).or_default();
+        let open = steps::is_open(&self.entries[at].session.steps, *shown);
+        change(shown, open);
+        self.show_steps();
+        self.grew(&self.selected);
     }
 
     /// Show the form, filled in as the last orchestrator was started.
@@ -1116,10 +1155,17 @@ fn state_in_words(e: &Entry) -> String {
     match e.session.state {
         State::Waiting if e.session.needs.first().is_some_and(Need::is_question) => "Asks you",
         State::Waiting => "Wants permission",
-        State::Working => match reported {
-            Some("IN_REVIEW") => "In review",
-            _ => "Working",
-        },
+        State::Working => {
+            let steps = &e.session.steps;
+            return match (reported, now(steps)) {
+                (Some("IN_REVIEW"), Some(at)) => {
+                    format!("In review, {} of {}", at + 1, steps.len())
+                }
+                (Some("IN_REVIEW"), None) => "In review".into(),
+                (_, Some(_)) => progress(steps).unwrap_or_default(),
+                _ => "Working".into(),
+            };
+        }
         State::Queued => "Waits for its turn",
         State::Terminal => "Open in a terminal",
         State::Idle | State::Stopped if e.failed => "Stopped by an error",
@@ -1150,6 +1196,8 @@ fn about(s: &Session) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_core::session::Reported;
+    use serde_json::json;
 
     fn entries() -> Vec<Entry> {
         let samples = crate::samples::samples().into_iter();
@@ -1196,6 +1244,25 @@ mod tests {
         assert_eq!(list(&all, &folded)[0].about, "1 running");
         all[2].session.state = State::Idle;
         assert_eq!(list(&all, &folded)[0].about, "Ready");
+    }
+
+    #[test]
+    fn a_working_session_says_which_step_it_is_at() {
+        let mut all = entries();
+        let e = &mut all[2];
+        e.session.steps.clear();
+        assert_eq!(state_in_words(e), "Working");
+        let step = |text: &str, state: &str| json!({"text":text,"state":state});
+        let input = json!({"steps":[step("Build", "done"), step("Watch CI", "now")]});
+        e.session.steps = hub_core::steps::read(&input).unwrap();
+        assert_eq!(state_in_words(e), "2 of 2: Watch CI");
+        e.session.reported = Some(Reported {
+            kind: "IN_REVIEW".into(),
+            summary: String::new(),
+        });
+        assert_eq!(state_in_words(e), "In review, 2 of 2");
+        e.session.state = State::Idle;
+        assert_eq!(state_in_words(e), "In review");
     }
 
     #[test]

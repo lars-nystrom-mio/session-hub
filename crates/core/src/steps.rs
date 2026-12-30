@@ -40,10 +40,15 @@ pub fn read(input: &Value) -> Result<Vec<Step>, String> {
     list.iter().map(read).collect()
 }
 
+/// The step that is worked on, counted from 0.
+pub fn now(steps: &[Step]) -> Option<usize> {
+    steps.iter().position(|s| s.state == Progress::Now)
+}
+
 /// Where the work is: `3 of 5: Watch CI`, or `2 of 5 done` between steps. `None` without a list.
 pub fn progress(steps: &[Step]) -> Option<String> {
     let all = steps.len();
-    if let Some(at) = steps.iter().position(|s| s.state == Progress::Now) {
+    if let Some(at) = now(steps) {
         return Some(format!("{} of {all}: {}", at + 1, steps[at].text));
     }
     let done = steps.iter().filter(|s| s.state == Progress::Done).count();

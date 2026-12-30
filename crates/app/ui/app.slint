@@ -3,9 +3,10 @@ import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line } from "conv
 import { NeedCard, NeedsPage, NeedView, Question, Choice } from "needs.slint";
 import { NewOrchestrator, Settings, Setup } from "setup.slint";
 import { PlanPanel, PlanRow, RailPart } from "plan.slint";
+import { Steps, StepView, StepLight } from "steps.slint";
 import { CommandMenu, Hit } from "menu.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
-export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart }
+export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight }
 
 // The layout is in docs/design.
 export component App inherits Window {
@@ -64,6 +65,14 @@ export component App inherits Window {
     callback add-repo();
     callback remove-repo(int);
     callback set-put-away(bool);
+
+    // What the session that is shown has done and has left. No progress when it has no list.
+    in property <[StepView]> steps;
+    in property <string> steps-progress;
+    in property <bool> steps-open;
+    in property <string> steps-more;
+    callback fold-steps();
+    callback show-more-steps();
 
     in property <[RowView]> rows;
     callback toggle(int);
@@ -268,6 +277,28 @@ export component App inherits Window {
                         vertical-stretch: 1;
                         VerticalLayout {
                             horizontal-stretch: 1;
+                            if root.steps-progress != "": HorizontalLayout {
+                                vertical-stretch: 0;
+                                padding-left: Look.margin;
+                                padding-top: 13px;
+                                // As wide as the conversation's text, which has room for buttons beside it.
+                                padding-right: 78px;
+                                // The conversation scrolls under it.
+                                padding-bottom: 6px;
+                                Steps {
+                                    max-width: Look.column;
+                                    horizontal-stretch: 1000;
+                                    steps: root.steps;
+                                    progress: root.steps-progress;
+                                    open: root.steps-open;
+                                    more: root.steps-more;
+                                    // Leaves the message box and some of the conversation in a low window.
+                                    room: max(root.height / 2 - 170px, 60px);
+                                    fold => { root.fold-steps(); }
+                                    show-more => { root.show-more-steps(); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
                             conversation := Conversation {
                                 vertical-stretch: 1;
                                 rows: root.rows;
