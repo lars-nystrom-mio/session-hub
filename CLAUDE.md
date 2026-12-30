@@ -34,4 +34,4 @@ For a change to the window, also run it with the sample conversations (`cargo ru
 
 Work is planned as GitHub issues and milestones. One issue is one pull request, which closes it with `Closes #n`. Follow-ups become issues, not TODO comments.
 
-Claude may squash-merge its own pull requests here once CI is green and no question to the owner is open. On the owner's PC, work in a git worktree, never in the clone itself.
+Claude may squash-merge its own pull requests here once CI is green and no question to the owner is open. The exception is what sessions are told about their role (`crates/hub/src/roles.rs`): the owner approves every change to that text, so show the exact wording before and after, and wait. On the owner's PC, work in a git worktree, never in the clone itself.
