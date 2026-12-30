@@ -6,6 +6,8 @@
 //! - `session-hub --samples [name]` shows made-up conversations, for working on the window.
 mod color;
 mod feed;
+#[cfg(windows)]
+mod icon;
 mod kept;
 mod link;
 mod markdown;
@@ -92,6 +94,8 @@ fn new_app() -> Result<App, slint::PlatformError> {
     }
     app.set_version(env!("CARGO_PKG_VERSION").into());
     app.set_claude_missing(claude_path().is_none());
+    #[cfg(windows)]
+    later(|_| icon::set());
     Ok(app)
 }
 
