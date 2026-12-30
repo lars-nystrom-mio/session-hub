@@ -86,3 +86,5 @@ These cost time to find. Keep them in mind when writing the real version.
 ## What the conversation shows
 
 A person follows what was said, not what was run. Commands and other steps between two answers are one line, such as "Read 3 files, ran a command". It opens to one line per step, and a step opens to its command and the first ten lines of output, or the last ten if it failed. "Show all" gives the rest, and Copy always takes everything. `feed.rs` groups the steps, and `rows.rs` cuts the output.
+
+The hub notes when each item came, and what is read from a transcript has the transcript's own time. The window shows it in the PC's time zone. Items from before that have no time, and show none.

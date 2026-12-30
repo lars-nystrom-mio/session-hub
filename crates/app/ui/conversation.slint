@@ -42,6 +42,11 @@ export struct RowView {
     goes-on: bool,
     // What to press to see all of a long text, or less of it again.
     more: string,
+    // When it was said or done, for a row that something begins in, and the same with the day and the seconds.
+    time: string,
+    exactly: string,
+    // The day, for the first row on another one than the row before.
+    day: string,
 }
 
 component Styled inherits StyledText {
@@ -235,7 +240,11 @@ component Table inherits Rectangle {
 component Block inherits Rectangle {
     in property <RowView> r;
     // Room over the first row.
-    in property <length> above;
+    in property <length> first-above;
+    // The same, and room for the day.
+    property <length> above: root.first-above + (r.day != "" ? 34px : 0px);
+    // How far down the first line of text is, to put what is beside it on the same line.
+    property <length> line-at: r.kind == RowKind.heading ? 14px : root.head ? 15.5px : root.fold ? 5px : r.kind == RowKind.person ? 19px : r.kind == RowKind.note ? 3px : 7px;
     // The text's width. To its right is room for buttons.
     in property <length> column;
     callback toggle();
@@ -324,11 +333,47 @@ component Block inherits Rectangle {
             toggle => { root.toggle(); }
         }
     }
+    if r.day != "": Text {
+        x: Look.margin;
+        y: root.first-above + 8px;
+        width: root.column;
+        height: 24px;
+        text: r.day;
+        color: Look.dim;
+        font-size: Look.tiny;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
     if r.first: CopyButton {
         icon: true;
         x: Look.margin + root.column + 9px;
-        y: root.above + (r.kind == RowKind.heading ? 14px : 7px);
+        y: root.above + root.line-at;
         copy => { root.copy(true); }
+    }
+    if r.time != "": Rectangle {
+        x: Look.margin + root.column + 35px;
+        // On the same line as the text that it belongs to.
+        y: root.above + root.line-at;
+        width: 42px;
+        height: 22px;
+        Text {
+            text: r.time;
+            color: time-touch.has-hover ? Look.text : Look.rail;
+            font-size: Look.tiny;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        time-touch := TouchArea { }
+        if time-touch.has-hover: Rectangle {
+            x: parent.width - self.width;
+            width: exactly.preferred-width + 20px;
+            height: 26px;
+            border-radius: 5px;
+            border-width: 1px;
+            border-color: Look.line;
+            background: Look.card;
+            exactly := Text { text: r.exactly; color: Look.text; font-size: Look.tiny; }
+        }
     }
 }
 
@@ -368,9 +413,9 @@ export component Conversation inherits Rectangle {
         changed visible-width => { root.grew(); }
         for row[i] in root.rows: Block {
             r: row;
-            above: i == 0 ? 15px : 0px;
+            first-above: i == 0 ? 15px : 0px;
             width: list.visible-width;
-            column: min(Look.column, list.visible-width - Look.margin - 78px);
+            column: min(Look.column, list.visible-width - Look.margin - 86px);
             toggle => { root.toggle(i); settle.running = true; }
             link(url) => { root.link(url); }
             copy(whole) => {

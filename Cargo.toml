@@ -11,6 +11,8 @@ rust-version = "1.96"
 publish = false
 
 [workspace.dependencies]
+# Slint brings it along in any case.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 hub = { path = "crates/hub" }
 hub-core = { path = "crates/core" }
 pulldown-cmark = { version = "0.13", default-features = false }

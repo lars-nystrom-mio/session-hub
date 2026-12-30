@@ -29,6 +29,13 @@ pub struct Item {
     /// Ties a tool's result to its call.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tool_id: String,
+    /// When it was said or done, in seconds since 1970. 0 when nobody knows: earlier versions didn't write it down.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub at: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Item {
@@ -38,6 +45,7 @@ impl Item {
             title: title.into(),
             text: text.into(),
             tool_id: String::new(),
+            at: 0,
         }
     }
 
@@ -154,6 +162,13 @@ fn result_text(content: &Value) -> String {
     parts.join("\n")
 }
 
+/// When a line of a transcript was written.
+fn time_of(line: &Value) -> u64 {
+    let at = line["timestamp"].as_str().unwrap_or("");
+    let at = chrono::DateTime::parse_from_rfc3339(at);
+    at.map_or(0, |t| t.timestamp().try_into().unwrap_or(0))
+}
+
 /// A whole transcript. Lines that aren't JSON are skipped, since the last one may be half written.
 pub fn read_transcript(from: impl BufRead) -> Vec<Item> {
     from.split(b'\n')
@@ -162,10 +177,14 @@ pub fn read_transcript(from: impl BufRead) -> Vec<Item> {
         .flat_map(|v: Value| {
             // What was said in the middle of a turn. The stream has it as any other message.
             let added = v["attachment"]["type"] == "queued_command";
-            match v["attachment"]["prompt"].as_str().filter(|_| added) {
+            let mut items = match v["attachment"]["prompt"].as_str().filter(|_| added) {
                 Some(said) => text_item(Kind::User, said).into_iter().collect(),
                 None => items_of(&v),
+            };
+            for i in &mut items {
+                i.at = time_of(&v);
             }
+            items
         })
         .collect()
 }
@@ -242,6 +261,17 @@ mod tests {
         let said = ["/compact", "/deliver 12 now", "in between"];
         let got = read_transcript(file.join("\n").as_bytes());
         assert_eq!(got, said.map(|t| Item::new(Kind::User, "", t)));
+    }
+
+    #[test]
+    fn a_transcript_tells_when() {
+        let file = r#"{"type":"user","timestamp":"2026-12-30T23:28:23.184Z","message":{"content":"one"}}
+{"type":"user","timestamp":"soon","message":{"content":"two"}}"#;
+        let got = read_transcript(file.as_bytes());
+        assert_eq!([got[0].at, got[1].at], [1_798_673_303, 0]);
+        let kept = serde_json::to_string(&got[1]).unwrap();
+        assert!(!kept.contains("at\""), "{kept}");
+        assert_eq!(serde_json::from_str::<Item>(&kept).unwrap(), got[1]);
     }
 
     #[test]

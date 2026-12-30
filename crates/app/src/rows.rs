@@ -2,11 +2,12 @@
 use crate::color::colored;
 use crate::feed::{Answered, Change, Feed, Fold, Part, Row, Steps};
 use crate::markdown::Block;
-use crate::{Cell, Line, RowKind, RowView, TableRow, Tone, words};
+use crate::{Cell, Line, RowKind, RowView, TableRow, Tone, clock, words};
 use hub_core::conversation::{Item, Kind};
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, StyledText, VecModel};
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// More characters than this of one output, change or pasted text are left out of the middle.
 const SHOWN: usize = 8000;
@@ -81,12 +82,23 @@ impl Model for Conversation {
     fn row_data(&self, row: usize) -> Option<RowView> {
         let feed = self.feed.borrow();
         match feed.rows().get(row) {
-            Some(r) => Some(RowView {
-                inside: feed.is_in_steps(row),
-                boxed: feed.is_boxed(row),
-                goes_on: feed.goes_on(row),
-                ..view(&feed, r)
-            }),
+            Some(r) => {
+                let (inside, at) = (feed.is_in_steps(row), feed.time_of(row));
+                let day = match at {
+                    0 => String::new(),
+                    _ if inside => String::new(),
+                    _ => clock::new_day(feed.time_before(row), at, now()),
+                };
+                Some(RowView {
+                    inside,
+                    boxed: feed.is_boxed(row),
+                    goes_on: feed.goes_on(row),
+                    time: clock::time(at).into(),
+                    exactly: clock::exact(at).into(),
+                    day: day.into(),
+                    ..view(&feed, r)
+                })
+            }
             None => (row == feed.rows().len()).then(|| of_kind(RowKind::End)),
         }
     }
@@ -98,6 +110,11 @@ impl Model for Conversation {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+}
+
+fn now() -> u64 {
+    let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH);
+    since_1970.map_or(0, |d| d.as_secs())
 }
 
 fn of_kind(kind: RowKind) -> RowView {
@@ -153,11 +170,15 @@ fn steps_view(feed: &Feed, first: usize, s: &Steps) -> RowView {
         (true, now) => (now.unwrap_or_default(), String::new()),
         (false, Some(now)) => (words::of_steps(done.into_iter().map(said)), now),
         (false, None) => {
-            let marker = match refused {
-                0 => String::new(),
-                1 => "one refused by you".into(),
-                n => format!("{n} refused by you"),
+            let refused = match refused {
+                0 => None,
+                1 => Some("one refused by you".into()),
+                n => Some(format!("{n} refused by you")),
             };
+            let from = feed.item(first).map_or(0, |i| i.at);
+            let took = clock::took(from, feed.end_of(first, s.last));
+            let marker: Vec<String> = [refused, took].into_iter().flatten().collect();
+            let marker = marker.join(" · ");
             (words::of_steps(done.into_iter().map(said)), marker)
         }
     };
@@ -176,21 +197,27 @@ fn fold_view(feed: &Feed, item: usize, f: &Fold) -> RowView {
         return of_kind(RowKind::Fold);
     };
     let (answer, failed) = (feed.went(item).answer, feed.has_failed(item));
+    // One that waited for the person took no time of its own.
+    let took = match answer {
+        None => clock::took(i.at, feed.end_of(item, item)),
+        Some(_) => None,
+    };
     let (text, status, tone) = match i.kind {
         // Claude Code counts it as failed, but nothing went wrong.
         Kind::Tool if answer == Some(Answered::Refused) => {
             let status = "refused by you".to_string();
             (words::of_call(&i.title, &i.text), status, Tone::Plain)
         }
-        Kind::Tool if failed => (
-            words::of_call(&i.title, &i.text),
-            "failed".into(),
-            Tone::Bad,
-        ),
+        Kind::Tool if failed => {
+            let parts = [Some("failed".to_string()), took];
+            let parts: Vec<String> = parts.into_iter().flatten().collect();
+            let status = parts.join(" · ");
+            (words::of_call(&i.title, &i.text), status, Tone::Bad)
+        }
         Kind::Tool => {
             let running = feed.is_running(item).then(|| "running".to_string());
             let answered = answer.map(|_| "allowed by you".to_string());
-            let parts = [size_of_change(&i.title, &i.text), answered, running];
+            let parts = [size_of_change(&i.title, &i.text), answered, took, running];
             let parts: Vec<String> = parts.into_iter().flatten().collect();
             let status = parts.join(" · ");
             (words::of_call(&i.title, &i.text), status, Tone::Plain)

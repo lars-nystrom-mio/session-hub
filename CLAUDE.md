@@ -34,7 +34,7 @@ The chosen look is in `docs/design/layout-b`, one page per state of the window. 
 cargo build && node tools/look.mjs
 ```
 
-It draws the layout and the window with the same content and writes the pictures to `target/look`. Open each `<state>-both.png` and fix what isn't meant to differ before handing it over. The figures only tell where to look first. A change that is meant to look different changes the page in `docs/design` too. It needs Playwright, and on Linux `xvfb-run` and the font [Selawik](https://github.com/microsoft/Selawik/releases), which has the widths of Segoe UI. CI does the same on Windows and keeps the pictures as `look`.
+It draws the layout and the window with the same content and writes the pictures to `target/look`. Open each `<state>-both.png` and fix what isn't meant to differ before handing it over. The figures only tell where to look first. Meant to differ: the model button, copy icons, times, account lines, answer fields where the layout has buttons, and a plan's items on "Needs you". A change that is meant to look different changes the page in `docs/design` too. It needs Playwright, and on Linux `xvfb-run` and the font [Selawik](https://github.com/microsoft/Selawik/releases), which has the widths of Segoe UI. CI does the same on Windows and keeps the pictures as `look`.
 
 For a change to the window, also run it with the sample conversations (`cargo run -- --samples`, or `--samples checkout` to open one of them), look at your own screenshots and fix what looks wrong before handing it over. On Linux: `xvfb-run`, with `libxkbcommon-x11-0` installed. Set `SESSION_HUB_DIR` to a scratch folder so that real data is left alone.
 

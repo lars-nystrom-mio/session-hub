@@ -71,6 +71,11 @@ fn session_in(folder: &Folder) -> NewSession {
     }
 }
 
+/// Whether an item says this, whenever it was.
+fn is(i: &Item, kind: Kind, text: &str) -> bool {
+    (i.kind, i.title.as_str(), i.text.as_str()) == (kind, "", text)
+}
+
 /// What a window that follows along has seen of one session.
 struct Window {
     /// Follow only the session with this name. Needed where there are several.
@@ -169,7 +174,7 @@ fn a_session_answers_stops_and_goes_on() {
     let id = create(&hub, session_in(&folder)).unwrap();
     send(&hub, &id, "hej åäö").unwrap();
     window.until_said("You said: hej åäö");
-    assert_eq!(window.items[0], Item::new(Kind::User, "", "hej åäö"));
+    assert!(is(&window.items[0], Kind::User, "hej åäö"));
 
     stop(&hub, &id);
     // Sent while the old process may still be ending, which has to wait its turn.
@@ -255,7 +260,8 @@ fn an_interrupt_withdraws_what_was_asked() {
     hub.ask(Request::Interrupt { session: id }).unwrap();
     window.until("interrupted", |w| w.state == State::Idle);
     assert!(window.needs.is_empty());
-    assert_eq!(*window.last(), Item::new(Kind::Note, "", "Interrupted"));
+    assert!(is(window.last(), Kind::Note, "Interrupted"));
+    assert!(window.last().at > 0);
     quit(&hub);
 }
 
@@ -281,7 +287,7 @@ fn permissions_and_questions_get_their_answers() {
     let hub = hub_in(&folder);
     let mut window = Window::on(&hub);
     let id = create(&hub, session_in(&folder)).unwrap();
-    let has = |w: &Window, kind, text: &str| w.items.contains(&Item::new(kind, "", text));
+    let has = |w: &Window, kind, text: &str| w.items.iter().any(|i| is(i, kind, text));
 
     answer(&hub, &mut window, &id, "permission", Answer::Allow);
     assert!(has(&window, Kind::Note, "You allowed Bash"));
@@ -441,7 +447,7 @@ fn ending_the_hub_cuts_a_turn_short() {
         asked.elapsed()
     );
     window.until("stopped", |w| w.state == State::Stopped);
-    assert_eq!(*window.last(), Item::new(Kind::Note, "", "Interrupted"));
+    assert!(is(window.last(), Kind::Note, "Interrupted"));
 }
 
 #[test]
@@ -881,7 +887,7 @@ fn sessions_end_when_the_hub_is_killed() {
     let hub = hub_in(&folder);
     let mut window = Window::on(&hub);
     window.until("told", |w| w.items.len() == 2);
-    assert_eq!(window.items[0], Item::new(Kind::User, "", "slow"));
+    assert!(is(&window.items[0], Kind::User, "slow"));
     assert_eq!(window.items[1].title, "The session could not start");
     assert_eq!(window.state, State::Stopped);
     quit(&hub);

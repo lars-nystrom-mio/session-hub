@@ -13,7 +13,12 @@ pub fn take(app: &App, file: PathBuf) {
     let app = app.as_weak();
     // What has a height that isn't known at first moves a little in the beginning.
     Timer::single_shot(Duration::from_millis(1500), move || {
-        let picture = app.unwrap().window().take_snapshot();
+        let app = app.unwrap();
+        // Wherever the mouse happens to be, nothing is drawn as pointed at.
+        let _ = app
+            .window()
+            .dispatch_event_with_result(slint::platform::WindowEvent::PointerExited);
+        let picture = app.window().take_snapshot();
         let saved = picture.map(|p| std::fs::write(&file, bmp(&p)));
         if !matches!(saved, Ok(Ok(()))) {
             eprintln!("No picture: {saved:?}");

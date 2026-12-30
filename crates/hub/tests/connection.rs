@@ -145,7 +145,16 @@ fn a_window_can_close_and_reopen_in_the_middle_of_a_turn() {
     assert!(second.live.starts_with("word word"), "{}", second.live);
     second.until("done", |w, _| w.state == Some(State::Idle));
     let whole = Item::new(Kind::Assistant, "", "word ".repeat(200).trim());
-    assert_eq!(second.items, [Item::new(Kind::User, "", "slow"), whole]);
+    let at = |n: usize| second.items[n].at;
+    assert!(0 < at(0) && at(0) <= at(1));
+    let expected = [
+        Item {
+            at: at(0),
+            ..Item::new(Kind::User, "", "slow")
+        },
+        Item { at: at(1), ..whole },
+    ];
+    assert_eq!(second.items, expected);
     second.quit(server);
     assert!(!folder.0.join("data").join(ADDRESS_FILE).exists());
 }

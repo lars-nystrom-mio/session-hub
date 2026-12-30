@@ -6,6 +6,7 @@
 //! - `session-hub --samples [name]` shows made-up conversations, for working on the window. `layout/orchestrator` and
 //!   the other names in `docs/design/layout-b` show the same as the mockup there. With a file name after it, the window
 //!   is saved there as a picture instead. `tools/look.mjs` compares them.
+mod clock;
 mod color;
 mod feed;
 mod kept;

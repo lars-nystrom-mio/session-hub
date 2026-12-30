@@ -691,9 +691,13 @@ impl Inner {
         }
     }
 
-    fn add(&mut self, at: usize, items: Vec<Item>) {
+    fn add(&mut self, at: usize, mut items: Vec<Item>) {
         if items.is_empty() {
             return;
+        }
+        // What comes from a transcript has its time already.
+        for i in items.iter_mut().filter(|i| i.at == 0) {
+            i.at = now() / 1_000_000;
         }
         let r = &mut self.sessions[at];
         r.items.extend(items.iter().cloned());

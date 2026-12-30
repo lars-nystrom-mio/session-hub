@@ -5,6 +5,7 @@ use hub_core::conversation::{Item, Kind, describe_tool};
 use hub_core::plan::{Gate, Plan};
 use hub_core::session::{Mode, Need, Reported, Role, Session, Setup, State};
 use serde_json::{Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct Sample {
     pub session: Session,
@@ -295,7 +296,30 @@ fn bug_batch() -> Vec<Item> {
     v
 }
 
+/// Make the conversation end a while ago. The person came back to it the day after they began.
+fn dated(mut items: Vec<Item>) -> Vec<Item> {
+    const DAY: u64 = 24 * 3600;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let mut at = now.map_or(0, |d| d.as_secs()).saturating_sub(300);
+    let mut nights = 1;
+    for (n, i) in items.iter_mut().enumerate().rev() {
+        i.at = at;
+        let before = match i.kind {
+            Kind::User if nights > 0 => {
+                nights -= 1;
+                DAY
+            }
+            Kind::User | Kind::Report => 420,
+            Kind::Result if n % 3 == 0 => 2 + n as u64 * 37 % 150,
+            _ => 4,
+        };
+        at = at.saturating_sub(before);
+    }
+    items
+}
+
 fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec<Item>) -> Sample {
+    let items = dated(items);
     let session = Session {
         // The name does as id here.
         id: name.into(),
