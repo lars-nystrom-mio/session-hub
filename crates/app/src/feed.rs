@@ -37,8 +37,14 @@ pub struct Fold {
     pub open: usize,
     /// The item with what the call returned.
     pub result: Option<usize>,
-    /// The person was asked about this call and allowed it.
-    pub allowed: bool,
+    /// What the person answered when they were asked about this call.
+    pub answer: Option<Answered>,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Answered {
+    Allowed,
+    Refused,
 }
 
 /// What happened to the rows, in order.
@@ -215,7 +221,7 @@ impl Feed {
                 self.items.push(i);
                 return self.add_result(item);
             }
-            Kind::Note if self.note_allowed(&i.text) => {}
+            Kind::Note if self.note_answer(&i.text) => {}
             Kind::Note => self.rows.push(row(Part::Note)),
             // Claude Code looking up its own tools says nothing about the work.
             Kind::Tool if i.title == "ToolSearch" => {}
@@ -261,19 +267,24 @@ impl Feed {
         self.changes.push(Change::Changed(row));
     }
 
-    /// Mark the call that the person allowed. False if the note isn't about one of the last calls.
-    fn note_allowed(&mut self, note: &str) -> bool {
-        let Some(tool) = note.strip_prefix("You allowed ") else {
+    /// Mark the call that the person was asked about. False if the note isn't about a call that waits.
+    fn note_answer(&mut self, note: &str) -> bool {
+        let about = |start| note.strip_prefix(start);
+        let (answer, tool) = if let Some(tool) = about("You allowed ") {
+            (Answered::Allowed, tool)
+        } else if let Some(tool) = about("You refused ") {
+            (Answered::Refused, tool)
+        } else {
             return false;
         };
-        let near = self.rows.len().saturating_sub(20);
-        for row in (near..self.rows.len()).rev() {
-            let r = &mut self.rows[row];
-            if let Part::Fold(f) = &mut r.part
-                && self.items[r.item].title == tool
-                && !f.allowed
+        for i in 0..self.waiting.len() {
+            let call = self.waiting[i];
+            let row = self.row_of(call);
+            if let Part::Fold(f) = &mut self.rows[row].part
+                && self.items[call].title == tool
+                && f.answer.is_none()
             {
-                f.allowed = true;
+                f.answer = Some(answer);
                 self.changes.push(Change::Changed(row));
                 return true;
             }
@@ -434,8 +445,11 @@ mod tests {
             tied(Kind::Result, "failed", "no", "2"),
         ]);
         assert_eq!(f.feed.rows().len(), 2);
-        assert_eq!((f.fold(0).result, f.fold(0).allowed), (None, false));
-        assert_eq!((f.fold(1).result, f.fold(1).allowed), (Some(3), true));
+        assert_eq!((f.fold(0).result, f.fold(0).answer), (None, None));
+        assert_eq!(
+            (f.fold(1).result, f.fold(1).answer),
+            (Some(3), Some(Answered::Allowed))
+        );
 
         // Opened before its result comes.
         f.then(|f| f.toggle(0));

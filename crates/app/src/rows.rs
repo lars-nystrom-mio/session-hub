@@ -1,6 +1,6 @@
 //! A conversation as the window's list wants it. What a row looks like is made when the row comes into view.
 use crate::color::colored;
-use crate::feed::{Change, Feed, Fold, Part, Row};
+use crate::feed::{Answered, Change, Feed, Fold, Part, Row};
 use crate::markdown::Block;
 use crate::{Cell, Line, RowKind, RowView, TableRow, Tone, words};
 use hub_core::conversation::{Item, Kind};
@@ -133,6 +133,11 @@ fn fold_view(feed: &Feed, item: usize, f: &Fold) -> RowView {
     let failed = f.result.and_then(|r| feed.item(r));
     let failed = failed.is_some_and(|r| r.title == "failed");
     let (text, status, tone) = match i.kind {
+        // Claude Code counts it as failed, but nothing went wrong.
+        Kind::Tool if f.answer == Some(Answered::Refused) => {
+            let status = "refused by you".to_string();
+            (words::of_call(&i.title, &i.text), status, Tone::Plain)
+        }
         Kind::Tool if failed => (
             words::of_call(&i.title, &i.text),
             "failed".into(),
@@ -140,8 +145,8 @@ fn fold_view(feed: &Feed, item: usize, f: &Fold) -> RowView {
         ),
         Kind::Tool => {
             let running = feed.is_running(item).then(|| "running".to_string());
-            let allowed = f.allowed.then(|| "allowed by you".to_string());
-            let parts = [size_of_change(&i.title, &i.text), allowed, running];
+            let answered = f.answer.map(|_| "allowed by you".to_string());
+            let parts = [size_of_change(&i.title, &i.text), answered, running];
             let parts: Vec<String> = parts.into_iter().flatten().collect();
             let status = parts.join(" · ");
             (words::of_call(&i.title, &i.text), status, Tone::Plain)
