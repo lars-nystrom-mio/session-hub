@@ -1,20 +1,27 @@
 import { ListView, VerticalBox } from "std-widgets.slint";
+import { Look } from "look.slint";
+import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line } from "conversation.slint";
+export { Look, RowView, RowKind, Tone, Cell, TableRow, Line }
 
 export struct SessionRow { name: string, about: string, child: bool }
-export struct ItemRow { label: string, text: string }
 
-// A placeholder that shows conversations as plain text. The layout is in docs/decisions.md.
+// A placeholder around the conversation. The layout is in docs/decisions.md.
 export component App inherits Window {
     in property <string> version;
     in property <string> claude;
     in property <[SessionRow]> sessions;
-    in property <[ItemRow]> items;
+    in property <[RowView]> rows;
     in property <int> selected;
     callback choose(int);
+    callback toggle(int);
+    callback link(string);
+    public function show-end() { conversation.show-end(); }
+    public function grew() { conversation.grew(); }
 
     title: "Session hub";
     preferred-width: 1280px;
     preferred-height: 820px;
+    background: Look.bg;
 
     if root.sessions.length == 0: VerticalBox {
         alignment: center;
@@ -29,26 +36,30 @@ export component App inherits Window {
             horizontal-alignment: center;
         }
     }
-    if root.sessions.length > 0: HorizontalLayout {
-        ListView {
+    HorizontalLayout {
+        visible: root.sessions.length > 0;
+        Rectangle {
             width: 260px;
-            for s[i] in root.sessions: Rectangle {
-                background: i == root.selected ? #34383f : transparent;
-                TouchArea { clicked => { root.choose(i); } }
-                VerticalLayout {
-                    padding: 8px;
-                    padding-left: s.child ? 28px : 12px;
-                    Text { text: s.name; overflow: elide; }
-                    Text { text: s.about; font-size: 11px; opacity: 0.6; }
+            background: Look.side;
+            ListView {
+                for s[i] in root.sessions: Rectangle {
+                    background: i == root.selected ? Look.selected : transparent;
+                    TouchArea { clicked => { root.choose(i); } }
+                    VerticalLayout {
+                        padding: 8px;
+                        padding-left: s.child ? 28px : 12px;
+                        Text { text: s.name; color: Look.text; overflow: elide; }
+                        Text { text: s.about; color: Look.dim; font-size: 11px; }
+                    }
                 }
             }
         }
-        ListView {
-            for item in root.items: VerticalLayout {
-                padding: 10px;
-                Text { text: item.label; font-size: 11px; opacity: 0.6; }
-                Text { text: item.text; wrap: word-wrap; }
-            }
+        conversation := Conversation {
+            horizontal-stretch: 1;
+            rows: root.rows;
+            when-empty: "Nothing here yet.";
+            toggle(i) => { root.toggle(i); }
+            link(url) => { root.link(url); }
         }
     }
 }

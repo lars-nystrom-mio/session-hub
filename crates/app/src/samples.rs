@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 pub struct Sample {
     pub session: Session,
     pub items: Vec<Item>,
+    /// What Claude is writing just now.
+    pub writing: &'static str,
 }
 
 /// Items in the long conversation, which shows whether the window stays quick.
@@ -38,7 +40,8 @@ pub fn samples() -> Vec<Sample> {
             None,
             Working,
             stock_service(),
-        ),
+        )
+        .writing(REVIEW),
         sample(
             "88-retry-queue",
             Delivery,
@@ -68,10 +71,18 @@ fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec
         state,
         needs: vec![],
     };
-    Sample { session, items }
+    let writing = "";
+    Sample {
+        session,
+        items,
+        writing,
+    }
 }
 
 impl Sample {
+    fn writing(self, writing: &'static str) -> Self {
+        Self { writing, ..self }
+    }
     fn needing(mut self, needs: Vec<Need>) -> Self {
         self.session.needs = needs;
         self
@@ -343,6 +354,45 @@ I suggest the outbox, since the stock figures must not drift. [The pattern is de
         claude("Pull request 91 is ready. I'm reading it through before I merge it."),
     ]
 }
+
+/// Long enough to scroll up in while it is written.
+const REVIEW: &str = r#"## What I found in pull request 91
+
+The outbox does what it should. A stock update and its message are saved in one transaction, so neither can be lost without the other. I read it with three questions in mind.
+
+### Can a message be sent twice?
+
+Yes, if the job stops between sending and setting `sent_at`. That is how an outbox works, and the receiver already ignores a message it has seen:
+
+```csharp
+if (await seen.ContainsAsync(message.Id, ct))
+    return;
+```
+
+### Can messages arrive in the wrong order?
+
+Not for one article. The job takes the rows in the order of `id`, and only one job runs at a time:
+
+1. It takes a lock in the database.
+2. It reads at most 100 rows.
+3. It sends them and marks each one.
+
+### What happens when the queue is down for long?
+
+The table grows, and nothing else. With today's traffic an hour gives about 12,000 rows, which is little.
+
+| Queue down | Rows waiting | Time to catch up |
+| --- | --- | --- |
+| 10 minutes | 2,000 | 4 seconds |
+| 1 hour | 12,000 | 24 seconds |
+| 1 day | 290,000 | 10 minutes |
+
+Two things should be better before I merge:
+
+- **Old rows are never removed.** A job that deletes sent rows after a week is enough.
+- **Nobody notices when it stops.** An alarm on the age of the oldest row would have caught the last incident.
+
+I'm sending both back to the delivery."#;
 
 fn retry_queue() -> Vec<Item> {
     vec![

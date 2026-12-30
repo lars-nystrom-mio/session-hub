@@ -64,3 +64,6 @@ These cost time to find. Keep them in mind when writing the real version.
 **Slint**
 - Its text element has no headings or tables, so `markdown.rs` cuts the text into blocks and the window draws each one.
 - Text can only be selected within one block.
+- A list keeps only the rows in view, and guesses the height of the others. To show the end, ask for the last row with `ensure-row-visible`; a position worked out from `content-height` is a guess. `rows.rs` ends with an empty row for this, since a row taller than the window would show its top.
+- A text's smallest width is its longest word. Set `min-width: 0px`, or a long path pushes the row out of view instead of being broken.
+- A layout with `x` or `width` set no longer gives its parent a height.

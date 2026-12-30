@@ -1,0 +1,307 @@
+// The conversation of one session. Rust makes the rows (rows.rs), and only for the part in view.
+import { ListView } from "std-widgets.slint";
+import { Look } from "look.slint";
+
+export enum RowKind { person, note, text, heading, code, change, table, rule, fold, end }
+export enum Tone {
+    plain,
+    // Part of an opened tool call.
+    inside,
+    // Between an orchestrator and one of its sessions.
+    letter,
+    bad,
+}
+export struct Cell { text: styled-text, share: float }
+export struct TableRow { header: bool, cells: [Cell] }
+export struct Line { text: string, sign: int }
+export struct RowView {
+    kind: RowKind,
+    tone: Tone,
+    styled: styled-text,
+    text: string,
+    // A list item's bullet or number, a code block's language, or how a fold went.
+    marker: string,
+    indent: int,
+    level: int,
+    quote: bool,
+    // The first row of an answer.
+    first: bool,
+    cells: [TableRow],
+    lines: [Line],
+    // A fold is open, closed, or has nothing inside.
+    open: bool,
+    closed: bool,
+}
+
+component Styled inherits StyledText {
+    default-color: Look.text;
+    default-font-size: 14px;
+    link-color: Look.accent;
+    selectable: true;
+    // Otherwise the longest word decides, and a long path would push the text out of view instead of being broken.
+    min-width: 0px;
+}
+
+component Mono inherits Rectangle {
+    in property <string> text;
+    in property <color> ink: Look.text;
+    preferred-height: input.preferred-height;
+    min-height: input.preferred-height;
+    input := TextInput {
+        width: parent.width;
+        text: root.text;
+        color: root.ink;
+        font-family: Look.mono;
+        font-size: 13px;
+        read-only: true;
+        single-line: false;
+        wrap: word-wrap;
+        selection-background-color: Look.selection;
+    }
+}
+
+component Fold inherits Rectangle {
+    in property <RowView> r;
+    callback toggle();
+    property <bool> can: r.open || r.closed;
+    height: 26px;
+    border-radius: 5px;
+    background: self.can && touch.has-hover ? Look.hover : transparent;
+    accessible-role: button;
+    accessible-label: r.text + " " + r.marker;
+    accessible-expandable: root.can;
+    accessible-expanded: r.open;
+    accessible-action-default => { root.toggle(); }
+    touch := TouchArea {
+        enabled: root.can;
+        mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+    }
+    HorizontalLayout {
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            text: r.open ? "▾" : r.closed ? "▸" : "";
+            color: Look.dim;
+            font-size: 12px;
+            width: 12px;
+            vertical-alignment: center;
+        }
+        Text {
+            text: r.text;
+            color: r.tone == Tone.bad ? Look.bad : r.tone == Tone.letter ? Look.letter : Look.dim;
+            font-size: 13px;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if r.marker != "": Text {
+            text: r.marker;
+            color: r.tone == Tone.bad ? Look.bad : Look.dim;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component Box inherits Rectangle {
+    in property <RowView> r;
+    background: Look.card;
+    border-radius: 6px;
+    VerticalLayout {
+        padding: 10px;
+        padding-top: 7px;
+        spacing: 4px;
+        if r.marker != "": Text {
+            text: r.marker;
+            color: Look.dim;
+            font-size: 11px;
+            overflow: elide;
+        }
+        if r.kind == RowKind.code: Mono {
+            text: r.text;
+            ink: r.tone == Tone.bad ? Look.bad : Look.text;
+        }
+        if r.kind == RowKind.change: VerticalLayout {
+            for l in r.lines: Rectangle {
+                background: l.sign > 0 ? Look.added : l.sign < 0 ? Look.removed : transparent;
+                VerticalLayout { Mono { text: l.text; } }
+            }
+        }
+    }
+}
+
+component Table inherits Rectangle {
+    in property <RowView> r;
+    callback link(string);
+    border-width: 1px;
+    border-color: Look.line;
+    border-radius: 5px;
+    clip: true;
+    VerticalLayout {
+        padding: 1px;
+        for t[n] in r.cells: VerticalLayout {
+            if n > 0: Rectangle { height: 1px; background: Look.line; }
+            line := Rectangle {
+                background: t.header ? Look.card : transparent;
+                HorizontalLayout {
+                    for c in t.cells: VerticalLayout {
+                        width: line.width * c.share;
+                        padding: 7px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        alignment: start;
+                        Styled {
+                            text: c.text;
+                            default-font-size: 13px;
+                            link-clicked(url) => { root.link(url); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Block inherits Rectangle {
+    in property <RowView> r;
+    // The text's width. To its right is room for buttons.
+    in property <length> column;
+    callback toggle();
+    callback link(string);
+    property <bool> letter: r.tone == Tone.letter && r.kind != RowKind.fold;
+    property <bool> box: r.kind == RowKind.code || r.kind == RowKind.change;
+
+    if root.letter: Rectangle {
+        x: 38px;
+        width: root.column - 18px;
+        background: Look.letter-bg;
+        Rectangle { x: 0; width: 2px; background: Look.letter; }
+    }
+    VerticalLayout {
+        padding-left: 20px + r.indent * 22px + (root.letter ? 32px : r.tone == Tone.inside || (r.tone == Tone.bad && root.box) ? 18px : 0px);
+        padding-right: root.width - root.column - 20px + (root.letter ? 12px : 0px);
+        padding-top: r.kind == RowKind.person ? 14px : r.kind == RowKind.heading ? 12px : r.first ? 10px : root.letter ? 6px : r.kind == RowKind.fold ? 0px : 4px;
+        padding-bottom: r.kind == RowKind.person ? 8px : root.letter ? 6px : r.kind == RowKind.fold ? 0px : 4px;
+
+        if r.kind == RowKind.end: Rectangle { height: 12px; }
+        if r.kind == RowKind.person: Rectangle {
+            background: Look.person;
+            border-radius: 8px;
+            VerticalLayout {
+                padding: 10px;
+                padding-left: 14px;
+                padding-right: 14px;
+                Styled { text: r.styled; }
+            }
+        }
+        if r.kind == RowKind.note: Text {
+            text: r.text;
+            color: Look.dim;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if r.kind == RowKind.text: HorizontalLayout {
+            spacing: 8px;
+            if r.quote: Rectangle { width: 3px; background: Look.line; }
+            if r.marker != "": Text {
+                text: r.marker;
+                color: Look.dim;
+                font-size: 14px;
+                width: 18px;
+                horizontal-alignment: right;
+            }
+            Styled {
+                text: r.styled;
+                default-color: r.quote ? Look.dim : Look.text;
+                horizontal-stretch: 1;
+                link-clicked(url) => { root.link(url); }
+            }
+        }
+        if r.kind == RowKind.heading: Styled {
+            text: r.styled;
+            default-font-size: r.level == 1 ? 20px : r.level == 2 ? 17px : 15px;
+            link-clicked(url) => { root.link(url); }
+        }
+        if root.box: Box { r: r; }
+        if r.kind == RowKind.table: Table {
+            r: r;
+            link(url) => { root.link(url); }
+        }
+        if r.kind == RowKind.rule: Rectangle { height: 1px; background: Look.line; }
+        if r.kind == RowKind.fold: Fold {
+            r: r;
+            toggle => { root.toggle(); }
+        }
+    }
+}
+
+export component Conversation inherits Rectangle {
+    // The last row is of the kind `end`.
+    in property <[RowView]> rows;
+    in property <string> when-empty;
+    callback toggle(int);
+    callback link(string);
+
+    // The view stays at the end while text comes, until the person scrolls up.
+    property <bool> follow: true;
+
+    // Call this when a conversation is chosen, or when the person has sent something.
+    public function show-end() {
+        root.follow = true;
+        list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
+    }
+    // Call this after the rows have changed.
+    public function grew() {
+        if (root.follow) {
+            root.show-end();
+        }
+    }
+    function look-where() {
+        root.follow = list.content-y <= list.visible-height - list.content-height + 24px;
+    }
+
+    list := ListView {
+        width: 100%;
+        height: 100%;
+        scrolled => { root.look-where(); }
+        changed visible-height => { root.grew(); }
+        changed visible-width => { root.grew(); }
+        for row[i] in root.rows: Block {
+            r: row;
+            width: list.visible-width;
+            column: min(720px, list.visible-width - 20px - 72px);
+            toggle => { root.toggle(i); settle.running = true; }
+            link(url) => { root.link(url); }
+        }
+    }
+    // An opened fold can push the end out of view, and then the person is reading. Known only after the layout.
+    settle := Timer {
+        interval: 50ms;
+        running: false;
+        triggered => { self.running = false; root.look-where(); }
+    }
+    if root.rows.length <= 1: Text {
+        text: root.when-empty;
+        color: Look.dim;
+        font-size: 14px;
+        wrap: word-wrap;
+        width: min(480px, parent.width - 40px);
+        horizontal-alignment: center;
+    }
+    if !root.follow: Rectangle {
+        x: 20px + (min(720px, list.visible-width - 92px) - self.width) / 2;
+        y: parent.height - self.height - 10px;
+        width: label.preferred-width + 28px;
+        height: 30px;
+        border-radius: 15px;
+        border-width: 1px;
+        border-color: Look.line;
+        background: end-touch.has-hover ? Look.selected : Look.card;
+        accessible-role: button;
+        accessible-label: label.text;
+        accessible-action-default => { root.show-end(); }
+        end-touch := TouchArea { mouse-cursor: pointer; clicked => { root.show-end(); } }
+        label := Text { text: "↓ To the end"; color: Look.text; font-size: 13px; }
+    }
+}
