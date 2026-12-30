@@ -103,6 +103,7 @@ fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec
         reported: None,
         plan: None,
         item: None,
+        steps: vec![],
         put_away: false,
         needs: vec![],
     };

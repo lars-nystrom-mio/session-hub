@@ -36,6 +36,8 @@ A delivery gets a git worktree in `.claude/worktrees` of the repository, on the 
 
 An orchestrator keeps its plan in its record, through a tool. While the plan waits for the person's go the hub starts no deliveries for it. The person gives the go with a button, or in words that the orchestrator reads. It can't lift the wait before the person has said something.
 
+Every session can keep a short list of its own steps in its record, also through a tool. It writes the whole list each time. Claude Code's own task tools aren't used: on newer models they are off unless `CLAUDE_CODE_ENABLE_TODO_TOOLS` or `--allowedTools` turns them on, and then they are hidden until the model searches for them.
+
 `hub.log` names sessions by the start of their id. Their names are the person's words, and error output may quote the conversation.
 
 ## What the trial taught us
