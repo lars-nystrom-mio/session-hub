@@ -1,6 +1,6 @@
 // The orchestrators on the left, each with its sessions under it.
-import { ListView, Button } from "std-widgets.slint";
-import { Look } from "look.slint";
+import { ListView } from "std-widgets.slint";
+import { Look, Button, Chevron } from "look.slint";
 
 export enum Light { off, ready, done, working, waiting, failed }
 export struct SessionRow {
@@ -16,58 +16,74 @@ export struct SessionRow {
     folded: bool,
 }
 
+export global Lights {
+    pure public function color(l: Light) -> color {
+        l == Light.waiting ? Look.warn : l == Light.working ? Look.accent : l == Light.failed ? Look.bad : l == Light.done ? Look.good : Look.dim
+    }
+}
+
+export component Dot inherits Rectangle {
+    in property <Light> light;
+    in property <bool> held;
+    in property <color> behind: Look.side;
+    property <bool> filled: root.light != Light.off && root.light != Light.ready;
+    width: 11px;
+    height: 11px;
+    border-radius: 5.5px;
+    border-width: root.filled ? 0px : 1.7px;
+    border-color: root.held ? Look.warn : Look.dim;
+    background: root.filled ? Lights.color(root.light) : root.behind;
+}
+
 component Row inherits Rectangle {
     in property <SessionRow> s;
     in property <bool> selected;
     callback choose();
     callback fold();
-    height: s.child ? 40px : 46px;
-    background: root.selected ? Look.selected : touch.has-hover ? Look.hover : transparent;
+    height: s.child ? 52px : 65px;
     accessible-role: button;
     accessible-label: s.name + ", " + s.about;
-    accessible-action-default => { root.choose(); }
+    accessible-action-default => { if (s.heading) { root.fold(); } else { root.choose(); } }
 
-    touch := TouchArea { mouse-cursor: pointer; clicked => { if (s.heading) { root.fold(); } else { root.choose(); } } }
-    HorizontalLayout {
-        padding-left: s.child ? 46px : 6px;
-        padding-right: 10px;
-        spacing: 8px;
-        if !s.child: Rectangle {
-            width: 16px;
-            accessible-role: button;
-            accessible-label: s.folded ? "Show its sessions" : "Hide its sessions";
-            accessible-action-default => { root.fold(); }
-            if s.can-fold: TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.fold(); }
-                Text { text: s.folded ? "▸" : "▾"; color: Look.dim; font-size: 12px; }
-            }
-        }
-        if !s.heading: VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 8px;
-                height: 8px;
-                border-radius: 4px;
-                border-width: s.light == Light.off ? 1px : 0px;
-                border-color: Look.dim;
-                background: s.light == Light.waiting ? Look.warn : s.light == Light.working ? Look.accent : s.light == Light.failed ? Look.bad : s.light == Light.ready ? Look.good : s.light == Light.done ? Look.dim : transparent;
-            }
-        }
+    if !s.child && s.can-fold: Rectangle {
+        x: 9px;
+        y: 11px;
+        width: 28px;
+        height: 54px;
+        border-radius: 6.6px;
+        background: fold-touch.has-hover ? Look.hover : transparent;
+        accessible-role: button;
+        accessible-label: s.folded ? "Show its sessions" : "Hide its sessions";
+        accessible-action-default => { root.fold(); }
+        fold-touch := TouchArea { mouse-cursor: pointer; clicked => { root.fold(); } }
+        Chevron { open: !s.folded; }
+    }
+    face := Rectangle {
+        x: s.child ? 9px : 37px;
+        y: s.child ? 0px : 11px;
+        width: parent.width - self.x - 9px;
+        height: parent.height - self.y;
+        border-radius: 6.6px;
+        background: root.selected ? Look.selected : touch.has-hover ? Look.hover : transparent;
+        touch := TouchArea { mouse-cursor: pointer; clicked => { if (s.heading) { root.fold(); } else { root.choose(); } } }
+        if s.child: Dot { x: 37px; y: 13px; light: s.light; }
         VerticalLayout {
+            x: s.child ? 58px : 9px;
+            width: parent.width - self.x - 9px;
             alignment: center;
-            horizontal-stretch: 1;
+            spacing: 2px;
             Text {
                 text: s.name;
                 color: s.heading ? Look.dim : Look.text;
-                font-size: 13px;
+                font-size: Look.size;
                 font-weight: s.child ? 400 : 600;
                 overflow: elide;
             }
             if s.about != "": Text {
                 text: s.about;
-                color: s.light == Light.waiting ? Look.warn : s.light == Light.failed ? Look.bad : Look.dim;
-                font-size: 11px;
+                color: Lights.color(s.light);
+                font-size: Look.small;
+                font-weight: s.light == Light.waiting ? 600 : 400;
                 overflow: elide;
             }
         }
@@ -88,39 +104,48 @@ export component SessionList inherits Rectangle {
     callback show-needs();
     background: Look.side;
 
+    Rectangle { x: parent.width - 1px; width: 1px; background: Look.line; }
     VerticalLayout {
-        padding-top: 6px;
+        padding-right: 1px;
+        HorizontalLayout {
+            padding: 13px;
+            Button { text: "+ New orchestrator"; clicked => { root.new(); } }
+        }
         Rectangle {
-            height: 40px;
-            background: root.needs-shown ? Look.selected : touch.has-hover ? Look.hover : transparent;
-            accessible-role: button;
-            accessible-label: "Needs you, " + root.needs;
-            accessible-action-default => { root.show-needs(); }
-            touch := TouchArea { mouse-cursor: pointer; clicked => { root.show-needs(); } }
-            HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 12px;
-                Text {
-                    text: "Needs you";
-                    color: root.needs > 0 ? Look.text : Look.dim;
-                    font-size: 13px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                if root.needs > 0: VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        height: 20px;
-                        width: max(22px, count.preferred-width + 12px);
-                        border-radius: 10px;
-                        background: Look.warn;
-                        count := Text { text: root.needs; color: Look.side; font-size: 12px; font-weight: 700; }
+            height: 41px;
+            Rectangle {
+                x: 9px;
+                width: parent.width - 18px;
+                border-radius: 6.6px;
+                background: root.needs-shown ? Look.selected : touch.has-hover ? Look.hover : transparent;
+                accessible-role: button;
+                accessible-label: "Needs you, " + root.needs;
+                accessible-action-default => { root.show-needs(); }
+                touch := TouchArea { mouse-cursor: pointer; clicked => { root.show-needs(); } }
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    Text {
+                        text: "Needs you";
+                        color: Look.text;
+                        font-size: Look.size;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 20px;
+                            width: max(24px, count.preferred-width + 14px);
+                            border-radius: 10px;
+                            background: root.needs > 0 ? Look.warn : Look.selected;
+                            count := Text { text: root.needs; color: root.needs > 0 ? Look.side : Look.text; font-size: 14.3px; font-weight: 600; }
+                        }
                     }
                 }
             }
         }
-        Rectangle { height: 1px; background: Look.line; }
         ListView {
             vertical-stretch: 1;
             for s in root.sessions: Row {
@@ -130,15 +155,11 @@ export component SessionList inherits Rectangle {
                 fold => { root.fold(s.id); }
             }
         }
-        HorizontalLayout {
-            padding: 10px;
-            Button { text: "New orchestrator"; clicked => { root.new(); } }
-        }
         if root.account != "": VerticalLayout {
-            padding: 12px;
-            padding-top: 0px;
-            Text { text: root.account; color: Look.dim; font-size: 11px; wrap: word-wrap; }
-            if root.signed-in-as != "": Text { text: root.signed-in-as; color: Look.dim; font-size: 11px; overflow: elide; }
+            padding: 13px;
+            padding-left: 20px;
+            Text { text: root.account; color: Look.dim; font-size: Look.tiny; wrap: word-wrap; }
+            if root.signed-in-as != "": Text { text: root.signed-in-as; color: Look.dim; font-size: Look.tiny; overflow: elide; }
         }
     }
 }

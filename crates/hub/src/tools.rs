@@ -133,15 +133,28 @@ fn reply(q: &Value, role: Role, token: &str, desk: &impl Desk) -> Value {
 fn tools_for(role: Role) -> Value {
     let text = |about: &str| json!({"type":"string","description":about});
     let name = || text("The session's name");
+    let steps = tool(
+        "steps",
+        "Show the person how far your own work has come, as a short list. Each call replaces the whole list, and one \
+         without steps removes it. It wakes nobody.",
+        &[],
+        json!({"steps":{"type":"array","items":{"type":"object","required":["text","state"],"properties":{
+            "text":text("What is done in the step, in a few words, such as Run the tests"),
+            "state":{"type":"string","enum":["todo","now","done"],
+                "description":"now: what you are doing, usually one step"}}}}}),
+    );
     if role != Role::Orchestrator {
-        return json!([tool(
-            "report",
-            "Tell the orchestrator that started you how the work goes. It wakes the orchestrator.",
-            &[],
-            json!({"kind":{"type":"string","enum":KINDS},
+        return json!([
+            tool(
+                "report",
+                "Tell the orchestrator that started you how the work goes. It wakes the orchestrator.",
+                &[],
+                json!({"kind":{"type":"string","enum":KINDS},
                 "summary":text("One sentence"),
                 "details":text("What was done or found, how it was checked, links, and open questions")})
-        )]);
+            ),
+            steps
+        ]);
     }
     json!([
         tool(
@@ -200,6 +213,7 @@ fn tools_for(role: Role) -> Value {
                     "description":"What the person has to answer along with the go"},
                 "clear":{"type":"boolean","description":"Remove the plan"}})
         ),
+        steps,
     ])
 }
 
@@ -277,7 +291,7 @@ mod tests {
         assert_eq!(started.1["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(ask(json!({"method":"notifications/initialized"})).0, "202");
         let list = ask(json!({"id":2,"method":"tools/list"})).1;
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 2);
         assert_eq!(list["result"]["tools"][0]["name"], "report");
         let called = ask(
             json!({"id":3,"method":"tools/call","params":{"name":"report","arguments":{"a":1}}}),

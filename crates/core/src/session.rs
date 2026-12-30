@@ -3,6 +3,7 @@ use crate::account::Account;
 use crate::commands::Command;
 use crate::conversation::Item;
 use crate::plan::Plan;
+use crate::steps::Step;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -108,6 +109,9 @@ pub struct Session {
     /// The key of the item in its orchestrator's plan that it works on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    /// What it has done and has left, in its own words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
     /// The person is finished with this orchestrator. It is kept, and comes back if someone writes to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub put_away: bool,

@@ -207,6 +207,7 @@ mod tests {
                 reported: None,
                 plan: None,
                 item: None,
+                steps: vec![],
                 put_away: false,
                 needs: vec![],
             },

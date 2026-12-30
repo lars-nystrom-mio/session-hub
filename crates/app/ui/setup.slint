@@ -1,6 +1,6 @@
 // Starting an orchestrator, and what a session runs with.
-import { Button, LineEdit, TextEdit, ScrollView } from "std-widgets.slint";
-import { Look } from "look.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Look, Button, Field } from "look.slint";
 
 // Claude Code's own words. `window.rs` turns them into the hub's.
 export struct Setup { model: string, mode: string }
@@ -9,9 +9,9 @@ component Pill inherits Rectangle {
     in property <string> text;
     in property <bool> chosen;
     callback clicked();
-    height: 28px;
-    width: label.preferred-width + 24px;
-    border-radius: 14px;
+    height: 32px;
+    width: label.preferred-width + 26px;
+    border-radius: 16px;
     border-width: 1px;
     border-color: root.chosen ? Look.accent : Look.line;
     background: root.chosen ? Look.person : touch.has-hover ? Look.hover : transparent;
@@ -21,12 +21,19 @@ component Pill inherits Rectangle {
     accessible-checked: root.chosen;
     accessible-action-default => { root.clicked(); }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    label := Text { text: root.text; color: root.chosen ? Look.text : Look.dim; font-size: 13px; }
+    label := Text { text: root.text; color: root.chosen ? Look.text : Look.dim; font-size: 14.3px; }
+}
+
+component Heading inherits Text {
+    color: Look.text;
+    font-size: Look.size;
+    font-weight: 600;
+    wrap: word-wrap;
 }
 
 component Label inherits Text {
     color: Look.dim;
-    font-size: 12px;
+    font-size: Look.small;
     wrap: word-wrap;
 }
 
@@ -75,10 +82,10 @@ component FolderPicker inherits HorizontalLayout {
     callback browse();
     callback accepted();
     spacing: 8px;
-    LineEdit {
+    Field {
         horizontal-stretch: 1;
         text <=> root.folder;
-        placeholder-text: "The full path of a folder";
+        placeholder: "The full path of a folder. More can be added later.";
         accepted => { root.accepted(); }
     }
     if root.can-browse: Button { text: "Browse"; clicked => { root.browse(); } }
@@ -105,15 +112,16 @@ export component NewOrchestrator inherits Rectangle {
         content-width: self.visible-width;
         content-height: max(all.preferred-height, self.visible-height);
         all := VerticalLayout {
-            width: min(700px, scroll.visible-width);
-            x: (scroll.visible-width - self.width) / 2;
+            width: min(744px, scroll.visible-width);
+            x: 0px;
             y: 0;
-            padding: 28px;
+            padding: 31px;
+            padding-top: 26px;
             spacing: 8px;
             alignment: start;
-            Text { text: "New orchestrator"; color: Look.text; font-size: 20px; font-weight: 700; }
-            Rectangle { height: 4px; }
-            Label { text: "Repository. More can be added later."; }
+            Text { text: "New orchestrator"; color: Look.text; font-size: 22px; font-weight: 700; }
+            Rectangle { height: 8px; }
+            Heading { text: "Repository"; }
             FolderPicker {
                 folder <=> root.folder;
                 can-browse: root.can-browse;
@@ -128,20 +136,21 @@ export component NewOrchestrator inherits Rectangle {
                     clicked => { root.folder = f; }
                 }
             }
-            Rectangle { height: 4px; }
-            Label { text: "What should be done?"; }
-            TextEdit { text <=> root.task; height: 120px; font-size: 14px; }
-            Rectangle { height: 4px; }
-            Label { text: "Name in the list. Without one it gets the folder's."; }
-            LineEdit { text <=> root.name; }
-            Rectangle { height: 4px; }
-            Label { text: "The orchestrator itself"; }
+            Rectangle { height: 8px; }
+            Heading { text: "What do you want done?"; }
+            Field { text <=> root.task; single-line: false; height: 120px; placeholder: "For example: deliver the open bugs, two at a time"; }
+            Rectangle { height: 8px; }
+            Heading { text: "Name"; }
+            Field { text <=> root.name; placeholder: "The folder's name, if you leave this empty"; }
+            Rectangle { height: 8px; }
+            Heading { text: "The orchestrator itself"; }
             SetupPicker { setup: root.own; changed(s) => { root.own = s; } }
-            Rectangle { height: 4px; }
-            Label { text: "The sessions it starts. It can give them another model and a stricter mode, but not a freer one."; }
+            Rectangle { height: 8px; }
+            Heading { text: "The sessions it starts"; }
+            Label { text: "It can give them another model and a stricter mode, but not a freer one."; }
             SetupPicker { setup: root.for-sessions; changed(s) => { root.for-sessions = s; } }
-            if root.problem != "": Text { text: root.problem; color: Look.bad; font-size: 13px; wrap: word-wrap; }
-            Rectangle { height: 4px; }
+            if root.problem != "": Text { text: root.problem; color: Look.bad; font-size: Look.size; wrap: word-wrap; }
+            Rectangle { height: 8px; }
             HorizontalLayout {
                 alignment: start;
                 spacing: 8px;
@@ -178,20 +187,20 @@ export component Settings inherits Rectangle {
 
     HorizontalLayout {
         padding: 16px;
-        padding-left: 20px;
+        padding-left: Look.margin;
         spacing: 36px;
         VerticalLayout {
             alignment: start;
             spacing: 8px;
-            Label { text: root.orchestrator ? "The orchestrator itself" : "This session"; }
+            Heading { text: root.orchestrator ? "The orchestrator itself" : "This session"; }
             SetupPicker { setup: root.own; changed(s) => { root.configure(s, root.for-sessions); } }
-            if root.orchestrator: Rectangle { height: 4px; }
-            if root.orchestrator: Label { text: "Sessions it starts from now on, at most this free"; }
+            if root.orchestrator: Rectangle { height: 8px; }
+            if root.orchestrator: Heading { text: "Sessions it starts from now on, at most this free"; }
             if root.orchestrator: SetupPicker {
                 setup: root.for-sessions;
                 changed(s) => { root.configure(root.own, s); }
             }
-            Rectangle { height: 4px; }
+            Rectangle { height: 8px; }
             HorizontalLayout {
                 alignment: start;
                 Button { text: "Open in a terminal"; enabled: root.can-open; clicked => { root.to-terminal(); } }
@@ -201,13 +210,13 @@ export component Settings inherits Rectangle {
             alignment: start;
             spacing: 8px;
             horizontal-stretch: 1;
-            Label { text: "Repositories"; }
+            Heading { text: "Repositories"; }
             for f[i] in root.repos: HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: f;
                     color: Look.text;
-                    font-size: 13px;
+                    font-size: Look.size;
                     overflow: elide;
                     horizontal-stretch: 1;
                     vertical-alignment: center;
@@ -226,7 +235,7 @@ export component Settings inherits Rectangle {
                 }
                 Button { text: "Add"; enabled: root.new-repo != ""; clicked => { root.add-repo(); } }
             }
-            Rectangle { height: 4px; }
+            Rectangle { height: 8px; }
             HorizontalLayout {
                 spacing: 10px;
                 Button {

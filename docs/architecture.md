@@ -36,6 +36,8 @@ A delivery gets a git worktree in `.claude/worktrees` of the repository, on the 
 
 An orchestrator keeps its plan in its record, through a tool. While the plan waits for the person's go the hub starts no deliveries for it. The person gives the go with a button, or in words that the orchestrator reads. It can't lift the wait before the person has said something.
 
+Every session can keep a short list of its own steps in its record, also through a tool. It writes the whole list each time. Claude Code's own task tools aren't used: on newer models they are off unless `CLAUDE_CODE_ENABLE_TODO_TOOLS` or `--allowedTools` turns them on, and then they are hidden until the model searches for them.
+
 `hub.log` names sessions by the start of their id. Their names are the person's words, and error output may quote the conversation.
 
 ## What the trial taught us
@@ -79,4 +81,10 @@ These cost time to find. Keep them in mind when writing the real version.
 - Text can only be selected within one block.
 - A list keeps only the rows in view, and guesses the height of the others. To show the end, ask for the last row with `ensure-row-visible`; a position worked out from `content-height` is a guess. `rows.rs` ends with an empty row for this, since a row taller than the window would show its top.
 - A text's smallest width is its longest word. Set `min-width: 0px`, or a long path pushes the row out of view instead of being broken.
-- A layout with `x` or `width` set no longer gives its parent a height.
+- A layout with `x` or `width` set no longer gives its parent a height. The window's own layout is set so on purpose: otherwise nothing in it may depend on the window's height.
+- `Path` draws nothing with the software renderer without the feature `software-renderer-path`.
+- `StyledText` has no line height, so long answers have tighter lines than in the chosen layout.
+
+## What the conversation shows
+
+A person follows what was said, not what was run. Commands and other steps between two answers are one line, such as "Read 3 files, ran a command". It opens to one line per step, and a step opens to its command and the first ten lines of output, or the last ten if it failed. "Show all" gives the rest, and Copy always takes everything. `feed.rs` groups the steps, and `rows.rs` cuts the output.

@@ -163,11 +163,11 @@ fn stay_connected(
     on_event: &dyn Fn(Event),
 ) {
     let mut started: Option<Instant> = None;
-    // The person ended the hub, so it isn't for this window to start another.
-    let mut ended = false;
+    // The person ended the hub with this token, so it isn't for this window to start another.
+    let mut ended: Option<String> = None;
     while !lock(shared).closed {
-        let Ok((socket, from_hub)) = connect(address) else {
-            if !ended && started.is_none_or(|t| t.elapsed() > TIME_TO_START) {
+        let Ok((socket, from_hub, token)) = connect(address) else {
+            if ended.is_none() && started.is_none_or(|t| t.elapsed() > TIME_TO_START) {
                 started = Some(Instant::now());
                 // Whether it worked shows when connecting.
                 let _ = start_hub();
@@ -175,7 +175,9 @@ fn stay_connected(
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
-        (started, ended) = (None, false);
+        started = None;
+        // The old one may still answer while it ends.
+        ended = ended.filter(|e| *e == token);
         let (tx, lines) = channel();
         {
             let mut s = lock(shared);
@@ -186,7 +188,9 @@ fn stay_connected(
         while let Ok(Some(line)) = lines.recv() {
             match serde_json::from_slice(&line) {
                 Ok(FromHub::Update(u)) => {
-                    ended |= u == Update::Ending;
+                    if u == Update::Ending {
+                        ended = Some(token.clone());
+                    }
                     on_event(Event::Update(u));
                 }
                 Ok(FromHub::Reply(n, outcome)) => {
@@ -225,8 +229,9 @@ fn read(mut from_hub: impl BufRead, to: &Sender<Option<Vec<u8>>>) {
     let _ = to.send(None);
 }
 
-/// A connection where the hub has said hello, so what listens there is the hub and it took the token.
-fn connect(file: &Path) -> io::Result<(TcpStream, BufReader<TcpStream>)> {
+/// A connection where the hub has said hello, so what listens there is the hub and it took the token. Each hub has
+/// a token of its own.
+fn connect(file: &Path) -> io::Result<(TcpStream, BufReader<TcpStream>, String)> {
     let address: Address = serde_json::from_slice(&std::fs::read(file)?)?;
     let to = SocketAddr::from(([127, 0, 0, 1], address.port));
     let mut socket = TcpStream::connect_timeout(&to, Duration::from_secs(1))?;
@@ -244,7 +249,7 @@ fn connect(file: &Path) -> io::Result<(TcpStream, BufReader<TcpStream>)> {
         return Err(io::ErrorKind::InvalidData.into());
     };
     lines.get_ref().set_read_timeout(None)?;
-    Ok((socket, lines))
+    Ok((socket, lines, address.token))
 }
 
 /// Start this same program as a hub that lives on when the window closes.

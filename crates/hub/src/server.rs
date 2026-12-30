@@ -6,15 +6,17 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// How long a new connection has to give its token.
 const TIME_TO_GREET: Duration = Duration::from_secs(5);
 /// Lines that may wait for a window that doesn't read. After that it has to connect again.
 const BACKLOG: usize = 10_000;
+/// How long windows get to take the last lines when the hub ends.
+const TIME_TO_END: Duration = Duration::from_secs(1);
 
 pub struct Server {
     hub: Arc<Hub>,
@@ -24,8 +26,18 @@ pub struct Server {
     ended: Arc<AtomicBool>,
 }
 
-/// Open sockets, to close when the hub ends.
-type Connections = Arc<Mutex<HashMap<Uuid, TcpStream>>>;
+/// To close when the hub ends.
+type Connections = Arc<Mutex<HashMap<Uuid, Connection>>>;
+
+struct Connection {
+    socket: TcpStream,
+    /// Lines for the window. `None` is the end.
+    out: Out,
+    /// Disconnected when the last line has been written.
+    written: Receiver<()>,
+}
+
+type Out = SyncSender<Option<String>>;
 
 impl Server {
     pub fn start(config: Config) -> Result<Self, StartError> {
@@ -55,8 +67,8 @@ impl Server {
                     let id = Uuid::new_v4();
                     // It only fails when the window has gone.
                     let _ = serve(&hub, socket, &token, &connections, id);
-                    if let Some(s) = connections.lock().unwrap().remove(&id) {
-                        let _ = s.shutdown(Shutdown::Both);
+                    if let Some(c) = connections.lock().unwrap().remove(&id) {
+                        let _ = c.socket.shutdown(Shutdown::Both);
                     }
                 });
             }
@@ -79,8 +91,16 @@ impl Server {
         self.ended.store(true, Ordering::Relaxed);
         // Wakes the thread that waits for connections.
         let _ = TcpStream::connect(("127.0.0.1", self.address.port));
-        for s in self.connections.lock().unwrap().values() {
-            let _ = s.shutdown(Shutdown::Both);
+        // A window that doesn't hear that the person ended the hub would start another.
+        let end = Instant::now() + TIME_TO_END;
+        let connections = std::mem::take(&mut *self.connections.lock().unwrap());
+        for c in connections.values() {
+            let _ = c.out.try_send(None);
+        }
+        for c in connections.into_values() {
+            let left = end.saturating_duration_since(Instant::now());
+            let _ = c.written.recv_timeout(left);
+            let _ = c.socket.shutdown(Shutdown::Both);
         }
     }
 }
@@ -102,12 +122,18 @@ fn serve(
     }
     // On the copy that reads: on Windows each copy of a socket has its own timeout.
     lines.get_ref().set_read_timeout(None)?;
-    connections.lock().unwrap().insert(id, socket.try_clone()?);
-
-    let (out, queued) = sync_channel::<String>(BACKLOG);
+    let (out, queued) = sync_channel(BACKLOG);
+    let (writing, written) = channel::<()>();
+    let connection = Connection {
+        socket: socket.try_clone()?,
+        out: out.clone(),
+        written,
+    };
+    connections.lock().unwrap().insert(id, connection);
     let closing = socket.try_clone()?;
     std::thread::spawn(move || {
-        for line in queued {
+        let _writing = writing;
+        while let Ok(Some(line)) = queued.recv() {
             if writeln!(socket, "{line}").is_err() {
                 break;
             }
@@ -138,6 +164,6 @@ fn serve(
 }
 
 /// False when the window is gone or doesn't read.
-fn tell(out: &SyncSender<String>, what: &FromHub) -> bool {
-    serde_json::to_string(what).is_ok_and(|line| out.try_send(line).is_ok())
+fn tell(out: &Out, what: &FromHub) -> bool {
+    serde_json::to_string(what).is_ok_and(|line| out.try_send(Some(line)).is_ok())
 }

@@ -1307,6 +1307,38 @@ fn an_orchestrator_is_put_away_and_comes_back() {
 }
 
 #[test]
+fn every_session_keeps_a_list_of_its_steps() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on_only(&hub, "Beställningar");
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let steps = json!({"steps":[{"text":"Look","state":"done"},{"text":"Tell","state":"now"}]});
+    send(
+        &hub,
+        &id,
+        &start("x", "exploration", &call("steps", steps.clone())),
+    )
+    .unwrap();
+    let seen = updates(&hub);
+    until_session(&seen, "x", |s| s.steps.len() == 2);
+    send(&hub, &id, &call("list_sessions", json!({}))).unwrap();
+    window.until("progress", |w| {
+        w.items.iter().any(|i| i.text.contains("2 of 2: Tell"))
+    });
+    send(&hub, &id, &call("steps", steps)).unwrap();
+    until_session(&seen, "Beställningar", |s| s.steps.len() == 2);
+
+    // Both survive a restart.
+    quit(&hub);
+    let hub = hub_in(&folder);
+    let seen = updates(&hub);
+    assert_eq!(session(&hub, "x").steps.len(), 2);
+    send(&hub, &id, &call("steps", json!({"steps":[]}))).unwrap();
+    until_session(&seen, "Beställningar", |s| s.steps.is_empty());
+    quit(&hub);
+}
+
+#[test]
 fn a_plan_waits_for_the_persons_go() {
     let folder = Folder::new();
     let hub = hub_in(&folder);

@@ -76,6 +76,7 @@ impl Ask<'_> {
     pub fn view(&self, session: &Session, questions: &Questions, more: usize) -> NeedView {
         let view = NeedView {
             id: self.id(session).into(),
+            from: session.name.as_str().into(),
             session: session.id.as_str().into(),
             more: more as i32,
             questions: questions.clone().into(),
@@ -83,9 +84,9 @@ impl Ask<'_> {
             ..Default::default()
         };
         match self {
-            Ask::Need(need) => view_of_need(session, need, view),
+            Ask::Need(need) => view_of_need(need, view),
             Ask::Go(plan, _) => NeedView {
-                title: format!("{} has a plan that waits for your go", session.name).into(),
+                title: "Start this plan?".into(),
                 about: plan.title.as_str().into(),
                 plan: true,
                 ..with_lines(items(plan), view)
@@ -97,8 +98,8 @@ impl Ask<'_> {
 /// The go for a plan that is on the screen already.
 pub fn go_beside_plan(view: NeedView) -> NeedView {
     NeedView {
-        title: "Waits for your go".into(),
-        about: "To change something, write to the orchestrator.".into(),
+        title: "Waiting for your go".into(),
+        about: Default::default(),
         lines: Default::default(),
         more: 0,
         ..view
@@ -215,20 +216,17 @@ pub fn answers(questions: &Questions) -> Option<Vec<(String, String)>> {
     questions.iter().map(one).collect()
 }
 
-fn view_of_need(session: &Session, need: &Need, view: NeedView) -> NeedView {
+fn view_of_need(need: &Need, view: NeedView) -> NeedView {
     if need.is_question() {
-        return NeedView {
-            title: format!("{} asks", session.name).into(),
-            ..view
-        };
+        // The question says it all.
+        return view;
+    }
+    let mut title = words::of_request(&need.tool, &need.input);
+    if let Some(first) = title.get_mut(..1) {
+        first.make_ascii_uppercase();
     }
     NeedView {
-        title: format!(
-            "{} {}",
-            session.name,
-            words::of_request(&need.tool, &need.input)
-        )
-        .into(),
+        title: title.into(),
         about: about(need).into(),
         ..with_lines(lines(need), view)
     }
@@ -267,7 +265,7 @@ fn lines(need: &Need) -> Vec<Line> {
 
 /// Roughly how many rows the lines take when the long ones are broken.
 fn rows(lines: &[Line]) -> usize {
-    let one = |l: &Line| l.text.chars().count().div_ceil(80).max(1);
+    let one = |l: &Line| l.text.chars().count().div_ceil(95).max(1);
     lines.iter().map(one).sum()
 }
 
