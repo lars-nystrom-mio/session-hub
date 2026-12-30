@@ -1,4 +1,5 @@
 //! A conversation as the window's list wants it. What a row looks like is made when the row comes into view.
+use crate::color::colored;
 use crate::feed::{Change, Feed, Fold, Part, Row};
 use crate::markdown::Block;
 use crate::{Cell, Line, RowKind, RowView, TableRow, Tone, words};
@@ -179,11 +180,31 @@ fn call_view(tool: &str, text: &str) -> RowView {
             ..change_view(change)
         };
     }
+    let lang = match tool {
+        "Read" => "",
+        "Bash" => "bash",
+        "PowerShell" => "powershell",
+        _ => "json",
+    };
     RowView {
         marker: if tool == "Read" { "File" } else { "Call" }.into(),
-        text: shortened(text).as_ref().into(),
         tone: Tone::Inside,
-        ..of_kind(RowKind::Code)
+        ..code_view(&shortened(text), lang)
+    }
+}
+
+fn code_view(text: &str, lang: &str) -> RowView {
+    let row = of_kind(RowKind::Code);
+    match colored(text, lang) {
+        Some(styled) => RowView {
+            styled,
+            colored: true,
+            ..row
+        },
+        None => RowView {
+            text: text.into(),
+            ..row
+        },
     }
 }
 
@@ -247,9 +268,8 @@ fn block_view(b: &Block) -> RowView {
         },
         Block::Code { lang, text, indent } => RowView {
             marker: lang.into(),
-            text: text.into(),
             indent: *indent,
-            ..of_kind(RowKind::Code)
+            ..code_view(text, lang)
         },
         Block::Table { rows } => RowView {
             cells: table(rows),

@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! The program. So far it opens a window that says whether Claude Code was found.
 //! `session-hub --samples [name]` shows made-up conversations instead, for working on the window.
+mod color;
 mod feed;
 mod link;
 mod markdown;

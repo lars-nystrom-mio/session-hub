@@ -26,6 +26,8 @@ export struct RowView {
     quote: bool,
     // The first row of an answer or a message between sessions.
     first: bool,
+    // `styled` holds the code in colors, and `text` nothing.
+    colored: bool,
     cells: [TableRow],
     lines: [Line],
     // A fold is open, closed, or has nothing inside.
@@ -150,7 +152,12 @@ component Box inherits Rectangle {
             }
             CopyButton { copy => { root.copy(); } }
         }
-        if r.kind == RowKind.code: Mono {
+        if r.kind == RowKind.code && r.colored: Styled {
+            text: r.styled;
+            default-font-family: Look.mono;
+            default-font-size: 13px;
+        }
+        if r.kind == RowKind.code && !r.colored: Mono {
             text: r.text;
             ink: r.tone == Tone.bad ? Look.bad : Look.text;
             // Output breaks where a terminal would break it.
