@@ -113,7 +113,7 @@ export component NeedCard inherits Rectangle {
                 height: parent.height - 14px;
                 for l in need.lines: Rectangle {
                     background: l.sign > 0 ? Look.added : l.sign < 0 ? Look.removed : transparent;
-                    VerticalLayout { Mono { text: l.text; wrap: char-wrap; } }
+                    VerticalLayout { Mono { text: l.text; } }
                 }
             }
         }

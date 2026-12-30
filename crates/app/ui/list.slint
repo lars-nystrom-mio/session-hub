@@ -29,7 +29,7 @@ component Row inherits Rectangle {
 
     touch := TouchArea { mouse-cursor: pointer; clicked => { if (s.heading) { root.fold(); } else { root.choose(); } } }
     HorizontalLayout {
-        padding-left: s.child ? 30px : 6px;
+        padding-left: s.child ? 46px : 6px;
         padding-right: 10px;
         spacing: 8px;
         if !s.child: Rectangle {

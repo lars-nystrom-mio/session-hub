@@ -47,7 +47,6 @@ component Styled inherits StyledText {
 export component Mono inherits Rectangle {
     in property <string> text;
     in property <color> ink: Look.text;
-    in property <TextWrap> wrap: word-wrap;
     preferred-height: input.preferred-height;
     min-height: input.preferred-height;
     input := TextInput {
@@ -58,7 +57,8 @@ export component Mono inherits Rectangle {
         font-size: 13px;
         read-only: true;
         single-line: false;
-        wrap: root.wrap;
+        // A word that is longer than a line is broken all the same.
+        wrap: word-wrap;
         selection-background-color: Look.selection;
     }
 }
@@ -160,8 +160,6 @@ component Box inherits Rectangle {
         if r.kind == RowKind.code && !r.colored: Mono {
             text: r.text;
             ink: r.tone == Tone.bad ? Look.bad : Look.text;
-            // Output breaks where a terminal would break it.
-            wrap: r.tone == Tone.plain || r.tone == Tone.letter ? TextWrap.word-wrap : TextWrap.char-wrap;
         }
         if r.kind == RowKind.change: VerticalLayout {
             for l in r.lines: Rectangle {

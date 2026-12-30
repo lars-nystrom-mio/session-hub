@@ -48,6 +48,8 @@ pub struct Client {
 #[derive(Default)]
 struct Shared {
     socket: Option<TcpStream>,
+    /// Takes the lines from the hub, and `None` when the connection is over.
+    lines: Option<Sender<Option<Vec<u8>>>>,
     next: u64,
     asked: HashMap<u64, (Instant, Done)>,
     closed: bool,
@@ -106,10 +108,14 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 }
 
 impl Shared {
-    /// The thread that reads notices, and tells everyone who waits.
+    /// The thread that handles the lines notices, and tells everyone who waits.
     fn hang_up(&self) {
         if let Some(s) = &self.socket {
             let _ = s.shutdown(Shutdown::Both);
+        }
+        // On Windows a read that waits already doesn't notice that.
+        if let Some(l) = &self.lines {
+            let _ = l.send(None);
         }
     }
 }
@@ -160,7 +166,7 @@ fn stay_connected(
     // The person ended the hub, so it isn't for this window to start another.
     let mut ended = false;
     while !lock(shared).closed {
-        let Ok((socket, mut lines)) = connect(address) else {
+        let Ok((socket, from_hub)) = connect(address) else {
             if !ended && started.is_none_or(|t| t.elapsed() > TIME_TO_START) {
                 started = Some(Instant::now());
                 // Whether it worked shows when connecting.
@@ -170,10 +176,14 @@ fn stay_connected(
             continue;
         };
         (started, ended) = (None, false);
-        lock(shared).socket = Some(socket);
+        let (tx, lines) = channel();
+        {
+            let mut s = lock(shared);
+            (s.socket, s.lines) = (Some(socket), Some(tx.clone()));
+        }
+        std::thread::spawn(move || read(from_hub, &tx));
         on_event(Event::Connected);
-        let mut line = vec![];
-        while matches!(lines.read_until(b'\n', &mut line), Ok(1..)) {
+        while let Ok(Some(line)) = lines.recv() {
             match serde_json::from_slice(&line) {
                 Ok(FromHub::Update(u)) => {
                     ended |= u == Update::Ending;
@@ -188,11 +198,10 @@ fn stay_connected(
                 // Something that only a newer hub says.
                 Ok(FromHub::Hello(_)) | Err(_) => {}
             }
-            line.clear();
         }
         let asked = {
             let mut s = lock(shared);
-            s.socket = None;
+            (s.socket, s.lines) = (None, None);
             std::mem::take(&mut s.asked)
         };
         on_event(Event::Lost);
@@ -203,6 +212,17 @@ fn stay_connected(
             ));
         }
     }
+}
+
+/// Pass on lines until the connection ends or nobody wants them any more.
+fn read(mut from_hub: impl BufRead, to: &Sender<Option<Vec<u8>>>) {
+    let mut line = vec![];
+    while matches!(from_hub.read_until(b'\n', &mut line), Ok(1..)) {
+        if to.send(Some(std::mem::take(&mut line))).is_err() {
+            return;
+        }
+    }
+    let _ = to.send(None);
 }
 
 /// A connection where the hub has said hello, so what listens there is the hub and it took the token.
