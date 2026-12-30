@@ -2,6 +2,7 @@
 //!
 //! A session that can't be read is left alone and doesn't take the others with it.
 use crate::worktree::Worktree;
+use hub_core::commands::Command;
 use hub_core::conversation::Item;
 use hub_core::session::Session;
 use serde::{Deserialize, Serialize};
@@ -110,6 +111,20 @@ impl Store {
             }
         }
         f.write_all(&lines)
+    }
+
+    /// So that they are known while the session sleeps. Without the file they come with the next process.
+    pub fn save_commands(&self, id: &str, all: &[Command]) -> io::Result<()> {
+        std::fs::write(self.commands_of(id), serde_json::to_vec(all)?)
+    }
+
+    pub fn commands(&self, id: &str) -> Vec<Command> {
+        let file = std::fs::read(self.commands_of(id)).unwrap_or_default();
+        serde_json::from_slice(&file).unwrap_or_default()
+    }
+
+    fn commands_of(&self, id: &str) -> PathBuf {
+        self.folder_of(id).join("commands.json")
     }
 
     /// Every session with its conversation, oldest first, and what couldn't be read.

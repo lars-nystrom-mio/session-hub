@@ -8,6 +8,7 @@ mod color;
 mod feed;
 mod link;
 mod markdown;
+mod menu;
 mod needs;
 mod rows;
 mod samples;
@@ -111,6 +112,10 @@ fn show_samples(name: Option<String>) -> Result<(), Box<dyn Error>> {
             if !s.writing.is_empty() {
                 write_slowly(s.session.id.clone(), s.writing);
             }
+            w.event(Event::Update(Update::Commands {
+                id: s.session.id.clone(),
+                all: samples::commands(),
+            }));
             w.event(Event::Update(Update::Whole {
                 session: s.session,
                 items: s.items,

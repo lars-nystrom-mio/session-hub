@@ -59,6 +59,9 @@ pub enum Request {
     Interrupt { session: String },
     /// End a session's process. The next message starts it again.
     Stop { session: String },
+    /// Start an orchestrator's process without saying anything, to learn its commands. It costs no tokens. Other
+    /// sessions have had their brief already.
+    Wake { session: String },
     /// Only to hear that the hub still listens.
     Ping,
     /// End every session and the hub.

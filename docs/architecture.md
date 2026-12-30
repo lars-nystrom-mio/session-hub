@@ -49,6 +49,7 @@ These cost time to find. Keep them in mind when writing the real version.
 - Set `alwaysLoad` for the hub in the MCP settings. Otherwise Claude Code hides the tools until the model searches for them.
 - A refused API request ends the turn with `subtype: "success"` and `is_error: true`. Only `is_error` tells.
 - An interrupt during a permission request withdraws it with `control_cancel_request`. The turn then ends as `error_during_execution`, with a diagnostic for its error text that isn't meant for people.
+- The answer to `initialize` lists the commands and skills that work with `-p`, before any message and without using tokens. They differ between folders, so the hub keeps them per session.
 - `set_model` and `set_permission_mode` control requests change a running session.
 
 **Windows**

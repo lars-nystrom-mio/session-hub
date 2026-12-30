@@ -1,0 +1,142 @@
+// The commands and skills that fit what is written after a "/". It opens upwards, over the conversation.
+import { Look } from "look.slint";
+
+export struct Hit { name: string, hint: string, about: string }
+
+export component CommandMenu inherits Rectangle {
+    in property <[Hit]> hits;
+    // Claude Code has been asked which commands there are.
+    in property <bool> looking;
+    // Write the command in the message box, or send it at once.
+    callback fill(string);
+    callback run(string);
+
+    property <int> shown: min(8, root.hits.length);
+    property <int> at;
+    property <int> top;
+    // Closed with Esc, until something else is written.
+    property <bool> closed;
+    out property <bool> is-open: !root.closed && root.hits.length > 0;
+
+    changed hits => {
+        root.at = 0;
+        root.top = 0;
+        root.closed = false;
+    }
+
+    function move(by: int) {
+        root.at = mod(root.at + by + root.hits.length, root.hits.length);
+        root.top = clamp(root.top, max(0, root.at - root.shown + 1), root.at);
+    }
+
+    // A key in the message box. Gives `accept` when it was meant for the list.
+    public function key(e: KeyEvent, written: string) -> EventResult {
+        if (!root.is-open) {
+            return reject;
+        }
+        if (e.text == Key.DownArrow) {
+            root.move(1);
+            return accept;
+        }
+        if (e.text == Key.UpArrow) {
+            root.move(-1);
+            return accept;
+        }
+        if (e.text == Key.Escape) {
+            root.closed = true;
+            return accept;
+        }
+        if (e.text == Key.Tab && !e.modifiers.shift) {
+            root.fill("/" + root.hits[root.at].name + " ");
+            return accept;
+        }
+        if (e.text == Key.Return && !e.modifiers.shift) {
+            // One that takes more is only filled in, unless its whole name was written.
+            if (root.hits[root.at].hint == "" || written == "/" + root.hits[root.at].name) {
+                root.run("/" + root.hits[root.at].name);
+            } else {
+                root.fill("/" + root.hits[root.at].name + " ");
+            }
+            return accept;
+        }
+        reject
+    }
+
+    height: 0px;
+    if root.is-open || root.looking: Rectangle {
+        x: 14px;
+        y: -self.height;
+        width: min(720px, parent.width - 28px);
+        height: rows.preferred-height;
+        background: Look.card;
+        border-color: Look.line;
+        border-width: 1px;
+        border-radius: 8px;
+        // Clicks between the rows are not for the conversation underneath.
+        TouchArea {
+            scroll-event(e) => {
+                if (root.is-open) {
+                    root.top = clamp(root.top + (e.delta-y < 0 ? 1 : -1), 0, root.hits.length - root.shown);
+                }
+                accept
+            }
+        }
+        rows := VerticalLayout {
+            padding: 5px;
+            if !root.is-open: Text {
+                text: "Asking Claude Code for its commands…";
+                color: Look.dim;
+                font-size: 13px;
+                height: 28px;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+            for n in root.is-open ? root.shown : 0: Rectangle {
+                property <int> i: min(n + root.top, root.hits.length - 1);
+                property <Hit> hit: root.hits[self.i];
+                height: 28px;
+                border-radius: 5px;
+                background: self.i == root.at ? Look.selection : touch.has-hover ? Look.hover : transparent;
+                accessible-role: list-item;
+                accessible-label: "/" + hit.name + ", " + hit.about;
+                accessible-item-selected: self.i == root.at;
+                accessible-action-default => { root.fill("/" + hit.name + " "); }
+                touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.fill("/" + hit.name + " "); }
+                }
+                HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 9px;
+                    spacing: 10px;
+                    Text { text: "/" + hit.name; color: Look.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                    if hit.hint != "": Text {
+                        text: hit.hint;
+                        color: Look.dim;
+                        font-size: 12px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        max-width: 160px;
+                    }
+                    Text {
+                        text: hit.about;
+                        color: i == root.at ? Look.text : Look.dim;
+                        font-size: 12px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                    }
+                }
+            }
+            if root.hits.length > root.shown && root.is-open: Text {
+                text: (root.at + 1) + " of " + root.hits.length;
+                color: Look.dim;
+                font-size: 11px;
+                height: 18px;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+            }
+        }
+    }
+}

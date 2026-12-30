@@ -1,4 +1,5 @@
 //! What the window needs to know about a session, apart from its conversation.
+use crate::commands::Command;
 use crate::conversation::Item;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -128,4 +129,6 @@ pub enum Update {
     Items { id: String, items: Vec<Item> },
     /// More of the text that Claude is writing.
     Live { id: String, more: String },
+    /// What can be written after a `/`. Not told before the session has had a process.
+    Commands { id: String, all: Vec<Command> },
 }

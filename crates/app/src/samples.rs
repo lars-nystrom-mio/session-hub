@@ -1,4 +1,5 @@
 //! Made-up conversations for looking at the window without Claude Code. `session-hub --samples` shows them.
+use hub_core::commands::Command;
 use hub_core::conversation::{Item, Kind, describe_tool};
 use hub_core::session::{Mode, Need, Role, Session, Setup, State};
 use serde_json::{Value, json};
@@ -247,15 +248,17 @@ fn gift_cards() -> Vec<Item> {
         json!({"command":"dotnet test test/Checkout.UnitTests --logger 'console;verbosity=detailed'"}),
         &test_run(400),
     ));
-    v.extend(call(
+    let [edit, edited] = call(
         "Edit",
         json!({"file_path":"C:\\Workspace\\webshop\\src\\Checkout\\Payments\\PaymentSplitter.cs",
             "old_string":"var rest = order.Total;\nreturn [new CardPayment(rest)];",
             "new_string":"var fromCard = Math.Min(card.Balance, order.Total);\nvar rest = order.Total - fromCard;\nreturn rest > 0\n    ? [new GiftCardPayment(card.Id, fromCard), new CardPayment(rest)]\n    : [new GiftCardPayment(card.Id, fromCard)];"}),
         "The file has been updated.",
-    ));
+    );
     v.extend([
+        edit,
         note("You allowed Edit"),
+        edited,
         claude(
             r#"The split works. This is the core of it:
 
@@ -361,6 +364,59 @@ I suggest the outbox, since the stock figures must not drift. [The pattern is de
         ),
         claude("Pull request 91 is ready. I'm reading it through before I merge it."),
     ]
+}
+
+/// The person's own skills among some of Claude Code's.
+pub fn commands() -> Vec<Command> {
+    let all = [
+        (
+            "gh-orchestrate-delivery",
+            "[adopt | milestone, label or issue numbers]",
+            "Plan the delivery of GitHub issues and start a session for each, two at a time unless told otherwise",
+        ),
+        (
+            "gh-deliver-issue",
+            "<issue>",
+            "Deliver one GitHub issue from branch to merged pull request",
+        ),
+        (
+            "orchestrate-delivery",
+            "[adopt | work items]",
+            "The same for work items in Azure DevOps",
+        ),
+        (
+            "explore",
+            "<question>",
+            "Find something out without changing anything",
+        ),
+        ("log-session", "", "Write down what this session did"),
+        (
+            "compact",
+            "[instructions]",
+            "Free up context by summarizing the conversation so far",
+        ),
+        ("context", "", "Show what takes up the context"),
+        (
+            "code-review",
+            "[low|medium|high] [target]",
+            "Review the current changes for bugs",
+        ),
+        (
+            "security-review",
+            "",
+            "Complete a security review of the pending changes on the current branch",
+        ),
+        ("simplify", "", "Clean up the changed code"),
+        ("init", "", "Write a CLAUDE.md for this folder"),
+        ("usage", "", "Show how much of the plan is used"),
+    ];
+    let command = |(name, hint, about): (&str, &str, &str)| Command {
+        name: name.into(),
+        hint: hint.into(),
+        about: about.into(),
+        aliases: vec![],
+    };
+    all.map(command).into()
 }
 
 /// Long enough to scroll up in while it is written.

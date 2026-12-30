@@ -10,6 +10,7 @@ use crate::store::{KINDS, Record, Report, Store, VERSION};
 use crate::tools::{Call, Desk, Tools, settings};
 use crate::worktree::{Worktree, make, name_for, remove_if_merged};
 use hub_core::claude::{claude_path, messages_given, projects_dir, transcript_in};
+use hub_core::commands::{Command, commands_of};
 use hub_core::conversation::{Item, Kind, items_of};
 use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
 pub use hub_core::wire::NewSession;
@@ -70,6 +71,9 @@ const CUT_OFF: &str = "[hub] The hub was restarted in the middle of your turn. A
 question that was open then was cut off. That was not an answer or a refusal from the person. Check what was \
 already done, then continue the same work from there, and ask again for what you still need. If the work was in \
 fact finished, just say so.";
+
+/// The id of the request that every process begins with.
+const INIT: &str = "init";
 
 /// What went wrong, in words for the person.
 type Answer<T> = Result<T, String>;
@@ -192,6 +196,8 @@ struct Run {
     /// Says who is calling when the session uses the hub's tools. A new one each time the hub starts.
     token: String,
     items: Vec<Item>,
+    /// From the last process that told them.
+    commands: Vec<Command>,
     /// What Claude is writing. It becomes an item when it is whole.
     live: String,
     process: Option<Process>,
@@ -397,7 +403,10 @@ impl Inner {
                 let _ = reply.send(outcome);
             }
             Message::Subscribe(mut window) => {
-                if self.sessions.iter().all(|r| window(&r.whole())) {
+                let commands = self.sessions.iter().filter(|r| !r.commands.is_empty());
+                let mut commands = commands.map(Run::told_commands);
+                if self.sessions.iter().all(|r| window(&r.whole())) && commands.all(|c| window(&c))
+                {
                     self.windows.push(window);
                 }
             }
@@ -476,6 +485,10 @@ impl Inner {
                 let at = self.find(&session)?;
                 self.stop(at);
             }
+            Request::Wake { session } => {
+                let at = self.find(&session)?;
+                self.wake(at)?;
+            }
             Request::Ping => {}
             Request::Quit => {
                 self.log.note("hub is ending");
@@ -519,7 +532,11 @@ impl Inner {
             if record.session.state != State::Terminal {
                 record.session.state = State::Stopped;
             }
-            self.sessions.push(Run::new(record, items));
+            let commands = self.store.commands(&record.session.id);
+            self.sessions.push(Run {
+                commands,
+                ..Run::new(record, items)
+            });
         }
         let n = self.sessions.len();
         self.log.note(&format!("sessions found: {n}"));
@@ -764,7 +781,38 @@ impl Inner {
         Ok(())
     }
 
+    /// So that its commands are known before the first message. The answer tells them to the windows.
+    fn wake(&mut self, at: usize) -> Answer<()> {
+        let r = &self.sessions[at];
+        let asleep = r.process.is_none() && r.record.session.state == State::Stopped;
+        if asleep && !r.is_child() && !self.quitting {
+            self.launch(at)?;
+            self.set_state(at, State::Idle);
+        }
+        Ok(())
+    }
+
+    fn learn_commands(&mut self, at: usize, answer: &Value) {
+        let all = commands_of(answer);
+        if all.is_empty() || all == self.sessions[at].commands {
+            return;
+        }
+        self.sessions[at].commands = all;
+        let r = &self.sessions[at];
+        let (saved, told) = (
+            self.store.save_commands(&r.record.session.id, &r.commands),
+            r.told_commands(),
+        );
+        if let Err(e) = saved {
+            self.note(at, &format!("commands could not be saved: {e}"));
+        }
+        self.tell(&told);
+    }
+
     fn setting_answered(&mut self, at: usize, response: &Value) {
+        if response["request_id"] == INIT {
+            return self.learn_commands(at, &response["response"]);
+        }
         let r = &mut self.sessions[at];
         let place = r
             .unsettled
@@ -895,7 +943,9 @@ impl Inner {
         r.process = Some(process);
         (r.background, r.timer, r.outdated) = (0, false, false);
         r.unsettled.clear();
-        r.write(&json!({"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}));
+        r.write(
+            &json!({"type":"control_request","request_id":INIT,"request":{"subtype":"initialize"}}),
+        );
         Ok(resume)
     }
 
@@ -1313,6 +1363,7 @@ impl Run {
             record,
             token: Uuid::new_v4().to_string(),
             items,
+            commands: vec![],
             live: String::new(),
             process: None,
             quiet_since: Instant::now(),
@@ -1334,6 +1385,13 @@ impl Run {
             session: self.record.session.clone(),
             items: self.items.clone(),
             live: self.live.clone(),
+        }
+    }
+
+    fn told_commands(&self) -> Update {
+        Update::Commands {
+            id: self.record.session.id.clone(),
+            all: self.commands.clone(),
         }
     }
 

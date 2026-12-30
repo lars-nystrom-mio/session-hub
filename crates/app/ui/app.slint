@@ -2,8 +2,9 @@ import { TextEdit, Button } from "std-widgets.slint";
 import { Look } from "look.slint";
 import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line } from "conversation.slint";
 import { NeedCard, NeedView, Question, Choice } from "needs.slint";
+import { CommandMenu, Hit } from "menu.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
-export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice }
+export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Hit }
 
 // The layout is in docs/decisions.md. The plan's place to the right of the conversation is still empty.
 export component App inherits Window {
@@ -44,6 +45,10 @@ export component App inherits Window {
     in property <bool> sending;
     in property <string> problem;
     callback send(string);
+    callback written(string);
+    changed draft => { root.written(root.draft); }
+    in property <[Hit]> menu;
+    in property <bool> menu-looking;
 
     title: "Session hub";
     preferred-width: 1280px;
@@ -138,6 +143,19 @@ export component App inherits Window {
                         padding-top: 6px;
                         Text { text: root.problem; color: Look.bad; font-size: 13px; wrap: word-wrap; }
                     }
+                    menu := CommandMenu {
+                        hits: root.menu;
+                        looking: root.menu-looking;
+                        fill(text) => {
+                            root.draft = text;
+                            input.set-selection-offsets(10000, 10000);
+                            input.focus();
+                        }
+                        run(text) => {
+                            root.draft = text;
+                            root.send(text);
+                        }
+                    }
                     HorizontalLayout {
                         padding: 10px;
                         padding-left: 14px;
@@ -163,6 +181,9 @@ export component App inherits Window {
                             text <=> root.draft;
                             placeholder-text: root.in-terminal ? "This conversation is open in a terminal" : "Enter sends, Shift+Enter makes a new line";
                             key-pressed(e) => {
+                                if (menu.key(e, self.text) == EventResult.accept) {
+                                    return accept;
+                                }
                                 if (e.text == Key.Return && !e.modifiers.shift) {
                                     root.send(self.text);
                                     return accept;

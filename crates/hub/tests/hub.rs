@@ -109,7 +109,9 @@ impl Window {
             }
             Update::Whole { .. } => false,
             Update::Changed { session } => session.name == only,
-            Update::Items { id, .. } | Update::Live { id, .. } => self.ids.contains(id),
+            Update::Items { id, .. } | Update::Live { id, .. } | Update::Commands { id, .. } => {
+                self.ids.contains(id)
+            }
         }
     }
 
@@ -138,6 +140,7 @@ impl Window {
                     self.live.clear();
                 }
                 Update::Live { more, .. } => self.live += &more,
+                Update::Commands { .. } => {}
             }
         }
     }
@@ -802,6 +805,37 @@ fn everything_is_back_after_a_restart() {
     quit(&hub);
 }
 
+/// The names of the next commands that a window is told.
+fn told_commands(updates: &Receiver<Update>) -> Vec<String> {
+    loop {
+        if let Update::Commands { all, .. } = updates.recv_timeout(Duration::from_secs(20)).unwrap()
+        {
+            return all.into_iter().map(|c| c.name).collect();
+        }
+    }
+}
+
+#[test]
+fn commands_are_known_before_the_first_message_and_while_asleep() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let first = updates(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let session = id.clone();
+    hub.ask(Request::Wake { session }).unwrap();
+    assert_eq!(told_commands(&first), ["compact", "tidy"]);
+    window.until("awake", |w| w.state == State::Idle);
+    // The process that was woken takes the first message.
+    send(&hub, &id, "count").unwrap();
+    window.until_said("You have sent 1 messages.");
+    quit(&hub);
+
+    let hub = hub_in(&folder);
+    assert_eq!(told_commands(&updates(&hub)), ["compact", "tidy"]);
+    quit(&hub);
+}
+
 /// Windows can't remove a folder that a running process works in, which shows whether the session is gone.
 /// Elsewhere this only checks that the hub can be killed, since nothing there ends the session at once.
 #[test]
@@ -1058,7 +1092,7 @@ fn four_orchestrators_share_one_limit_without_mixing() {
                     assert!(heard.insert(i.text.clone()), "twice: {}", i.text);
                 }
             }
-            Update::Live { .. } => {}
+            Update::Live { .. } | Update::Commands { .. } => {}
         }
     }
     assert!(waited);
