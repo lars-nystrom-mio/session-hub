@@ -6,10 +6,12 @@
 //! - `session-hub --samples [name]` shows made-up conversations, for working on the window.
 mod color;
 mod feed;
+mod kept;
 mod link;
 mod markdown;
 mod menu;
 mod needs;
+mod plan;
 mod rows;
 mod samples;
 mod window;
@@ -98,6 +100,7 @@ fn show_window() -> Result<(), Box<dyn Error>> {
     Window::open(
         &app,
         Box::new(move |request, done| client.ask(request, done)),
+        Some(data_dir().join("window.json")),
     );
     Ok(app.run()?)
 }
@@ -105,7 +108,7 @@ fn show_window() -> Result<(), Box<dyn Error>> {
 fn show_samples(name: Option<String>) -> Result<(), Box<dyn Error>> {
     let app = new_app()?;
     let nobody = |_, done: window::Done| done(Err("There is no hub behind the samples.".into()));
-    Window::open(&app, Box::new(nobody));
+    Window::open(&app, Box::new(nobody), None);
     later(move |w| {
         w.event(Event::Connected);
         w.event(Event::Update(Update::Account {

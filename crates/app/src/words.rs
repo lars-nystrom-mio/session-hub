@@ -56,6 +56,8 @@ fn of_hub_call(tool: &str, input: &Value) -> String {
         "start_session" if s("role") == "delivery" => format!("Started the delivery {}", s("name")),
         "start_session" => format!("Started the session {}", s("name")),
         "message_session" => format!("Wrote to {}: {}", s("name"), first_line(s("text"))),
+        "plan" if input["clear"] == true => "Cleared its plan".into(),
+        "plan" => "Updated its plan".into(),
         "read_session" => format!("Read what {} has done", s("name")),
         "list_sessions" => "Looked at its sessions".into(),
         "report" => {

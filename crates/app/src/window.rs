@@ -2,8 +2,10 @@
 //!
 //! Everything here runs on the window's own thread. What comes from the hub on other threads is handed over to it
 //! with `later`.
+use crate::kept::Kept;
 use crate::menu::Menu;
 use crate::needs::{Ask as Asked, Questions, asked_by};
+use crate::plan::{self, Row, Worker};
 use crate::rows::Conversation;
 use crate::{App, Light, NeedView, SessionRow, Setup as SetupView, link, needs, words};
 use hub::client::Event;
@@ -49,6 +51,11 @@ pub struct Window {
     /// When a request last took another's place on the screen.
     needs_moved: Option<Instant>,
     menu: Menu,
+    /// The plan beside the conversation, and the sessions outside it.
+    plan: (Vec<Row>, Vec<Row>),
+    kept: Kept,
+    /// Where `kept` is saved.
+    file: Option<PathBuf>,
 }
 
 struct Entry {
@@ -60,12 +67,14 @@ struct Entry {
 
 impl Window {
     /// From now on the window is reached with `later`. `select` is the name of the session to begin with.
-    pub fn open(app: &App, ask: Ask) {
+    pub fn open(app: &App, ask: Ask, file: Option<PathBuf>) {
         let list = Rc::new(VecModel::default());
         app.set_sessions(list.clone().into());
         let needs = Rc::new(VecModel::default());
         app.set_needs(needs.clone().into());
         app.set_rows(ModelRc::from(Rc::new(Conversation::default())));
+        let kept = file.as_deref().map(Kept::read).unwrap_or_default();
+        app.set_plan_open(kept.plan);
         let window = Window {
             app: app.as_weak(),
             ask: Rc::new(ask),
@@ -79,6 +88,9 @@ impl Window {
             needs,
             needs_moved: None,
             menu: Menu::default(),
+            plan: Default::default(),
+            kept,
+            file,
         };
         WINDOW.set(Some(window));
         app.on_choose(|id| with(|w| w.choose(&id)));
@@ -99,6 +111,7 @@ impl Window {
         });
         app.on_written(|_| with(Window::show_menu));
         app.on_interrupt(|| with(Window::interrupt));
+        app.on_show_plan(|open| with(|w| w.open_plan(open)));
         app.on_allow(|id| with(|w| w.answer(&id, |_| Some(Answer::Allow))));
         app.on_refuse(|id| with(|w| w.answer(&id, |_| Some(Answer::Refuse))));
         app.on_submit(|id| with(|w| w.submit(&id)));
@@ -288,6 +301,7 @@ impl Window {
         let repos: Vec<SharedString> = all_repos(s).iter().map(|f| path_text(f)).collect();
         app.set_repos(ModelRc::new(VecModel::from(repos)));
         self.show_need();
+        self.show_plan();
     }
 
     /// Show the form, filled in as the last orchestrator was started.
@@ -424,7 +438,19 @@ impl Window {
         let asked = self
             .find(&self.selected)
             .map(|at| &self.entries[at].session);
-        let all = asked.map(asked_by).unwrap_or_default();
+        let mut all = asked.map(asked_by).unwrap_or_default();
+        let is_go = |a: &Asked| matches!(a, Asked::Go(..));
+        let mut go = NeedView::default();
+        if self.kept.plan
+            && let Some(at) = all.iter().position(is_go)
+            && let Some(session) = asked
+        {
+            // It has its place in the plan.
+            let ask = all.remove(at);
+            let questions = self.questions.entry(ask.id(session));
+            let questions = questions.or_insert_with(|| ask.questions());
+            go = needs::go_beside_plan(ask.view(session, questions, 0));
+        }
         let view = match asked.zip(all.first()) {
             Some((session, ask)) => {
                 let questions = self.questions.entry(ask.id(session));
@@ -433,10 +459,71 @@ impl Window {
             }
             None => NeedView::default(),
         };
-        if app.get_need().id != view.id {
+        if app.get_need().id != view.id || app.get_go().id != go.id {
             self.needs_moved = Some(Instant::now());
         }
         app.set_need(view);
+        app.set_go(go);
+    }
+
+    fn open_plan(&mut self, open: bool) {
+        self.app.unwrap().set_plan_open(open);
+        self.kept.plan = open;
+        if let Some(file) = &self.file {
+            self.kept.save(file);
+        }
+        self.show_need();
+    }
+
+    /// The plan of the orchestrator that is shown, and its sessions that aren't in it.
+    fn show_plan(&mut self) {
+        let Some(at) = self.find(&self.selected) else {
+            return;
+        };
+        let session = &self.entries[at].session;
+        if session.role != Role::Orchestrator {
+            return;
+        }
+        let own = |e: &&Entry| e.session.parent.as_ref() == Some(&session.id);
+        let work = |e: &Entry| Worker {
+            id: e.session.id.clone(),
+            light: light(e),
+            about: state_in_words(e).into(),
+        };
+        let works_on = |key: &str| {
+            // The newest, if there have been several.
+            let mut all = self.entries.iter().rev().filter(own);
+            all.find(|e| e.session.item.as_deref() == Some(key))
+                .map(work)
+        };
+        let of_plan = session.plan.as_ref();
+        let items = of_plan.map_or(vec![], |p| plan::rows(p, works_on));
+        let in_plan = |e: &&Entry| {
+            let item = e.session.item.as_deref();
+            item.is_some_and(|i| of_plan.is_some_and(|p| p.item(i).is_some()))
+        };
+        let others = self.entries.iter().filter(own).filter(|e| !in_plan(e));
+        let others = others.map(|e| Row {
+            title: e.session.name.clone(),
+            about: state_in_words(e).into(),
+            light: light(e),
+            session: e.session.id.clone(),
+            ..Row::default()
+        });
+        let new = (items, others.collect());
+        let app = self.app.unwrap();
+        app.set_plan_title(of_plan.map_or("", |p| &p.title).into());
+        // Only when it differs, so that it isn't drawn again for every change in some conversation.
+        if self.plan != new {
+            app.set_plan_tally(match new.0.is_empty() {
+                true => "".into(),
+                false => plan::tally(&new.0).into(),
+            });
+            app.set_plan_lanes(plan::lanes(&new.0));
+            app.set_plan_items(plan::model(&new.0));
+            app.set_plan_others(plan::model(&new.1));
+            self.plan = new;
+        }
     }
 
     /// What all sessions ask. Those that are shown already stay as they are, so that writing in one isn't disturbed.
@@ -473,6 +560,10 @@ impl Window {
         let shown = app.get_need();
         if shown.id == need && shown.ready != ready {
             app.set_need(NeedView { ready, ..shown });
+        }
+        let go = app.get_go();
+        if go.id == need && go.ready != ready {
+            app.set_go(NeedView { ready, ..go });
         }
         for (at, n) in self.needs.iter().enumerate() {
             if n.id == need && n.ready != ready {
@@ -551,6 +642,7 @@ impl Window {
             self.list.remove(rows.len());
         }
         self.show_needs();
+        self.show_plan();
     }
 
     /// The text stays in the box until the hub has it.

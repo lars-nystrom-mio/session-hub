@@ -69,6 +69,7 @@ export component NeedCard inherits Rectangle {
     in property <NeedView> need;
     // Among others from other sessions, instead of in its own conversation.
     in property <bool> listed;
+    in property <bool> can-open: root.listed;
     callback open();
     callback allow();
     callback refuse();
@@ -153,7 +154,7 @@ export component NeedCard inherits Rectangle {
             if root.asks && !need.plan: Button { text: "Answer"; primary: true; enabled: need.ready; clicked => { root.submit(); } }
             if !root.asks && !need.plan: Button { text: "Allow once"; primary: true; clicked => { root.allow(); } }
             if !need.plan: Button { text: root.asks ? "Don't answer" : "Refuse"; clicked => { root.refuse(); } }
-            if root.listed: Button { text: "Open the conversation"; clicked => { root.open(); } }
+            if root.can-open: Button { text: "Open the conversation"; clicked => { root.open(); } }
         }
     }
 }

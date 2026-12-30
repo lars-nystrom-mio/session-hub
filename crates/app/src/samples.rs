@@ -34,7 +34,9 @@ pub fn samples() -> Vec<Sample> {
     use Role::*;
     use State::*;
     vec![
-        sample("checkout", Orchestrator, None, Waiting, checkout()).needing(vec![question()]),
+        sample("checkout", Orchestrator, None, Waiting, checkout())
+            .planning(checkout_plan())
+            .needing(vec![question()]),
         sample(
             "1412-gift-cards",
             Delivery,
@@ -42,8 +44,9 @@ pub fn samples() -> Vec<Sample> {
             Waiting,
             gift_cards(),
         )
-        .needing(vec![permission(), change()]),
-        sample("1415-vat", Delivery, Some("checkout"), Working, vat()),
+        .needing(vec![permission(), change()])
+        .on("webshop#1412"),
+        sample("1415-vat", Delivery, Some("checkout"), Working, vat()).on("webshop#1415"),
         sample(
             "why-slow-cart",
             Exploration,
@@ -67,7 +70,8 @@ pub fn samples() -> Vec<Sample> {
             Some("stock-service"),
             Stopped,
             retry_queue(),
-        ),
+        )
+        .on("stock#88"),
         sample(
             "Översätt hjälptexter",
             Orchestrator,
@@ -119,6 +123,10 @@ impl Sample {
             kind: kind.into(),
             summary: summary.into(),
         });
+        self
+    }
+    fn on(mut self, item: &str) -> Self {
+        self.session.item = Some(item.into());
         self
     }
     fn planning(mut self, plan: Plan) -> Self {
@@ -189,6 +197,15 @@ fn permission() -> Need {
             "description":"Add the migration and update the local database"}),
         asked: 1,
     }
+}
+
+fn checkout_plan() -> Plan {
+    let plan = json!({"title":"Checkout 3.2","items":[
+        {"repo":"webshop","id":"1412","title":"Pay with gift cards","start":"now"},
+        {"repo":"webshop","id":"1415","title":"Wrong VAT when a campaign has several rates","start":"now"},
+        {"repo":"webshop","id":"1419","title":"The cart takes four seconds to open","start":"later","after":["1415"],"proposed":true},
+        {"repo":"webshop","id":"1423","title":"Remember the chosen store","start":"later","after":["1412"]}]});
+    Plan::read(&plan).expect("a plan")
 }
 
 fn plan() -> Plan {

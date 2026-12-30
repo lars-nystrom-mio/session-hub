@@ -3,11 +3,12 @@ import { Look } from "look.slint";
 import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line } from "conversation.slint";
 import { NeedCard, NeedsPage, NeedView, Question, Choice } from "needs.slint";
 import { NewOrchestrator, Settings, Setup } from "setup.slint";
+import { PlanPanel, PlanRow, RailPart } from "plan.slint";
 import { CommandMenu, Hit } from "menu.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
-export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit }
+export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart }
 
-// The layout is in docs/decisions.md. The plan's place to the right of the conversation is still empty.
+// The layout is in docs/decisions.md.
 export component App inherits Window {
     in property <string> version;
     in property <bool> claude-missing;
@@ -77,6 +78,16 @@ export component App inherits Window {
     callback pick(id: string, question: int, option: int);
     callback write(id: string, question: int, text: string);
 
+    // The plan of the orchestrator that is shown.
+    in property <bool> plan-open;
+    callback show-plan(bool);
+    in property <string> plan-title;
+    in property <string> plan-tally;
+    in property <[PlanRow]> plan-items;
+    in property <int> plan-lanes;
+    in property <[PlanRow]> plan-others;
+    in property <NeedView> go;
+
     // The message box.
     in-out property <string> draft;
     in property <bool> sending;
@@ -90,7 +101,7 @@ export component App inherits Window {
     title: "Session hub";
     preferred-width: 1280px;
     preferred-height: 820px;
-    min-width: 900px;
+    min-width: 1000px;
     min-height: 400px;
     background: Look.bg;
 
@@ -187,6 +198,7 @@ export component App inherits Window {
                             VerticalLayout {
                                 alignment: center;
                                 horizontal-stretch: 1;
+                                min-width: 90px;
                                 Text { text: root.name; color: Look.text; font-size: 15px; font-weight: 700; overflow: elide; }
                                 Text { text: root.about; color: Look.dim; font-size: 12px; overflow: elide; }
                             }
@@ -195,6 +207,13 @@ export component App inherits Window {
                                 Button {
                                     text: root.runs-with + (root.settings-open ? "  ▴" : "  ▾");
                                     clicked => { root.settings-open = !root.settings-open; }
+                                }
+                            }
+                            if root.orchestrator: VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    text: root.plan-open ? "Hide plan" : "Show plan";
+                                    clicked => { root.show-plan(!root.plan-open); }
                                 }
                             }
                             if root.busy: VerticalLayout {
@@ -309,6 +328,21 @@ export component App inherits Window {
                         }
                     }
                 }
+            }
+            if root.orchestrator && root.plan-open && root.sessions.length > 0 && !root.making && !root.needs-open: PlanPanel {
+                horizontal-stretch: 0;
+                min-width: 250px;
+                preferred-width: 320px;
+                max-width: 320px;
+                title: root.plan-title;
+                tally: root.plan-tally;
+                items: root.plan-items;
+                lanes: root.plan-lanes;
+                others: root.plan-others;
+                go: root.go;
+                open(id) => { root.choose(id); input.focus(); }
+                submit(id) => { root.submit(id); }
+                write(id, q, text) => { root.write(id, q, text); }
             }
         }
     }

@@ -94,6 +94,17 @@ impl Ask<'_> {
     }
 }
 
+/// The go for a plan that is on the screen already.
+pub fn go_beside_plan(view: NeedView) -> NeedView {
+    NeedView {
+        title: "Waits for your go".into(),
+        about: "To change something, write to the orchestrator.".into(),
+        lines: Default::default(),
+        more: 0,
+        ..view
+    }
+}
+
 /// Nothing is left to answer.
 pub fn is_ready(questions: &Questions) -> bool {
     answers(questions).is_some()
@@ -101,12 +112,7 @@ pub fn is_ready(questions: &Questions) -> bool {
 
 /// One line for each item, with when it starts.
 fn items(plan: &Plan) -> Vec<Line> {
-    let repo = plan.items.first().map(|i| &i.repo);
-    let several = plan.items.iter().any(|i| Some(&i.repo) != repo);
-    let short = |key: &str| match key.split_once('#') {
-        Some((_, id)) if !several => format!("#{id}"),
-        _ => key.to_string(),
-    };
+    let short = |key: &str| crate::plan::short(plan, key);
     let one = |i: &Item| {
         let after: Vec<_> = i.after.iter().map(|a| short(a)).collect();
         let mut when = match i.start {
@@ -352,7 +358,7 @@ mod tests {
         let samples = crate::samples::samples();
         let mut session = samples
             .into_iter()
-            .find(|s| s.session.plan.is_some())
+            .find(|s| s.session.plan.as_ref().is_some_and(|p| p.gate.is_some()))
             .unwrap()
             .session;
         let waits = |s: &Session| asked_by(s).len() == 1;
