@@ -58,6 +58,7 @@ These cost time to find. Keep them in mind when writing the real version.
 
 **Windows**
 - Each copy of a socket keeps its own read timeout. Clear it on the copy that reads, or the hub goes deaf after a few seconds.
+- Shutting down a socket doesn't wake a read that already waits on another copy of it, as it does on Linux. Tell whoever waits in another way.
 - A job object with "kill on close" ends a session when the hub ends, however it ends.
 - Start processes without a console window, and the hub detached from the window.
 

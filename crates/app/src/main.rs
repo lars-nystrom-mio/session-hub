@@ -24,6 +24,7 @@ use hub_core::claude::claude_path;
 use hub_core::conversation::{Item, Kind};
 use hub_core::paths::data_dir;
 use hub_core::session::Update;
+use slint::fontique_012::fontique::GenericFamily;
 use std::error::Error;
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -85,12 +86,22 @@ fn quit_hub() -> Result<(), Box<dyn Error>> {
 
 fn new_app() -> Result<App, slint::PlatformError> {
     let app = App::new()?;
+    add_symbols();
     if !cfg!(windows) {
         app.global::<Look>().set_mono("DejaVu Sans Mono".into());
     }
     app.set_version(env!("CARGO_PKG_VERSION").into());
     app.set_claude_missing(claude_path().is_none());
     Ok(app)
+}
+
+/// Windows' usual fonts lack many symbols, such as the triangles of a fold or a check mark in an answer, and Slint
+/// draws nothing for those. Another of its fonts has them.
+fn add_symbols() {
+    let mut fonts = slint::fontique_012::shared_collection();
+    if let Some(symbols) = fonts.family_id("Segoe UI Symbol") {
+        fonts.append_generic_families(GenericFamily::SansSerif, [symbols].into_iter());
+    }
 }
 
 fn show_window() -> Result<(), Box<dyn Error>> {

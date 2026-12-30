@@ -17,7 +17,8 @@ pulldown-cmark = { version = "0.13", default-features = false }
 rfd = { version = "0.18", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+# The fontique feature may change in a minor version.
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-fontique-012"] }
 slint-build = "1.19"
 tiny_http = "0.12"
 uuid = { version = "1", features = ["v4"] }

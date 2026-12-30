@@ -1208,8 +1208,11 @@ fn each_delivery_has_a_worktree_until_its_work_is_merged() {
         w.until("idle", |w| w.state == State::Idle);
     }
     let [a, b] = names.map(|n| session(&hub, n));
+    // Git writes out a short name in the path, such as RUNNER~1.
+    let inside = mine.join(".claude").canonicalize().unwrap();
     for s in [&a, &b] {
-        assert!(s.folder.starts_with(mine.join(".claude")), "{:?}", s.folder);
+        let folder = s.folder.canonicalize().unwrap();
+        assert!(folder.starts_with(&inside), "{folder:?}");
         assert!(s.folder.is_dir());
     }
     assert_ne!(a.folder, b.folder);
