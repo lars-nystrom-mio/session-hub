@@ -1,7 +1,7 @@
 // An orchestrator's plan, to the right of its conversation. Rust makes the rows (plan.rs).
 import { ScrollView } from "std-widgets.slint";
 import { Look } from "look.slint";
-import { Light } from "list.slint";
+import { Light, Lights, Dot } from "list.slint";
 import { NeedCard, NeedView } from "needs.slint";
 
 // A piece of a line from one item to another that waits for it. The lines run in lanes beside the dots.
@@ -20,11 +20,12 @@ export struct PlanRow {
 
 component Item inherits Rectangle {
     in property <PlanRow> r;
-    in property <int> lanes;
     callback open();
-    // Where the dot is, and the lines meet it.
-    property <length> dot-y: 17px;
     property <bool> opens: r.session != "";
+    // Where the dot is, and the lines meet it.
+    property <length> middle: root.height / 2;
+    property <length> text-x: r.number == "" ? 42px : 114px;
+    height: 59.4px;
     background: root.opens && touch.has-hover ? Look.hover : transparent;
     accessible-role: button;
     accessible-enabled: root.opens;
@@ -36,41 +37,80 @@ component Item inherits Rectangle {
         clicked => { root.open(); }
     }
     for p in r.rail: Rectangle {
-        property <length> line-x: 27px + p.lane * 6px;
-        property <color> ink: p.met ? Look.good : p.proposed ? Look.selected : Look.dim;
-        if p.up: Rectangle { x: line-x; y: 0px; width: 1px; height: root.dot-y; background: ink; }
-        if p.down: Rectangle { x: line-x; y: root.dot-y; width: 1px; height: root.height - root.dot-y; background: ink; }
-        if p.stub: Rectangle { x: 20px; y: root.dot-y; width: line-x - 19px; height: 1px; background: ink; }
+        property <length> line-x: 32px + p.lane * 6.6px;
+        property <color> ink: p.met ? Look.good : Look.rail;
+        // From the dot around a corner, or straight through.
+        if p.up && !p.proposed: Rectangle {
+            x: 23px;
+            y: 0px;
+            width: line-x - 22px;
+            height: p.stub ? root.middle + 1px : root.height;
+            clip: true;
+            Rectangle {
+                x: -20px;
+                y: -20px;
+                width: parent.width + 20px;
+                height: p.stub ? parent.height + 20px : parent.height + 40px;
+                border-width: 1.65px;
+                border-color: ink;
+                border-radius: 4.4px;
+            }
+        }
+        if p.down && p.stub && !p.proposed: Rectangle {
+            x: 23px;
+            y: root.middle - 1px;
+            width: line-x - 22px;
+            height: root.height - self.y;
+            clip: true;
+            Rectangle {
+                x: -20px;
+                width: parent.width + 20px;
+                y: 0px;
+                height: parent.height + 20px;
+                border-width: 1.65px;
+                border-color: ink;
+                border-radius: 4.4px;
+            }
+        }
+        // An order that the person hasn't agreed to is dashed.
+        if p.proposed && p.stub: Rectangle { x: 23px; y: root.middle - 0.8px; width: 4px; height: 1.65px; background: ink; }
+        if p.proposed: Rectangle {
+            x: line-x - 1px;
+            y: p.up ? 0px : root.middle + 2px;
+            width: 1.65px;
+            height: (p.down ? root.height : root.middle) - self.y;
+            clip: true;
+            for n in 8: Rectangle { y: n * 7.6px; height: 4px; background: ink; }
+        }
     }
-    Rectangle {
-        x: 11px;
-        y: root.dot-y - (self.height - 1px) / 2;
-        width: 9px;
-        height: r.skipped ? 2px : 9px;
-        border-radius: r.skipped ? 0px : 4.5px;
-        border-width: r.light == Light.off && !r.skipped ? 1px : 0px;
-        border-color: r.held ? Look.warn : Look.dim;
-        background: r.skipped ? Look.dim : r.light == Light.waiting ? Look.warn : r.light == Light.working ? Look.accent : r.light == Light.failed ? Look.bad : r.light == Light.ready || r.light == Light.done ? Look.good : Look.side;
+    if r.skipped: Rectangle { x: 17.6px; width: 11px; height: 2px; background: Look.rail; }
+    if !r.skipped: Dot { x: 17.6px; light: r.light; held: r.held; }
+    if r.number != "": Text {
+        x: 59px;
+        width: 54px;
+        text: r.number;
+        color: Look.accent;
+        font-family: Look.mono;
+        font-size: 14.3px;
+        overflow: elide;
     }
     VerticalLayout {
-        padding-left: 30px + root.lanes * 6px;
-        padding-right: 14px;
-        padding-top: 8px;
-        padding-bottom: 8px;
-        spacing: 1px;
+        x: root.text-x;
+        width: parent.width - self.x - 16px;
+        alignment: center;
+        spacing: 2px;
         Text {
-            text: r.number == "" ? r.title : r.number + "  " + r.title;
+            text: r.title;
             color: r.skipped ? Look.dim : Look.text;
-            font-size: 13px;
-            wrap: word-wrap;
-            min-width: 0px;
+            font-size: Look.size;
+            overflow: elide;
         }
         Text {
             text: r.about;
-            color: r.light == Light.waiting ? Look.warn : r.light == Light.failed ? Look.bad : r.light == Light.working ? Look.accent : r.light == Light.done ? Look.good : Look.dim;
-            font-size: 12px;
-            wrap: word-wrap;
-            min-width: 0px;
+            color: Lights.color(r.light);
+            font-size: 14.3px;
+            font-weight: r.light == Light.waiting ? 600 : 400;
+            overflow: elide;
         }
     }
 }
@@ -79,9 +119,9 @@ export component PlanPanel inherits Rectangle {
     in property <string> title;
     in property <string> tally;
     in property <[PlanRow]> items;
-    in property <int> lanes;
-    // Sessions that work on something outside the plan.
+    // Sessions that work on something outside the plan, and what to call them.
     in property <[PlanRow]> others;
+    in property <string> others-are;
     // The go, when the plan waits for it.
     in property <NeedView> go;
     callback open(session: string);
@@ -92,21 +132,22 @@ export component PlanPanel inherits Rectangle {
     Rectangle { x: 0px; width: 1px; background: Look.line; }
     VerticalLayout {
         padding-left: 1px;
-        VerticalLayout {
-            padding: 12px;
-            padding-left: 14px;
-            spacing: 2px;
+        if root.items.length > 0: VerticalLayout {
+            padding: 16.5px;
+            padding-left: 17.6px;
+            padding-right: 17.6px;
+            spacing: 7px;
             Text {
                 text: root.title == "" ? "Plan" : root.title;
                 color: Look.text;
-                font-size: 14px;
-                font-weight: 700;
+                font-size: Look.size;
+                font-weight: 600;
                 wrap: word-wrap;
                 min-width: 0px;
             }
-            if root.tally != "": Text { text: root.tally; color: Look.dim; font-size: 12px; wrap: word-wrap; }
+            if root.tally != "": Text { text: root.tally; color: Look.dim; font-size: 14.3px; wrap: word-wrap; }
         }
-        Rectangle { height: 1px; background: Look.line; }
+        if root.items.length > 0: Rectangle { height: 1px; background: Look.line; }
         scroll := ScrollView {
             vertical-stretch: 1;
             content-width: self.visible-width;
@@ -115,34 +156,32 @@ export component PlanPanel inherits Rectangle {
                 width: scroll.visible-width;
                 alignment: start;
                 padding-bottom: 10px;
-                if root.go.id != "": VerticalLayout {
-                    padding: 10px;
-                    padding-bottom: 6px;
-                    NeedCard {
-                        need: root.go;
-                        listed: true;
-                        can-open: false;
-                        submit => { root.submit(root.go.id); }
-                        write(q, text) => { root.write(root.go.id, q, text); }
-                    }
+                if root.go.id != "": NeedCard {
+                    need: root.go;
+                    beside-plan: true;
+                    submit => { root.submit(root.go.id); }
+                    write(q, text) => { root.write(root.go.id, q, text); }
                 }
                 if root.items.length == 0: VerticalLayout {
-                    padding: 14px;
+                    padding: 17.6px;
                     Text {
                         text: "No plan yet. It shows here as soon as the orchestrator proposes one.";
                         color: Look.dim;
-                        font-size: 13px;
+                        font-size: Look.size;
                         wrap: word-wrap;
                     }
                 }
-                for r in root.items: Item { r: r; lanes: root.lanes; open => { root.open(r.session); } }
+                if root.items.length > 0: Rectangle { height: 6.6px; }
+                for r in root.items: Item { r: r; open => { root.open(r.session); } }
+                if root.items.length > 0: Rectangle { height: 6.6px; }
+                if root.others.length > 0: Rectangle { height: 1px; background: Look.line; }
                 if root.others.length > 0: VerticalLayout {
-                    padding-left: 14px;
-                    padding-top: 14px;
-                    padding-bottom: 4px;
-                    Text { text: "Outside the plan"; color: Look.dim; font-size: 12px; font-weight: 600; }
+                    padding-left: 17.6px;
+                    padding-top: 12px;
+                    padding-bottom: 5px;
+                    Text { text: root.others-are; color: Look.dim; font-size: Look.small; font-weight: 600; }
                 }
-                for r in root.others: Item { r: r; lanes: 0; open => { root.open(r.session); } }
+                for r in root.others: Item { height: 55px; r: r; open => { root.open(r.session); } }
             }
         }
     }

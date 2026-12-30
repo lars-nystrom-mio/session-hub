@@ -56,14 +56,14 @@ pub fn rows(plan: &Plan, worker: impl Fn(&str) -> Option<Worker>) -> Vec<Row> {
             .filter(|a| place(a).is_none_or(|p| !is_done(p)))
             .map(|a| short(plan, a))
             .collect();
-        let held = i.start == Start::Hold;
+        let (held, skipped) = (i.start == Start::Hold, i.start == Start::Skip);
         let mut about = match i.start {
-            Start::Skip => "skipped".to_string(),
-            Start::Hold => "on hold".into(),
-            _ if !left.is_empty() => format!("after {}", left.join(", ")),
-            _ if plan.gate.is_some() => "starts on your go".into(),
-            Start::Later if i.after.is_empty() => "later".into(),
-            _ => "next".into(),
+            Start::Skip => "Skipped".to_string(),
+            Start::Hold => "On hold".into(),
+            _ if !left.is_empty() => format!("After {}", left.join(", ")),
+            _ if plan.gate.is_some() => "Starts on your go".into(),
+            Start::Later if i.after.is_empty() => "Later".into(),
+            _ => "Next".into(),
         };
         if held && !left.is_empty() {
             about += &format!(", after {}", left.join(", "));
@@ -72,9 +72,12 @@ pub fn rows(plan: &Plan, worker: impl Fn(&str) -> Option<Worker>) -> Vec<Row> {
             about += ", a suggestion";
         }
         if let Some(q) = i.question.filter(|_| plan.gate.is_some()) {
-            about += &format!(", waits for question {q}");
+            about += &format!(": Q{q}");
         }
-        if !i.reason.is_empty() {
+        if skipped && !i.reason.is_empty() {
+            // The dash instead of a dot says that it is skipped.
+            about = capitalized(&i.reason);
+        } else if !i.reason.is_empty() {
             about += &format!(": {}", i.reason);
         }
         Row { about, held, ..row }
@@ -113,15 +116,21 @@ pub fn rows(plan: &Plan, worker: impl Fn(&str) -> Option<Worker>) -> Vec<Row> {
     rows
 }
 
+fn capitalized(text: &str) -> String {
+    let mut all = text.chars();
+    let first = all.next().into_iter().flat_map(char::to_uppercase);
+    first.collect::<String>() + all.as_str()
+}
+
 const MOST_LANES: usize = 4;
 
-/// Such as "1 of 5 done, 2 working, 1 needs you".
+/// Such as "1 of 5 done, 2 running, 1 needs you".
 pub fn tally(rows: &[Row]) -> String {
     let count = |l: Light| rows.iter().filter(|r| r.light == l).count();
     let all = rows.iter().filter(|r| !r.skipped).count();
     let mut parts = vec![format!("{} of {all} done", count(Light::Done))];
     for (light, one, several) in [
-        (Light::Working, "working", "working"),
+        (Light::Working, "running", "running"),
         (Light::Waiting, "needs you", "need you"),
         (Light::Failed, "stopped by an error", "stopped by errors"),
     ] {
@@ -156,12 +165,6 @@ pub fn model(rows: &[Row]) -> ModelRc<PlanRow> {
         rail: ModelRc::new(VecModel::from(r.rail.clone())),
     };
     ModelRc::new(rows.iter().map(one).collect::<VecModel<_>>())
-}
-
-/// How many lanes the lines take.
-pub fn lanes(rows: &[Row]) -> i32 {
-    let all = rows.iter().flat_map(|r| &r.rail);
-    all.map(|p| p.lane + 1).max().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -203,27 +206,26 @@ mod tests {
         assert_eq!(
             about(&plan, |_| None),
             [
-                "starts on your go",
-                "after #1",
-                "after #1, #2",
-                "on hold, waits for question 1",
-                "skipped: not ours"
+                "Starts on your go",
+                "After #1",
+                "After #1, #2",
+                "On hold: Q1",
+                "Not ours"
             ]
         );
         let going = Plan { gate: None, ..plan };
         assert_eq!(
             about(&going, done),
-            [
-                "Done: ok",
-                "next",
-                "after #2",
-                "on hold",
-                "skipped: not ours"
-            ]
+            ["Done: ok", "Next", "After #2", "On hold", "Not ours"]
         );
         let rows = rows(&going, done);
         assert_eq!(rows[0].session, "s1");
         assert_eq!(tally(&rows), "1 of 4 done");
+    }
+
+    fn lanes(rows: &[Row]) -> i32 {
+        let all = rows.iter().flat_map(|r| &r.rail);
+        all.map(|p| p.lane + 1).max().unwrap_or(0)
     }
 
     #[test]

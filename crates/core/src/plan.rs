@@ -1,5 +1,6 @@
 //! What an orchestrator plans to have done, and in what order. The hub starts nothing from it, but holds deliveries
 //! back while it waits for the person's go.
+use crate::line;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -150,16 +151,6 @@ impl Plan {
         }
         Ok(plan)
     }
-}
-
-/// A number or a text, on one line.
-fn line(v: &Value, most: usize) -> String {
-    let text = match v {
-        Value::Number(n) => n.to_string(),
-        _ => v.as_str().unwrap_or("").into(),
-    };
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    text.chars().take(most).collect()
 }
 
 #[cfg(test)]

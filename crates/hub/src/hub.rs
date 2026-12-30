@@ -16,7 +16,8 @@ use hub_core::commands::{Command, commands_of};
 use hub_core::conversation::{Item, Kind, items_of, read_transcript};
 use hub_core::plan::{Plan, Start};
 use hub_core::session::{Mode, Need, Reported, Role, Session, Setup, State, Update};
-pub use hub_core::wire::NewSession;
+pub use hub_core::steps;
+use hub_core::wire::NewSession;
 use hub_core::wire::{Answer as Chosen, Outcome, Request};
 use serde_json::{Value, json};
 use std::fs::File;
@@ -742,6 +743,7 @@ impl Inner {
                 reported: None,
                 plan: None,
                 item: None,
+                steps: vec![],
                 put_away: false,
                 needs: vec![],
             },
@@ -1412,6 +1414,11 @@ impl Inner {
         let arg = |k: &str| call.input[k].as_str().unwrap_or("").trim();
         let Session { name, role, .. } = self.sessions[me].record.session.clone();
         match (role, call.tool.as_str()) {
+            (_, "steps") => {
+                self.sessions[me].record.session.steps = steps::read(&call.input)?;
+                self.changed(me);
+                Ok("The person sees the list.".into())
+            }
             (Role::Orchestrator, "start_session") => {
                 let role = match arg("role") {
                     "delivery" => Role::Delivery,
@@ -1551,7 +1558,7 @@ impl Inner {
                     .last()
                     .map(|l| format!("{}: {}", l.kind, l.summary));
                 json!({"name":r.session.name,"role":r.session.role,"state":r.session.state,
-                    "folder":r.session.folder,"item":r.session.item,"last_report":last})
+                    "folder":r.session.folder,"item":r.session.item,"progress":steps::progress(&r.session.steps),"last_report":last})
             })
             .collect();
         // The plan too, since the orchestrator may have forgotten it in a long conversation.

@@ -64,12 +64,12 @@ export component CommandMenu inherits Rectangle {
 
     height: 0px;
     if root.is-open || root.looking: Rectangle {
-        x: 14px;
-        y: -self.height;
-        width: min(720px, parent.width - 28px);
+        x: Look.margin;
+        y: -self.height - 6px;
+        width: min(Look.column, parent.width - 2 * Look.margin);
         height: rows.preferred-height;
         background: Look.card;
-        border-color: Look.line;
+        border-color: Look.edge;
         border-width: 1px;
         border-radius: 8px;
         // Clicks between the rows are not for the conversation underneath.
@@ -86,15 +86,15 @@ export component CommandMenu inherits Rectangle {
             if !root.is-open: Text {
                 text: "Asking Claude Code for its commands…";
                 color: Look.dim;
-                font-size: 13px;
-                height: 28px;
+                font-size: 14.3px;
+                height: 32px;
                 vertical-alignment: center;
                 horizontal-alignment: center;
             }
             for n in root.is-open ? root.shown : 0: Rectangle {
                 property <int> i: min(n + root.top, root.hits.length - 1);
                 property <Hit> hit: root.hits[self.i];
-                height: 28px;
+                height: 32px;
                 border-radius: 5px;
                 background: self.i == root.at ? Look.selection : touch.has-hover ? Look.hover : transparent;
                 accessible-role: list-item;
@@ -109,11 +109,11 @@ export component CommandMenu inherits Rectangle {
                     padding-left: 9px;
                     padding-right: 9px;
                     spacing: 10px;
-                    Text { text: "/" + hit.name; color: Look.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: "/" + hit.name; color: Look.text; font-size: 14.3px; font-weight: 600; vertical-alignment: center; }
                     if hit.hint != "": Text {
                         text: hit.hint;
                         color: Look.dim;
-                        font-size: 12px;
+                        font-size: Look.small;
                         overflow: elide;
                         vertical-alignment: center;
                         max-width: 160px;
@@ -121,7 +121,7 @@ export component CommandMenu inherits Rectangle {
                     Text {
                         text: hit.about;
                         color: i == root.at ? Look.text : Look.dim;
-                        font-size: 12px;
+                        font-size: Look.small;
                         overflow: elide;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
@@ -132,8 +132,8 @@ export component CommandMenu inherits Rectangle {
             if root.hits.length > root.shown && root.is-open: Text {
                 text: (root.at + 1) + " of " + root.hits.length;
                 color: Look.dim;
-                font-size: 11px;
-                height: 18px;
+                font-size: Look.tiny;
+                height: 20px;
                 vertical-alignment: center;
                 horizontal-alignment: right;
             }

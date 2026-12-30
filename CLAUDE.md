@@ -28,6 +28,14 @@ CI runs the same on Windows. From Linux, `cargo clippy --target x86_64-pc-window
 
 The hub's tests run against a stand-in for Claude Code, `crates/hub/stand-in`, which needs no sign-in. The first word of a message picks what it does. When Claude Code turns out to behave differently, change the stand-in first.
 
+The chosen look is in `docs/design/layout-b`, one page per state of the window. After every change to the window, compare with it:
+
+```
+cargo build && node tools/look.mjs
+```
+
+It draws the layout and the window with the same content and writes the pictures to `target/look`. Open each `<state>-both.png` and fix what isn't meant to differ before handing it over. The figures only tell where to look first. A change that is meant to look different changes the page in `docs/design` too. It needs Playwright, and on Linux `xvfb-run` and the font [Selawik](https://github.com/microsoft/Selawik/releases), which has the widths of Segoe UI. CI does the same on Windows and keeps the pictures as `look`.
+
 For a change to the window, also run it with the sample conversations (`cargo run -- --samples`, or `--samples checkout` to open one of them), look at your own screenshots and fix what looks wrong before handing it over. On Linux: `xvfb-run`, with `libxkbcommon-x11-0` installed. Set `SESSION_HUB_DIR` to a scratch folder so that real data is left alone.
 
 ## Planning

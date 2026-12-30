@@ -12,7 +12,7 @@ use hub::client::Event;
 use hub::terminal::InTerminal;
 use hub_core::account::{Account, Window as Period};
 use hub_core::conversation::{Item, Kind};
-use hub_core::session::{Mode, Role, Session, Setup, State, Update};
+use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
 use hub_core::wire::{Answer, NewSession, Outcome, Request};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, TimerMode, VecModel, Weak};
 use std::cell::RefCell;
@@ -101,6 +101,14 @@ impl Window {
         };
         WINDOW.set(Some(window));
         app.on_choose(|id| with(|w| w.choose(&id)));
+        app.on_show_parent(|| {
+            with(|w| {
+                let at = w.find(&w.selected);
+                if let Some(parent) = at.and_then(|at| w.entries[at].session.parent.clone()) {
+                    w.choose(&parent);
+                }
+            });
+        });
         app.on_fold(|id| with(|w| w.fold(&id)));
         app.on_send(|text| with(|w| w.send(&text)));
         app.set_can_browse(cfg!(windows));
@@ -303,6 +311,24 @@ impl Window {
         self.show_session();
     }
 
+    /// Show the same as one of the pictures of the layout in `docs/design`.
+    pub fn show_layout(&mut self, state: &str) {
+        let app = self.app.unwrap();
+        self.fold("Framework upgrade");
+        self.choose(match state {
+            "plan-waits" => "Checkout bug batch",
+            "session" => "97",
+            _ => "Remote runs cleanup",
+        });
+        match state {
+            "needs" => app.set_needs_open(true),
+            "new" => self.begin_new(),
+            // The last one first, since opening moves what is below.
+            "fold-open" => [3, 1].iter().for_each(|row| self.shown().toggle(*row)),
+            _ => {}
+        }
+    }
+
     /// What stands above the conversation.
     fn show_session(&mut self) {
         let Some(at) = self.find(&self.selected) else {
@@ -310,7 +336,10 @@ impl Window {
         };
         let s = &self.entries[at].session;
         let app = self.app.unwrap();
-        app.set_name(s.name.as_str().into());
+        app.set_name(title(&self.entries, &self.entries[at]).into());
+        let parent = s.parent.as_ref().and_then(|p| self.find(p));
+        let under = parent.map_or("", |at| &self.entries[at].session.name);
+        app.set_under(under.into());
         app.set_about(about(s).into());
         app.set_busy(matches!(s.state, State::Working | State::Waiting));
         app.set_in_terminal(s.state == State::Terminal);
@@ -477,7 +506,10 @@ impl Window {
             Some((session, ask)) => {
                 let questions = self.questions.entry(ask.id(session));
                 let questions = questions.or_insert_with(|| ask.questions());
-                ask.view(session, questions, all.len() - 1)
+                NeedView {
+                    from: from(&self.entries, session).into(),
+                    ..ask.view(session, questions, all.len() - 1)
+                }
             }
             None => NeedView::default(),
         };
@@ -508,7 +540,7 @@ impl Window {
         let work = |e: &Entry| Worker {
             id: e.session.id.clone(),
             light: light(e),
-            about: state_in_words(e).into(),
+            about: result_in_words(e),
         };
         let works_on = |key: &str| {
             // The newest, if there have been several.
@@ -523,9 +555,11 @@ impl Window {
             item.is_some_and(|i| of_plan.is_some_and(|p| p.item(i).is_some()))
         };
         let others = self.entries.iter().filter(own).filter(|e| !in_plan(e));
+        let mut only_explorations = true;
+        let others = others.inspect(|e| only_explorations &= e.session.role == Role::Exploration);
         let others = others.map(|e| Row {
             title: e.session.name.clone(),
-            about: state_in_words(e).into(),
+            about: result_in_words(e),
             light: light(e),
             session: e.session.id.clone(),
             ..Row::default()
@@ -539,7 +573,10 @@ impl Window {
                 true => "".into(),
                 false => plan::tally(&new.0).into(),
             });
-            app.set_plan_lanes(plan::lanes(&new.0));
+            app.set_plan_others_are(match only_explorations {
+                true => "Explorations".into(),
+                false => "Outside the plan".into(),
+            });
             app.set_plan_items(plan::model(&new.0));
             app.set_plan_others(plan::model(&new.1));
             self.plan = new;
@@ -562,11 +599,9 @@ impl Window {
                 continue;
             }
             let questions = self.questions.entry(id).or_insert_with(|| ask.questions());
-            let parent = session.parent.as_ref();
-            let parent = parent.and_then(|p| self.entries.iter().find(|e| e.session.id == *p));
-            let under = parent.map_or("", |p| &p.session.name).into();
+            let from = from(&self.entries, session).into();
             let view = ask.view(session, questions, 0);
-            self.needs.insert(at, NeedView { under, ..view });
+            self.needs.insert(at, NeedView { from, ..view });
         }
     }
 
@@ -959,19 +994,19 @@ fn part_of_list(entries: &[Entry], folded: &HashSet<String>, away: bool) -> Vec<
             .filter(|e| parent_of(e) == Some(at))
             .collect();
         let is_folded = folded.contains(&top.session.id);
-        let mut row = row(top);
-        (row.can_fold, row.folded) = (!own.is_empty(), is_folded);
-        if is_folded {
-            // What hides under it must not be missed.
-            let hidden = own.iter().map(|e| light(e));
-            let lights = std::iter::once(row.light).chain(hidden);
-            row.light = lights.max_by_key(|l| weight(*l)).unwrap_or(row.light);
-        }
-        rows.push(row);
+        let (light, about) = together(top, &own);
+        rows.push(SessionRow {
+            light,
+            about: about.into(),
+            can_fold: !own.is_empty(),
+            folded: is_folded,
+            ..row(top)
+        });
         if !is_folded {
             rows.extend(own.into_iter().map(|e| SessionRow {
                 child: true,
-                ..self::row(e)
+                name: title(entries, e).into(),
+                ..row(e)
             }));
         }
     }
@@ -982,7 +1017,7 @@ fn row(e: &Entry) -> SessionRow {
     SessionRow {
         id: e.session.id.as_str().into(),
         name: e.session.name.as_str().into(),
-        about: state_in_words(e),
+        about: state_in_words(e).into(),
         light: light(e),
         ..Default::default()
     }
@@ -1014,47 +1049,102 @@ fn light(e: &Entry) -> Light {
     }
 }
 
-/// The higher, the more it matters to the person.
-fn weight(l: Light) -> u8 {
-    match l {
-        Light::Off => 0,
-        Light::Ready | Light::Done => 1,
-        Light::Working => 2,
-        Light::Failed => 3,
-        Light::Waiting => 4,
+/// How it is with an orchestrator and its sessions: what matters most to the person.
+fn together(top: &Entry, own: &[&Entry]) -> (Light, String) {
+    let asked = |e: &Entry| asked_by(&e.session).len();
+    let from_sessions: usize = own.iter().map(|e| asked(e)).sum();
+    let lit = |l: Light| own.iter().filter(|e| light(e) == l).count();
+    match (asked(top) + from_sessions, light(top)) {
+        (n, _) if from_sessions > 0 => {
+            let need = if n == 1 { "needs" } else { "need" };
+            (Light::Waiting, format!("{n} {need} you"))
+        }
+        (0, Light::Failed) => (Light::Failed, state_in_words(top)),
+        (0, _) if lit(Light::Failed) > 0 => {
+            let n = lit(Light::Failed);
+            (Light::Failed, format!("{n} stopped by an error"))
+        }
+        (0, _) if lit(Light::Working) > 0 => {
+            let n = lit(Light::Working);
+            (Light::Working, format!("{n} running"))
+        }
+        (_, l) => (l, state_in_words(top)),
     }
 }
 
-fn state_in_words(e: &Entry) -> SharedString {
+/// Where a request comes from: a session, after its orchestrator.
+fn from(entries: &[Entry], session: &Session) -> String {
+    let find = |id: &str| entries.iter().find(|e| e.session.id == id);
+    let own = find(&session.id).map_or(session.name.clone(), |e| title(entries, e));
+    match session.parent.as_deref().and_then(find) {
+        Some(parent) => format!("{} / {own}", parent.session.name),
+        None => own,
+    }
+}
+
+/// What a session is called: the item in the plan that it works on, or else its own name.
+fn title(entries: &[Entry], e: &Entry) -> String {
+    let of_plan = || {
+        let parent = e.session.parent.as_ref()?;
+        let parent = entries.iter().find(|p| p.session.id == *parent)?;
+        let (plan, key) = (parent.session.plan.as_ref()?, e.session.item.as_ref()?);
+        let item = plan.item(key)?;
+        Some(format!("{} {}", plan::short(plan, key), item.title))
+    };
+    of_plan().unwrap_or_else(|| e.session.name.clone())
+}
+
+/// Its state in a few words, and what came of its work if it has said so.
+fn result_in_words(e: &Entry) -> String {
+    match &e.session.reported {
+        Some(r) if is_resting(e) && e.session.role != Role::Exploration => {
+            words::of_report(&r.kind, &r.summary)
+        }
+        _ => state_in_words(e),
+    }
+}
+
+fn is_resting(e: &Entry) -> bool {
+    matches!(e.session.state, State::Idle | State::Stopped) && !e.failed
+}
+
+fn state_in_words(e: &Entry) -> String {
     if e.session.needs.is_empty() && waits_for_go(e) {
-        return "the plan waits for your go".into();
+        return "Plan waits for your go".into();
     }
-    let failed = e.failed;
-    let resting = matches!(e.session.state, State::Idle | State::Stopped) && !failed;
-    // What came of its work says more than that it rests.
-    if let Some(r) = e.session.reported.as_ref().filter(|_| resting) {
-        return words::of_report(&r.kind, &r.summary).into();
-    }
+    let reported = e.session.reported.as_ref().map(|r| r.kind.as_str());
     match e.session.state {
-        State::Waiting => "needs you",
-        State::Working => "working",
-        State::Idle | State::Stopped if failed => "stopped by an error",
-        State::Idle => "ready",
-        State::Stopped => "asleep",
-        State::Queued => "waits for its turn",
-        State::Terminal => "open in a terminal",
+        State::Waiting if e.session.needs.first().is_some_and(Need::is_question) => "Asks you",
+        State::Waiting => "Wants permission",
+        State::Working => match reported {
+            Some("IN_REVIEW") => "In review",
+            _ => "Working",
+        },
+        State::Queued => "Waits for its turn",
+        State::Terminal => "Open in a terminal",
+        State::Idle | State::Stopped if e.failed => "Stopped by an error",
+        State::Idle | State::Stopped => match reported {
+            Some("DONE") if e.session.role == Role::Exploration => "Reported back",
+            Some("QUESTION") => "Asked the orchestrator",
+            Some(kind) => return words::of_kind(kind),
+            None if e.session.state == State::Idle => "Ready",
+            None => "Asleep",
+        },
     }
     .into()
 }
 
-/// What a session is and where it works.
+/// What stands under a session's name: the repositories, or what kind of session it is.
 fn about(s: &Session) -> String {
-    let role = match s.role {
-        Role::Orchestrator => "Orchestrator",
-        Role::Delivery => "Delivery",
-        Role::Exploration => "Exploration",
+    let name = |f: &PathBuf| {
+        let path = f.to_string_lossy().into_owned();
+        path.rsplit(['/', '\\']).next().unwrap_or("").to_string()
     };
-    format!("{role} in {}", s.folder.display())
+    match s.role {
+        Role::Orchestrator => all_repos(s).iter().map(name).collect::<Vec<_>>().join(", "),
+        Role::Delivery => "Delivery".into(),
+        Role::Exploration => "Exploration".into(),
+    }
 }
 
 #[cfg(test)]
@@ -1076,7 +1166,8 @@ mod tests {
         let mut all = entries();
         // One that was started later comes under the first all the same.
         let late = all.remove(1);
-        let name = late.session.name.clone();
+        let name = title(&all, &late);
+        assert_eq!(name, "#1412 Pay with gift cards");
         all.push(late);
         let rows = list(&all, &HashSet::new());
         assert_eq!(rows.len(), all.len());
@@ -1088,11 +1179,23 @@ mod tests {
     #[test]
     fn a_folded_orchestrator_shows_what_hides_under_it() {
         let mut all = entries();
-        all[0].session.state = State::Idle;
         let folded = HashSet::from([all[0].session.id.clone()]);
         let rows = list(&all, &folded);
-        assert_eq!(rows[0].light, Light::Waiting);
-        assert!(rows.iter().all(|r| r.name != "1412-gift-cards"));
+        assert_eq!(
+            (rows[0].light, rows[0].about.as_str()),
+            (Light::Waiting, "3 need you")
+        );
+        assert!(rows.iter().all(|r| !r.name.contains("#1412")));
+        // Then what is running, and last how it is with the orchestrator itself.
+        for e in &mut all {
+            e.session.needs.clear();
+            if e.session.state == State::Waiting {
+                e.session.state = State::Idle;
+            }
+        }
+        assert_eq!(list(&all, &folded)[0].about, "1 running");
+        all[2].session.state = State::Idle;
+        assert_eq!(list(&all, &folded)[0].about, "Ready");
     }
 
     #[test]
@@ -1127,7 +1230,7 @@ mod tests {
         assert_eq!(rows.last().unwrap().name, "Put away (1)");
         assert!(
             rows.iter()
-                .all(|r| r.name != "checkout" && r.name != "1415-vat")
+                .all(|r| r.name != "checkout" && !r.name.contains("#1415"))
         );
         folded.clear();
         // The heading is one more.

@@ -1,6 +1,6 @@
 //! A conversation as the window's list wants it. What a row looks like is made when the row comes into view.
 use crate::color::colored;
-use crate::feed::{Answered, Change, Feed, Fold, Part, Row};
+use crate::feed::{Answered, Change, Feed, Fold, Part, Row, Steps};
 use crate::markdown::Block;
 use crate::{Cell, Line, RowKind, RowView, TableRow, Tone, words};
 use hub_core::conversation::{Item, Kind};
@@ -10,6 +10,8 @@ use std::cell::RefCell;
 
 /// More characters than this of one output, change or pasted text are left out of the middle.
 const SHOWN: usize = 8000;
+/// What is shown of a step before the person asks for all of it.
+const LINES: usize = 10;
 
 #[derive(Default)]
 pub struct Conversation {
@@ -79,7 +81,12 @@ impl Model for Conversation {
     fn row_data(&self, row: usize) -> Option<RowView> {
         let feed = self.feed.borrow();
         match feed.rows().get(row) {
-            Some(r) => Some(view(&feed, r)),
+            Some(r) => Some(RowView {
+                inside: feed.is_in_steps(row),
+                boxed: feed.is_boxed(row),
+                goes_on: feed.goes_on(row),
+                ..view(&feed, r)
+            }),
             None => (row == feed.rows().len()).then(|| of_kind(RowKind::End)),
         }
     }
@@ -120,9 +127,47 @@ fn view(feed: &Feed, r: &Row) -> RowView {
             tone: Tone::Letter,
             ..block_view(block)
         },
+        Part::Steps(s) => steps_view(feed, r.item, s),
         Part::Fold(f) => fold_view(feed, r.item, f),
-        Part::Call => call_view(feed.item(r.item).map_or("", |i| &i.title), text),
-        Part::Output => output_view(feed, r.item),
+        Part::Call { all } => call_view(feed.item(r.item).map_or("", |i| &i.title), text, *all),
+        Part::Output { all } => output_view(feed, r.item, *all),
+    }
+}
+
+/// What the steps did, and to the right what is going on now.
+fn steps_view(feed: &Feed, first: usize, s: &Steps) -> RowView {
+    let said = |at: usize| feed.item(at).map_or(("", ""), |i| (&i.title, &i.text));
+    let (mut now, mut done, mut refused) = (None, vec![], 0);
+    for at in feed.steps(first, s.last) {
+        match feed.is_running(at) {
+            true => now = Some(at),
+            false => done.push(at),
+        }
+        refused += usize::from(feed.went(at).answer == Some(Answered::Refused));
+    }
+    let now = now
+        .map(said)
+        .map(|(name, text)| words::of_running(name, text));
+    let running = now.is_some();
+    let (text, marker) = match (done.is_empty(), now) {
+        (true, now) => (now.unwrap_or_default(), String::new()),
+        (false, Some(now)) => (words::of_steps(done.into_iter().map(said)), now),
+        (false, None) => {
+            let marker = match refused {
+                0 => String::new(),
+                1 => "one refused by you".into(),
+                n => format!("{n} refused by you"),
+            };
+            (words::of_steps(done.into_iter().map(said)), marker)
+        }
+    };
+    RowView {
+        text: text.into(),
+        marker: marker.into(),
+        running,
+        open: s.open,
+        closed: !s.open,
+        ..of_kind(RowKind::Fold)
     }
 }
 
@@ -130,11 +175,10 @@ fn fold_view(feed: &Feed, item: usize, f: &Fold) -> RowView {
     let Some(i) = feed.item(item) else {
         return of_kind(RowKind::Fold);
     };
-    let failed = f.result.and_then(|r| feed.item(r));
-    let failed = failed.is_some_and(|r| r.title == "failed");
+    let (answer, failed) = (feed.went(item).answer, feed.has_failed(item));
     let (text, status, tone) = match i.kind {
         // Claude Code counts it as failed, but nothing went wrong.
-        Kind::Tool if f.answer == Some(Answered::Refused) => {
+        Kind::Tool if answer == Some(Answered::Refused) => {
             let status = "refused by you".to_string();
             (words::of_call(&i.title, &i.text), status, Tone::Plain)
         }
@@ -145,7 +189,7 @@ fn fold_view(feed: &Feed, item: usize, f: &Fold) -> RowView {
         ),
         Kind::Tool => {
             let running = feed.is_running(item).then(|| "running".to_string());
-            let answered = f.answer.map(|_| "allowed by you".to_string());
+            let answered = answer.map(|_| "allowed by you".to_string());
             let parts = [size_of_change(&i.title, &i.text), answered, running];
             let parts: Vec<String> = parts.into_iter().flatten().collect();
             let status = parts.join(" · ");
@@ -176,12 +220,14 @@ fn size_of_change(tool: &str, text: &str) -> Option<String> {
     })
 }
 
-fn call_view(tool: &str, text: &str) -> RowView {
+fn call_view(tool: &str, text: &str, all: bool) -> RowView {
     if matches!(tool, "Edit" | "Write") {
         let (path, change) = text.split_once('\n').unwrap_or((text, ""));
+        let (change, more) = part(change, all, false);
         return RowView {
             marker: path.into(),
             tone: Tone::Inside,
+            more: more.into(),
             ..change_view(change)
         };
     }
@@ -191,7 +237,9 @@ fn call_view(tool: &str, text: &str) -> RowView {
         "PowerShell" => "powershell",
         _ => "json",
     };
+    let (text, more) = part(text, all, false);
     RowView {
+        more: more.into(),
         marker: if tool == "Read" { "File" } else { "Call" }.into(),
         tone: Tone::Inside,
         ..code_view(&shortened(text), lang)
@@ -214,14 +262,17 @@ fn code_view(text: &str, lang: &str) -> RowView {
 }
 
 /// What a call returned, or what an error says.
-fn output_view(feed: &Feed, item: usize) -> RowView {
+fn output_view(feed: &Feed, item: usize, all: bool) -> RowView {
     let result = feed.output_of(item);
     let text = feed.text(result);
     let bad = feed
         .item(result)
         .is_some_and(|i| i.title == "failed" || i.kind == Kind::Error);
+    // How it went wrong is usually said last.
+    let (text, more) = part(text, all, bad);
     RowView {
         marker: if result == item { "Details" } else { "Output" }.into(),
+        more: more.into(),
         text: match text {
             "" => "(nothing)".into(),
             _ => shortened(text).as_ref().into(),
@@ -319,6 +370,34 @@ fn model<T: Clone + 'static>(all: impl Iterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(all.collect::<VecModel<T>>())
 }
 
+/// The first lines of a text or its last ones, and what to press for the rest of it.
+fn part(text: &str, all: bool, last: bool) -> (&str, String) {
+    /// For few but very long lines.
+    const MOST: usize = 2000;
+    let text = text.trim_end();
+    let lines = text.lines().count();
+    if lines <= LINES && text.len() <= MOST {
+        return (text, String::new());
+    }
+    if all {
+        return (text, "Show less".into());
+    }
+    let shown = if last {
+        let line = text.rmatch_indices('\n').nth(LINES - 1);
+        let from = line.map_or(0, |(at, _)| at + 1);
+        &text[text.ceil_char_boundary(from.max(text.len().saturating_sub(MOST)))..]
+    } else {
+        let line = text.match_indices('\n').nth(LINES - 1);
+        let to = line.map_or(text.len(), |(at, _)| at);
+        &text[..text.floor_char_boundary(to.min(MOST))]
+    };
+    let more = match lines > LINES {
+        true => format!("Show all {lines} lines"),
+        false => "Show all of it".into(),
+    };
+    (shown, more)
+}
+
 /// Long text without its middle: the start says what it is, and the end how it went.
 fn shortened(text: &str) -> Cow<'_, str> {
     if text.len() <= SHOWN {
@@ -351,6 +430,24 @@ mod tests {
         assert!(short.contains(&format!("\n… {} lines not shown …\n", 5000 - kept)));
         let one = shortened(&"å".repeat(9000)).into_owned();
         assert!(one.contains("… 5000 characters not shown …"), "{one}");
+    }
+
+    #[test]
+    fn a_step_shows_a_few_lines_first() {
+        let lines: Vec<String> = (1..=30).map(|n| format!("å{n}")).collect();
+        let text = lines.join("\n") + "\n";
+        let (first, more) = part(&text, false, false);
+        assert!(first.starts_with("å1\n") && first.ends_with("\nå10"));
+        assert_eq!(more, "Show all 30 lines");
+        assert!(part(&text, false, true).0.starts_with("å21\n"));
+        assert_eq!(
+            part(&text, true, false),
+            (text.trim_end(), "Show less".into())
+        );
+        assert_eq!(part("a\nb\n", false, false), ("a\nb", String::new()));
+        let long = "å".repeat(5000);
+        assert_eq!(part(&long, false, false).0.len(), 2000);
+        assert_eq!(part(&long, false, true).1, "Show all of it");
     }
 
     #[test]

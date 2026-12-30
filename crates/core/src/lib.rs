@@ -6,4 +6,15 @@ pub mod conversation;
 pub mod paths;
 pub mod plan;
 pub mod session;
+pub mod steps;
 pub mod wire;
+
+/// A number or a text, on one line.
+pub(crate) fn line(v: &serde_json::Value, most: usize) -> String {
+    let text = match v {
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => v.as_str().unwrap_or("").into(),
+    };
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    text.chars().take(most).collect()
+}

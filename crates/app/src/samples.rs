@@ -2,7 +2,7 @@
 use hub_core::account::{Account, Limit, Window};
 use hub_core::commands::Command;
 use hub_core::conversation::{Item, Kind, describe_tool};
-use hub_core::plan::Plan;
+use hub_core::plan::{Gate, Plan};
 use hub_core::session::{Mode, Need, Reported, Role, Session, Setup, State};
 use serde_json::{Value, json};
 
@@ -84,6 +84,217 @@ pub fn samples() -> Vec<Sample> {
     ]
 }
 
+/// The same content as the pictures of the chosen layout in `docs/design`, to compare the window with them.
+pub fn layout() -> Vec<Sample> {
+    use Role::*;
+    use State::*;
+    let one = |name, role, parent, state, said: &str| {
+        let items = match said {
+            "" => vec![],
+            _ => vec![claude(said)],
+        };
+        sample(name, role, parent, state, items)
+    };
+    let (runs, import) = (Some("Remote runs cleanup"), Some("Order import rewrite"));
+    let (checkout, upgrade) = ("Checkout bug batch", "Framework upgrade");
+    let ask = |id: &str, tool: &str, input, asked| Need {
+        id: id.into(),
+        tool: tool.into(),
+        input,
+        asked,
+    };
+    let how_long = json!({"questions":[{"question":"How long should a run without an end time stay listed?",
+        "options":[{"label":"6 hours"},{"label":"3 days"}]}]});
+    let update = json!({"command":"dotnet ef database update --project Orders.Import"});
+    let mut all = vec![
+        sample(
+            "Remote runs cleanup",
+            Orchestrator,
+            None,
+            Idle,
+            runs_cleanup(),
+        )
+        .in_repo("session-board")
+        .planning(runs_plan()),
+        one(
+            "96",
+            Delivery,
+            runs,
+            Idle,
+            "Run files are now read in one place.",
+        )
+        .on("session-board#96")
+        .reporting("DONE", "Pull request 102 is merged"),
+        sample("97", Delivery, runs, Waiting, end_time())
+            .on("session-board#97")
+            .needing(vec![ask("l1", "AskUserQuestion", how_long, 2)]),
+        one("99", Delivery, runs, Working, "Running the tests.").on("session-board#99"),
+        one(
+            "Where do run files get their end time?",
+            Exploration,
+            runs,
+            Idle,
+            "",
+        )
+        .reporting("DONE", "The program that starts the run writes it"),
+        one(
+            "Order import rewrite",
+            Orchestrator,
+            None,
+            Idle,
+            "#232 takes the CSV format.",
+        )
+        .in_repo("orders-api")
+        .planning(import_plan()),
+        one(
+            "231",
+            Delivery,
+            import,
+            Waiting,
+            "The new table needs a migration.",
+        )
+        .on("orders-api#231")
+        .needing(vec![ask("l2", "Bash", update, 3)]),
+        one("232", Delivery, import, Working, "The CSV format is moved.")
+            .on("orders-api#232")
+            .reporting("IN_REVIEW", "Pull request 88"),
+        one(
+            "Which formats use the old parser?",
+            Exploration,
+            import,
+            Idle,
+            "",
+        )
+        .reporting("DONE", "Four formats"),
+        sample(checkout, Orchestrator, None, Idle, bug_batch())
+            .in_repo("web-shop")
+            .planning(bugs_plan()),
+        one(
+            upgrade,
+            Orchestrator,
+            None,
+            Idle,
+            "Two explorations compare upgrade paths.",
+        )
+        .in_repo("shared-libs"),
+    ];
+    for name in [
+        "Which breaking changes affect us?",
+        "Who depends on each library?",
+    ] {
+        all.push(one(name, Exploration, Some(upgrade), Working, ""));
+    }
+    all
+}
+
+fn runs_plan() -> Plan {
+    let plan = json!({"title":"Remote runs that show the right state","items":[
+        {"repo":"session-board","id":"96","title":"Read run files in one place","start":"now"},
+        {"repo":"session-board","id":"97","title":"Keep runs without an end time","start":"later","after":["96"]},
+        {"repo":"session-board","id":"99","title":"Retire dead remote runs","start":"later","after":["96"]},
+        {"repo":"session-board","id":"98","title":"Fix wrong state in the remote badge","start":"later","after":["97"]},
+        {"repo":"session-board","id":"101","title":"Document the run file format","start":"later","after":["98","99"]},
+        {"repo":"session-board","id":"94","title":"Runs vanish after a restart","start":"skip","reason":"in #97's pull request"}]});
+    going(&plan)
+}
+
+fn import_plan() -> Plan {
+    going(
+        &json!({"title":"Move the order import off the old parser","items":[
+        {"repo":"orders-api","id":"231","title":"Move the two formats that share a schema","start":"now"},
+        {"repo":"orders-api","id":"232","title":"Move the CSV format","start":"now"},
+        {"repo":"orders-api","id":"234","title":"Move the fixed-width format","start":"hold","reason":"no test file yet"},
+        {"repo":"orders-api","id":"233","title":"Remove the old parser","start":"later","after":["231","232","234"]}]}),
+    )
+}
+
+fn bugs_plan() -> Plan {
+    let plan = json!({"title":"Open checkout bugs","items":[
+        {"repo":"web-shop","id":"409","title":"Voucher disappears on reload","start":"now"},
+        {"repo":"web-shop","id":"415","title":"Wrong total with two discounts","start":"now"},
+        {"repo":"web-shop","id":"412","title":"Voucher error shows twice","start":"later","after":["409"],"proposed":true},
+        {"repo":"web-shop","id":"418","title":"Gift card is charged twice","start":"hold","question":1},
+        {"repo":"web-shop","id":"403","title":"Voucher gone after refresh","start":"skip","reason":"same as #409"}],
+        "questions":["#418 touches the payment service, which is being replaced. Take it now, or wait?"]});
+    Plan {
+        gate: Some(Gate {
+            since: 1,
+            ..Plan::read(&plan)
+                .ok()
+                .and_then(|p| p.gate)
+                .unwrap_or_default()
+        }),
+        ..Plan::read(&plan).expect("a plan")
+    }
+}
+
+/// A plan that has got its go.
+fn going(plan: &Value) -> Plan {
+    let plan = Plan::read(plan).expect("a plan");
+    Plan { gate: None, ..plan }
+}
+
+fn runs_cleanup() -> Vec<Item> {
+    let mut v = vec![you("Clean up the remote runs issues. #101 last.")];
+    for n in [94, 96, 97, 98, 99, 101] {
+        let command = json!({"command":format!("gh issue view {n}")});
+        v.extend(call("Bash", command, "Title and text"));
+    }
+    for file in [
+        "dashboard/index.html",
+        "hooks/lib.ts",
+        "README.md",
+        "server/serve.py",
+    ] {
+        v.extend(call("Read", json!({"file_path":file}), "What it says"));
+    }
+    v.extend([
+        claude("Six issues, five to deliver. #94 is covered by #97, so it gets no session of its own."),
+        between(
+            "[hub] Automated report from session Where do run files get their end time?: DONE: The program that starts the run writes it\n\nThe program that starts the run writes it. The board never does, so #97 has to handle a missing end time.",
+        ),
+        between("[hub] Automated report from session 96: DONE: Pull request 102 is merged\n\nNo follow-ups."),
+        claude("#99 is running its tests. #97 has a question for you, and #98 and #101 wait for it."),
+    ]);
+    v
+}
+
+fn end_time() -> Vec<Item> {
+    let mut v = vec![];
+    let edit = json!({"file_path":"dashboard/index.html","old_string":"a","new_string":"b"});
+    v.extend(call("Edit", edit, ""));
+    let edit = json!({"file_path":"dashboard/test_dashboard.py","old_string":"a","new_string":"b"});
+    v.extend(call("Edit", edit, ""));
+    v.extend(call(
+        "Bash",
+        json!({"command":"python -m unittest"}),
+        "Ran 41 tests\n\nOK",
+    ));
+    v.push(claude(
+        "Runs without an end time stay listed now, and the tests pass. One choice is yours before I open the pull request.",
+    ));
+    v
+}
+
+fn bug_batch() -> Vec<Item> {
+    let mut v = vec![you("Take the open checkout bugs.")];
+    v.extend(call(
+        "Bash",
+        json!({"command":"gh issue list --label checkout"}),
+        "Five",
+    ));
+    for file in ["cart.ts", "voucher.ts", "total.ts"] {
+        v.extend(call("Read", json!({"file_path":file}), "What it says"));
+    }
+    v.push(claude(
+        "Five bugs, one of them a duplicate. I suggest taking #412 after #409, because both change the voucher code.",
+    ));
+    v.push(claude(
+        "The plan is ready. Nothing starts until you say go.",
+    ));
+    v
+}
+
 fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec<Item>) -> Sample {
     let session = Session {
         // The name does as id here.
@@ -103,6 +314,7 @@ fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec
         reported: None,
         plan: None,
         item: None,
+        steps: vec![],
         put_away: false,
         needs: vec![],
     };
@@ -115,6 +327,10 @@ fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec
 }
 
 impl Sample {
+    fn in_repo(mut self, name: &str) -> Self {
+        self.session.folder = format!("C:\\Workspace\\{name}").into();
+        self
+    }
     fn writing(self, writing: &'static str) -> Self {
         Self { writing, ..self }
     }
@@ -592,12 +808,18 @@ mod tests {
 
     #[test]
     fn they_fit_together() {
-        let all = samples();
+        for all in [samples(), layout()] {
+            fit_together(&all);
+        }
+        assert!(samples().iter().any(|s| s.items.len() >= LONG));
+    }
+
+    fn fit_together(all: &[Sample]) {
         let is_orchestrator = |id: &str| {
             all.iter()
                 .any(|s| s.session.id == id && s.session.role == Role::Orchestrator)
         };
-        for s in &all {
+        for s in all {
             let (name, needs) = (&s.session.name, &s.session.needs);
             let parent = s.session.parent.as_deref();
             assert_eq!(
@@ -612,7 +834,6 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(all.iter().any(|s| s.items.len() >= LONG));
     }
 
     #[test]

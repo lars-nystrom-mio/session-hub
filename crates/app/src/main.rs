@@ -3,7 +3,9 @@
 //!
 //! - `session-hub hub` is the hub. The window starts it when none is running.
 //! - `session-hub quit` ends the hub, every session in it and the open windows. Work under way goes on when a hub starts again.
-//! - `session-hub --samples [name]` shows made-up conversations, for working on the window.
+//! - `session-hub --samples [name]` shows made-up conversations, for working on the window. `layout/orchestrator` and
+//!   the other names in `docs/design/layout-b` show the same as the mockup there. With a file name after it, the window
+//!   is saved there as a picture instead. `tools/look.mjs` compares them.
 mod color;
 mod feed;
 #[cfg(windows)]
@@ -13,6 +15,7 @@ mod link;
 mod markdown;
 mod menu;
 mod needs;
+mod picture;
 mod plan;
 mod rows;
 mod samples;
@@ -39,7 +42,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     match args.next().as_deref() {
         Some("hub") => run_hub(),
         Some("quit") => quit_hub(),
-        Some("--samples") => show_samples(args.next()),
+        Some("--samples") => show_samples(args.next(), args.next()),
         _ => show_window(),
     }
 }
@@ -90,7 +93,10 @@ fn new_app() -> Result<App, slint::PlatformError> {
     let app = App::new()?;
     add_symbols();
     if !cfg!(windows) {
-        app.global::<Look>().set_mono("DejaVu Sans Mono".into());
+        // Selawik has the widths of Segoe UI.
+        let look = app.global::<Look>();
+        look.set_font(first_font(&["Selawik", "DejaVu Sans"]));
+        look.set_mono(first_font(&["Inconsolata", "DejaVu Sans Mono"]));
     }
     app.set_version(env!("CARGO_PKG_VERSION").into());
     app.set_claude_missing(claude_path().is_none());
@@ -108,6 +114,12 @@ fn add_symbols() {
     }
 }
 
+fn first_font(names: &[&'static str]) -> slint::SharedString {
+    let mut fonts = slint::fontique_012::shared_collection();
+    let mut found = names.iter().filter(|n| fonts.family_id(n).is_some());
+    found.next().copied().unwrap_or_default().into()
+}
+
 fn show_window() -> Result<(), Box<dyn Error>> {
     let app = new_app()?;
     let on_event = |e| later(|w| w.event(e));
@@ -122,16 +134,25 @@ fn show_window() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn show_samples(name: Option<String>) -> Result<(), Box<dyn Error>> {
+fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box<dyn Error>> {
     let app = new_app()?;
     let nobody = |_, done: window::Done| done(Err("There is no hub behind the samples.".into()));
     Window::open(&app, Box::new(nobody), None);
+    let name = name.unwrap_or_else(|| "checkout".into());
+    let state = name.strip_prefix("layout/").map(str::to_string);
+    if let Some(file) = picture {
+        picture::take(&app, file.into());
+    }
     later(move |w| {
         w.event(Event::Connected);
         w.event(Event::Update(Update::Account {
             account: samples::account(),
         }));
-        for s in samples::samples() {
+        let all = match state {
+            Some(_) => samples::layout(),
+            None => samples::samples(),
+        };
+        for s in all {
             if !s.writing.is_empty() {
                 write_slowly(s.session.id.clone(), s.writing);
             }
@@ -145,7 +166,10 @@ fn show_samples(name: Option<String>) -> Result<(), Box<dyn Error>> {
                 live: String::new(),
             }));
         }
-        w.choose(name.as_deref().unwrap_or("checkout"));
+        match state {
+            Some(state) => w.show_layout(&state),
+            None => w.choose(&name),
+        }
     });
     Ok(app.run()?)
 }
