@@ -1,7 +1,7 @@
 import { TextEdit, Button } from "std-widgets.slint";
 import { Look } from "look.slint";
 import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line } from "conversation.slint";
-import { NeedCard, NeedView, Question, Choice } from "needs.slint";
+import { NeedCard, NeedsPage, NeedView, Question, Choice } from "needs.slint";
 import { NewOrchestrator, Settings, Setup } from "setup.slint";
 import { CommandMenu, Hit } from "menu.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
@@ -63,11 +63,14 @@ export component App inherits Window {
 
     // What the session that is shown asks, when `need.id` isn't empty.
     in property <NeedView> need;
-    callback allow();
-    callback refuse();
-    callback submit();
-    callback pick(question: int, option: int);
-    callback write(question: int, text: string);
+    // What all sessions ask, the oldest first.
+    in property <[NeedView]> needs;
+    in-out property <bool> needs-open;
+    callback allow(id: string);
+    callback refuse(id: string);
+    callback submit(id: string);
+    callback pick(id: string, question: int, option: int);
+    callback write(id: string, question: int, text: string);
 
     // The message box.
     in-out property <string> draft;
@@ -101,14 +104,17 @@ export component App inherits Window {
             SessionList {
                 width: 270px;
                 sessions: root.sessions;
-                selected: root.selected;
-                choose(id) => { root.making = false; root.choose(id); input.focus(); }
-                new => { root.begin-new(); }
+                selected: root.needs-open ? "" : root.selected;
+                needs: root.needs.length;
+                needs-shown: root.needs-open;
+                show-needs => { root.making = false; root.needs-open = true; }
+                choose(id) => { root.making = false; root.needs-open = false; root.choose(id); input.focus(); }
+                new => { root.needs-open = false; root.begin-new(); }
                 fold(id) => { root.fold(id); }
             }
             Rectangle {
                 horizontal-stretch: 1;
-                if root.sessions.length == 0 && !root.making: VerticalLayout {
+                if root.sessions.length == 0 && !root.making && !root.needs-open: VerticalLayout {
                     alignment: center;
                     spacing: 6px;
                     Text {
@@ -139,8 +145,18 @@ export component App inherits Window {
                     begin => { root.start-new(); }
                     cancel => { root.making = false; }
                 }
+                if root.needs-open: NeedsPage {
+                    needs: root.needs;
+                    problem: root.problem;
+                    open(id) => { root.needs-open = false; root.choose(id); input.focus(); }
+                    allow(id) => { root.allow(id); }
+                    refuse(id) => { root.refuse(id); }
+                    submit(id) => { root.submit(id); }
+                    pick(id, q, o) => { root.pick(id, q, o); }
+                    write(id, q, text) => { root.write(id, q, text); }
+                }
                 VerticalLayout {
-                    visible: root.sessions.length > 0 && !root.making;
+                    visible: root.sessions.length > 0 && !root.making && !root.needs-open;
                     Rectangle {
                         height: 52px;
                         HorizontalLayout {
@@ -196,11 +212,11 @@ export component App inherits Window {
                         padding-top: 8px;
                         NeedCard {
                             need: root.need;
-                            allow => { root.allow(); }
-                            refuse => { root.refuse(); }
-                            submit => { root.submit(); }
-                            pick(q, o) => { root.pick(q, o); }
-                            write(q, text) => { root.write(q, text); }
+                            allow => { root.allow(root.need.id); }
+                            refuse => { root.refuse(root.need.id); }
+                            submit => { root.submit(root.need.id); }
+                            pick(q, o) => { root.pick(root.need.id, q, o); }
+                            write(q, text) => { root.write(root.need.id, q, text); }
                         }
                     }
                     if root.problem != "": HorizontalLayout {

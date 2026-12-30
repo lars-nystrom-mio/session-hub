@@ -1,6 +1,7 @@
 //! Made-up conversations for looking at the window without Claude Code. `session-hub --samples` shows them.
 use hub_core::commands::Command;
 use hub_core::conversation::{Item, Kind, describe_tool};
+use hub_core::plan::Plan;
 use hub_core::session::{Mode, Need, Reported, Role, Session, Setup, State};
 use serde_json::{Value, json};
 
@@ -26,7 +27,7 @@ pub fn samples() -> Vec<Sample> {
             Waiting,
             gift_cards(),
         )
-        .needing(vec![permission()]),
+        .needing(vec![permission(), change()]),
         sample("1415-vat", Delivery, Some("checkout"), Working, vat()),
         sample(
             "why-slow-cart",
@@ -43,6 +44,7 @@ pub fn samples() -> Vec<Sample> {
             Working,
             stock_service(),
         )
+        .planning(plan())
         .writing(REVIEW),
         sample(
             "88-retry-queue",
@@ -104,6 +106,10 @@ impl Sample {
         });
         self
     }
+    fn planning(mut self, plan: Plan) -> Self {
+        self.session.plan = Some(plan);
+        self
+    }
     fn needing(mut self, needs: Vec<Need>) -> Self {
         self.session.needs = needs;
         self
@@ -156,6 +162,7 @@ fn question() -> Need {
                 {"label":"Email","description":""},
                 {"label":"Printed in store","description":"Needs a new template on the printers"},
                 {"label":"My pages","description":""}]}]}),
+        asked: 2,
     }
 }
 
@@ -165,6 +172,33 @@ fn permission() -> Need {
         tool: "PowerShell".into(),
         input: json!({"command":"dotnet ef migrations add GiftCardBalance --project src/Checkout.Data --startup-project src/Checkout.Api --output-dir Migrations/2026 ; if ($LASTEXITCODE -eq 0) { dotnet ef database update --project src/Checkout.Data --startup-project src/Checkout.Api }",
             "description":"Add the migration and update the local database"}),
+        asked: 1,
+    }
+}
+
+fn plan() -> Plan {
+    let mut plan = Plan::read(&json!({"title":"Stock service, what is left before the peak","items":[
+        {"repo":"stock","id":"88","title":"Retry the queue when the warehouse doesn't answer","start":"now"},
+        {"repo":"stock","id":"91","title":"Answer for many articles at once","start":"now"},
+        {"repo":"stock","id":"93","title":"Remove the old endpoint","start":"later","after":["91"],"proposed":true},
+        {"repo":"stock","id":"95","title":"Keep reservations when an order is changed","start":"hold","question":1},
+        {"repo":"stock","id":"96","title":"Update the packages","start":"skip","reason":"another team does it"}],
+        "questions":["How long should a reservation be kept when an order is changed?"]}))
+    .expect("a plan");
+    if let Some(gate) = &mut plan.gate {
+        gate.since = 4;
+    }
+    plan
+}
+
+fn change() -> Need {
+    Need {
+        id: "p2".into(),
+        tool: "Edit".into(),
+        input: json!({"file_path":"C:\\Workspace\\webshop\\src\\Checkout.Api\\Payments.cs",
+            "old_string":"var due = order.Total;",
+            "new_string":"var due = order.Total - giftCard.Balance;\nif (due < 0) due = 0;"}),
+        asked: 3,
     }
 }
 

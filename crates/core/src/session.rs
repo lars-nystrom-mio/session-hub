@@ -125,6 +125,9 @@ pub struct Need {
     pub id: String,
     pub tool: String,
     pub input: Value,
+    /// When it was asked, in microseconds since 1970.
+    #[serde(default)]
+    pub asked: u64,
 }
 
 impl Need {

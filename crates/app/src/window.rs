@@ -3,7 +3,7 @@
 //! Everything here runs on the window's own thread. What comes from the hub on other threads is handed over to it
 //! with `later`.
 use crate::menu::Menu;
-use crate::needs::Questions;
+use crate::needs::{Ask as Asked, Questions, asked_by};
 use crate::rows::Conversation;
 use crate::{App, Light, NeedView, SessionRow, Setup as SetupView, link, needs, words};
 use hub::client::Event;
@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub type Done = Box<dyn FnOnce(Outcome) + Send>;
 /// Asks the hub for something. The answer may come on any thread, also before this returns.
@@ -42,6 +42,10 @@ pub struct Window {
     list: Rc<VecModel<SessionRow>>,
     /// What the person has picked in questions that aren't answered yet, by the need's id.
     questions: HashMap<String, Questions>,
+    /// What all sessions ask.
+    needs: Rc<VecModel<NeedView>>,
+    /// When a request last took another's place on the screen.
+    needs_moved: Option<Instant>,
     menu: Menu,
 }
 
@@ -57,6 +61,8 @@ impl Window {
     pub fn open(app: &App, ask: Ask) {
         let list = Rc::new(VecModel::default());
         app.set_sessions(list.clone().into());
+        let needs = Rc::new(VecModel::default());
+        app.set_needs(needs.clone().into());
         app.set_rows(ModelRc::from(Rc::new(Conversation::default())));
         let window = Window {
             app: app.as_weak(),
@@ -67,6 +73,8 @@ impl Window {
             folded: HashSet::from([PUT_AWAY.into()]),
             list,
             questions: HashMap::new(),
+            needs,
+            needs_moved: None,
             menu: Menu::default(),
         };
         WINDOW.set(Some(window));
@@ -88,11 +96,15 @@ impl Window {
         });
         app.on_written(|_| with(Window::show_menu));
         app.on_interrupt(|| with(Window::interrupt));
-        app.on_allow(|| with(|w| w.answer(|_| Some(Answer::Allow))));
-        app.on_refuse(|| with(|w| w.answer(|_| Some(Answer::Refuse))));
-        app.on_submit(|| with(|w| w.answer(needs::answer)));
-        app.on_pick(|q, o| with(|w| w.fill_in(|all| needs::pick(all, q as usize, o as usize))));
-        app.on_write(|q, text| with(|w| w.fill_in(|all| needs::write(all, q as usize, &text))));
+        app.on_allow(|id| with(|w| w.answer(&id, |_| Some(Answer::Allow))));
+        app.on_refuse(|id| with(|w| w.answer(&id, |_| Some(Answer::Refuse))));
+        app.on_submit(|id| with(|w| w.submit(&id)));
+        app.on_pick(|id, q, o| {
+            with(|w| w.fill_in(&id, |all| needs::pick(all, q as usize, o as usize)));
+        });
+        app.on_write(|id, q, text| {
+            with(|w| w.fill_in(&id, |all| needs::write(all, q as usize, &text)));
+        });
         app.on_toggle(|row| {
             // The list asks for rows meanwhile, but never for the window.
             with(|w| w.shown().toggle(row as usize));
@@ -155,9 +167,11 @@ impl Window {
                 let id = session.id.clone();
                 let Some(at) = self.find(&id) else { return };
                 let working = session.state == State::Working;
-                for old in &self.entries[at].session.needs {
-                    if !session.needs.contains(old) {
-                        self.questions.remove(&old.id);
+                let ids = |s: &Session| -> Vec<_> { asked_by(s).iter().map(|a| a.id(s)).collect() };
+                let left = ids(&session);
+                for old in ids(&self.entries[at].session) {
+                    if !left.contains(&old) {
+                        self.questions.remove(&old);
                     }
                 }
                 self.entries[at].session = session;
@@ -381,41 +395,100 @@ impl Window {
         let asked = self
             .find(&self.selected)
             .map(|at| &self.entries[at].session);
-        let first = asked.and_then(|s| Some((s, s.needs.first()?)));
-        let Some((session, need)) = first else {
-            app.set_need(NeedView::default());
-            return;
+        let all = asked.map(asked_by).unwrap_or_default();
+        let view = match asked.zip(all.first()) {
+            Some((session, ask)) => {
+                let questions = self.questions.entry(ask.id(session));
+                let questions = questions.or_insert_with(|| ask.questions());
+                ask.view(session, questions, all.len() - 1)
+            }
+            None => NeedView::default(),
         };
-        let new = || needs::questions(need);
-        let questions = self.questions.entry(need.id.clone()).or_insert_with(new);
-        app.set_need(needs::view(
-            session,
-            need,
-            questions,
-            session.needs.len() - 1,
-        ));
+        if app.get_need().id != view.id {
+            self.needs_moved = Some(Instant::now());
+        }
+        app.set_need(view);
     }
 
-    fn fill_in(&mut self, change: impl FnOnce(&Questions)) {
+    /// What all sessions ask. Those that are shown already stay as they are, so that writing in one isn't disturbed.
+    fn show_needs(&mut self) {
+        let waiting = waiting(&self.entries);
+        for at in (0..self.needs.row_count()).rev() {
+            let old = self.needs.row_data(at).unwrap_or_default();
+            if waiting.iter().all(|(s, a)| old.id != a.id(s)) {
+                self.needs.remove(at);
+                self.needs_moved = Some(Instant::now());
+            }
+        }
+        for (at, (session, ask)) in waiting.into_iter().enumerate() {
+            let id = ask.id(session);
+            if self.needs.row_data(at).is_some_and(|n| n.id == id) {
+                continue;
+            }
+            let questions = self.questions.entry(id).or_insert_with(|| ask.questions());
+            let parent = session.parent.as_ref();
+            let parent = parent.and_then(|p| self.entries.iter().find(|e| e.session.id == *p));
+            let under = parent.map_or("", |p| &p.session.name).into();
+            let view = ask.view(session, questions, 0);
+            self.needs.insert(at, NeedView { under, ..view });
+        }
+    }
+
+    fn fill_in(&mut self, need: &str, change: impl FnOnce(&Questions)) {
+        let Some(q) = self.questions.get(need) else {
+            return;
+        };
+        change(q);
+        let ready = needs::is_ready(q);
         let app = self.app.unwrap();
-        if let Some(q) = self.questions.get(app.get_need().id.as_str()) {
-            change(q);
-            let ready = needs::answer(q).is_some();
-            let need = app.get_need();
-            if need.ready != ready {
-                app.set_need(NeedView { ready, ..need });
+        let shown = app.get_need();
+        if shown.id == need && shown.ready != ready {
+            app.set_need(NeedView { ready, ..shown });
+        }
+        for (at, n) in self.needs.iter().enumerate() {
+            if n.id == need && n.ready != ready {
+                self.needs.set_row_data(at, NeedView { ready, ..n });
             }
         }
     }
 
-    fn answer(&mut self, answer: impl FnOnce(&Questions) -> Option<Answer>) {
-        let need: String = self.app.unwrap().get_need().id.into();
-        let Some(answer) = self.questions.get(&need).and_then(answer) else {
+    /// Send what the person has answered, or their go for a plan.
+    fn submit(&mut self, need: &str) {
+        let go = |e: &Entry| {
+            let s = &e.session;
+            let is_go = |a: &Asked| matches!(a, Asked::Go(..)) && a.id(s) == need;
+            asked_by(s).iter().any(is_go).then(|| s.id.clone())
+        };
+        let Some(session) = self.entries.iter().find_map(go) else {
+            return self.answer(need, needs::answer);
+        };
+        let answers = self.questions.get(need).and_then(needs::answers);
+        if let Some(answers) = answers.filter(|_| self.is_settled()) {
+            let answers = answers.into_iter().map(|(_, a)| a).collect();
+            self.request(Request::Go { session, answers }, Window::done);
+        }
+    }
+
+    /// The second click of a double click must not answer the request that came up under it.
+    fn is_settled(&self) -> bool {
+        let settled = |at: Instant| at.elapsed() > Duration::from_millis(500);
+        self.needs_moved.is_none_or(settled)
+    }
+
+    fn answer(&mut self, need: &str, answer: impl FnOnce(&Questions) -> Option<Answer>) {
+        if !self.is_settled() {
+            return;
+        }
+        let asks = |e: &&Entry| e.session.needs.iter().any(|n| n.id == need);
+        let Some(entry) = self.entries.iter().find(asks) else {
             return;
         };
-        let session = self.selected.clone();
+        let Some(answer) = self.questions.get(need).and_then(answer) else {
+            return;
+        };
+        let need = need.to_string();
         let request = Request::Answer {
-            session,
+            session: entry.session.id.clone(),
             need: need.clone(),
             answer,
         };
@@ -447,6 +520,7 @@ impl Window {
         while self.list.row_count() > rows.len() {
             self.list.remove(rows.len());
         }
+        self.show_needs();
     }
 
     /// The text stays in the box until the hub has it.
@@ -611,6 +685,17 @@ fn runs_with(s: &Session) -> String {
     format!("{}, {mode}", model.trim_start_matches("claude-"))
 }
 
+/// Everything that waits for the person, the oldest first.
+fn waiting(entries: &[Entry]) -> Vec<(&Session, Asked<'_>)> {
+    let of = |e| {
+        let Entry { session, .. }: &Entry = e;
+        asked_by(session).into_iter().map(move |a| (session, a))
+    };
+    let mut all: Vec<_> = entries.iter().flat_map(of).collect();
+    all.sort_by_key(|(_, a)| a.since());
+    all
+}
+
 /// Each orchestrator with its sessions under it, and last those that are put away.
 fn list(entries: &[Entry], folded: &HashSet<String>) -> Vec<SessionRow> {
     let is_away = |e: &&Entry| e.session.put_away;
@@ -677,7 +762,15 @@ fn row(e: &Entry) -> SessionRow {
     }
 }
 
+fn waits_for_go(e: &Entry) -> bool {
+    let all = asked_by(&e.session);
+    all.iter().any(|a| matches!(a, Asked::Go(..)))
+}
+
 fn light(e: &Entry) -> Light {
+    if waits_for_go(e) {
+        return Light::Waiting;
+    }
     match e.session.state {
         State::Waiting => Light::Waiting,
         State::Working => Light::Working,
@@ -707,6 +800,9 @@ fn weight(l: Light) -> u8 {
 }
 
 fn state_in_words(e: &Entry) -> SharedString {
+    if e.session.needs.is_empty() && waits_for_go(e) {
+        return "the plan waits for your go".into();
+    }
     let failed = e.failed;
     let resting = matches!(e.session.state, State::Idle | State::Stopped) && !failed;
     // What came of its work says more than that it rests.
@@ -794,5 +890,13 @@ mod tests {
         let mut all = entries();
         all.remove(0);
         assert_eq!(list(&all, &HashSet::new()).len(), all.len());
+    }
+
+    #[test]
+    fn what_waits_is_oldest_first_over_all_sessions() {
+        let all = entries();
+        let ids: Vec<_> = waiting(&all).iter().map(|(s, a)| a.id(s)).collect();
+        assert_eq!(ids[..3], ["p1", "q1", "p2"]);
+        assert!(ids[3].starts_with("go stock-service"));
     }
 }

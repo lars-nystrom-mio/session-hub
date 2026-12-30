@@ -7,11 +7,17 @@ export struct Choice { label: string, about: string, picked: bool }
 export struct Question { text: string, multi: bool, options: [Choice], other: string }
 export struct NeedView {
     id: string,
+    // The id of the session that asks.
+    session: string,
+    // The orchestrator that the session works for, if it isn't one itself.
+    under: string,
     title: string,
     about: string,
     // A command, or a change with its signs. `rows` is about how many rows it takes.
     lines: [Line],
     rows: int,
+    // The go for a plan. `lines` are its items.
+    plan: bool,
     // None for a permission request.
     questions: [Question],
     // Every question has an answer.
@@ -61,6 +67,9 @@ component Option inherits Rectangle {
 
 export component NeedCard inherits Rectangle {
     in property <NeedView> need;
+    // Among others from other sessions, instead of in its own conversation.
+    in property <bool> listed;
+    callback open();
     callback allow();
     callback refuse();
     callback submit();
@@ -88,10 +97,11 @@ export component NeedCard inherits Rectangle {
                 wrap: word-wrap;
                 horizontal-stretch: 1;
             }
+            if root.listed && need.under != "": Text { text: "for " + need.under; color: Look.dim; font-size: 12px; }
             if need.more > 0: Text { text: need.more + " more after this"; color: Look.dim; font-size: 12px; }
         }
         if need.about != "": Text { text: need.about; color: Look.dim; font-size: 13px; wrap: word-wrap; }
-        if !root.asks: Rectangle {
+        if need.lines.length > 0: Rectangle {
             background: Look.bg;
             border-radius: 5px;
             height: clamp(need.rows * 17px + 14px, 31px, 270px);
@@ -107,7 +117,7 @@ export component NeedCard inherits Rectangle {
             }
         }
         if root.asks: scroll := ScrollView {
-            height: min(all.preferred-height, 340px);
+            height: root.listed ? all.preferred-height : min(all.preferred-height, 340px);
             content-width: self.visible-width;
             content-height: all.preferred-height;
             all := VerticalLayout {
@@ -128,7 +138,7 @@ export component NeedCard inherits Rectangle {
                         padding-left: 6px;
                         LineEdit {
                             text <=> q.other;
-                            placeholder-text: "Something else";
+                            placeholder-text: q.options.length > 0 ? "Something else" : "Your answer";
                             edited(t) => { root.write(qi, t); }
                             accepted => { if (need.ready) { root.submit(); } }
                         }
@@ -139,9 +149,65 @@ export component NeedCard inherits Rectangle {
         HorizontalLayout {
             alignment: start;
             spacing: 8px;
-            if root.asks: Button { text: "Answer"; primary: true; enabled: need.ready; clicked => { root.submit(); } }
-            if !root.asks: Button { text: "Allow once"; primary: true; clicked => { root.allow(); } }
-            Button { text: root.asks ? "Don't answer" : "Refuse"; clicked => { root.refuse(); } }
+            if need.plan: Button { text: "Go"; primary: true; enabled: need.ready; clicked => { root.submit(); } }
+            if root.asks && !need.plan: Button { text: "Answer"; primary: true; enabled: need.ready; clicked => { root.submit(); } }
+            if !root.asks && !need.plan: Button { text: "Allow once"; primary: true; clicked => { root.allow(); } }
+            if !need.plan: Button { text: root.asks ? "Don't answer" : "Refuse"; clicked => { root.refuse(); } }
+            if root.listed: Button { text: "Open the conversation"; clicked => { root.open(); } }
+        }
+    }
+}
+
+// Everything that waits for the person, from all sessions, the oldest first.
+export component NeedsPage inherits Rectangle {
+    in property <[NeedView]> needs;
+    in property <string> problem;
+    callback open(session: string);
+    callback allow(id: string);
+    callback refuse(id: string);
+    callback submit(id: string);
+    callback pick(id: string, question: int, option: int);
+    callback write(id: string, question: int, text: string);
+
+    VerticalLayout {
+        padding-left: 20px;
+        padding-top: 14px;
+        spacing: 10px;
+        Text {
+            text: needs.length == 0 ? "Nothing needs you" : "Needs you";
+            color: Look.text;
+            font-size: 18px;
+            font-weight: 700;
+        }
+        if root.problem != "": Text { text: root.problem; color: Look.bad; font-size: 13px; wrap: word-wrap; }
+        if needs.length == 0: Text {
+            text: "Questions, permission requests and plans show here when a session waits for you.";
+            color: Look.dim;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        scroll := ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            content-height: all.preferred-height;
+            all := VerticalLayout {
+                x: 0px;
+                width: min(scroll.visible-width, 820px);
+                alignment: start;
+                spacing: 12px;
+                padding-right: 16px;
+                padding-bottom: 14px;
+                for n in root.needs: NeedCard {
+                    need: n;
+                    listed: true;
+                    open => { root.open(n.session); }
+                    allow => { root.allow(n.id); }
+                    refuse => { root.refuse(n.id); }
+                    submit => { root.submit(n.id); }
+                    pick(q, o) => { root.pick(n.id, q, o); }
+                    write(q, text) => { root.write(n.id, q, text); }
+                }
+            }
         }
     }
 }

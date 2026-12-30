@@ -1131,6 +1131,9 @@ impl Inner {
             id: id.into(),
             tool: q["tool_name"].as_str().unwrap_or("").into(),
             input: q["input"].clone(),
+            asked: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_micros() as u64),
         });
         r.record.session.state = State::Waiting;
         self.changed(at);
