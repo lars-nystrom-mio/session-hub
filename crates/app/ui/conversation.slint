@@ -24,7 +24,7 @@ export struct RowView {
     indent: int,
     level: int,
     quote: bool,
-    // The first row of an answer.
+    // The first row of an answer or a message between sessions.
     first: bool,
     cells: [TableRow],
     lines: [Line],
@@ -45,6 +45,7 @@ component Styled inherits StyledText {
 component Mono inherits Rectangle {
     in property <string> text;
     in property <color> ink: Look.text;
+    in property <TextWrap> wrap: word-wrap;
     preferred-height: input.preferred-height;
     min-height: input.preferred-height;
     input := TextInput {
@@ -55,9 +56,32 @@ component Mono inherits Rectangle {
         font-size: 13px;
         read-only: true;
         single-line: false;
-        wrap: word-wrap;
+        wrap: root.wrap;
         selection-background-color: Look.selection;
     }
+}
+
+component CopyButton inherits Rectangle {
+    callback copy();
+    property <bool> done;
+    width: 56px;
+    height: 20px;
+    border-radius: 4px;
+    background: touch.has-hover ? Look.selected : transparent;
+    accessible-role: button;
+    accessible-label: label.text;
+    accessible-action-default => { root.press(); }
+    function press() {
+        root.copy();
+        root.done = true;
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.press(); } }
+    label := Text {
+        text: root.done ? "Copied" : "Copy";
+        color: touch.has-hover || root.done ? Look.text : Look.dim;
+        font-size: 12px;
+    }
+    Timer { interval: 1.5s; running: root.done; triggered => { root.done = false; } }
 }
 
 component Fold inherits Rectangle {
@@ -106,21 +130,31 @@ component Fold inherits Rectangle {
 
 component Box inherits Rectangle {
     in property <RowView> r;
+    callback copy();
     background: Look.card;
     border-radius: 6px;
     VerticalLayout {
         padding: 10px;
-        padding-top: 7px;
-        spacing: 4px;
-        if r.marker != "": Text {
-            text: r.marker;
-            color: Look.dim;
-            font-size: 11px;
-            overflow: elide;
+        padding-top: 5px;
+        spacing: 2px;
+        HorizontalLayout {
+            // The button's text ends where the code does.
+            padding-right: -8px;
+            Text {
+                text: r.marker;
+                color: Look.dim;
+                font-size: 11px;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            CopyButton { copy => { root.copy(); } }
         }
         if r.kind == RowKind.code: Mono {
             text: r.text;
             ink: r.tone == Tone.bad ? Look.bad : Look.text;
+            // Output breaks where a terminal would break it.
+            wrap: r.tone == Tone.plain || r.tone == Tone.letter ? TextWrap.word-wrap : TextWrap.char-wrap;
         }
         if r.kind == RowKind.change: VerticalLayout {
             for l in r.lines: Rectangle {
@@ -169,6 +203,8 @@ component Block inherits Rectangle {
     in property <length> column;
     callback toggle();
     callback link(string);
+    // The whole answer or message, or only this block.
+    callback copy(whole: bool);
     property <bool> letter: r.tone == Tone.letter && r.kind != RowKind.fold;
     property <bool> box: r.kind == RowKind.code || r.kind == RowKind.change;
 
@@ -223,7 +259,7 @@ component Block inherits Rectangle {
             default-font-size: r.level == 1 ? 20px : r.level == 2 ? 17px : 15px;
             link-clicked(url) => { root.link(url); }
         }
-        if root.box: Box { r: r; }
+        if root.box: Box { r: r; copy => { root.copy(false); } }
         if r.kind == RowKind.table: Table {
             r: r;
             link(url) => { root.link(url); }
@@ -234,6 +270,11 @@ component Block inherits Rectangle {
             toggle => { root.toggle(); }
         }
     }
+    if r.first: CopyButton {
+        x: 20px + root.column + 8px;
+        y: root.letter ? 5px : r.kind == RowKind.heading ? 13px : 8px;
+        copy => { root.copy(true); }
+    }
 }
 
 export component Conversation inherits Rectangle {
@@ -242,6 +283,8 @@ export component Conversation inherits Rectangle {
     in property <string> when-empty;
     callback toggle(int);
     callback link(string);
+    // The full text of a row, or of the whole answer it begins.
+    callback text-to-copy(int, whole: bool) -> string;
 
     // The view stays at the end while text comes, until the person scrolls up.
     property <bool> follow: true;
@@ -273,7 +316,22 @@ export component Conversation inherits Rectangle {
             column: min(720px, list.visible-width - 20px - 72px);
             toggle => { root.toggle(i); settle.running = true; }
             link(url) => { root.link(url); }
+            copy(whole) => {
+                clipboard.text = root.text-to-copy(i, whole);
+                clipboard.select-all();
+                clipboard.copy();
+                clipboard.text = "";
+            }
         }
+    }
+    // Only a text field can reach the clipboard.
+    clipboard := TextInput {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        single-line: false;
+        read-only: true;
+        accessible-role: none;
     }
     // An opened fold can push the end out of view, and then the person is reading. Known only after the layout.
     settle := Timer {

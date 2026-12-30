@@ -63,7 +63,14 @@ fn show_samples(app: &App, name: Option<String>) {
     let first = index_of(app, name.as_deref());
     choose(first);
     app.on_choose(choose);
-    app.on_toggle(move |row| shown.borrow().toggle(row as usize));
+    app.on_toggle({
+        let shown = shown.clone();
+        move |row| shown.borrow().toggle(row as usize)
+    });
+    app.on_text_to_copy(move |row, whole| {
+        let text = shown.borrow().text_to_copy(row as usize, whole);
+        text.into()
+    });
     app.on_link(|url| link::open(&url));
 }
 

@@ -23,7 +23,10 @@ pub enum Part {
     /// A tool call, a message between sessions or an error, on one line.
     Fold(Fold),
     /// Rows of an opened fold: a block of a message, a call's input, and what it gave.
-    Letter(Block),
+    Letter {
+        block: Block,
+        first: bool,
+    },
     Call,
     Output,
 }
@@ -124,6 +127,41 @@ impl Feed {
         match self.items[item].kind {
             Kind::Report | Kind::User => !words::of_letter(self.text(item)).1.is_empty(),
             _ => true,
+        }
+    }
+
+    /// The whole text behind a row, also what the window leaves out. For a code block it is only the code, unless the
+    /// `whole` answer or message that it is part of is asked for.
+    pub fn text_to_copy(&self, row: usize, whole: bool) -> String {
+        let Some(r) = self.rows.get(row) else {
+            return String::new();
+        };
+        let text = self.text(r.item);
+        match &r.part {
+            Part::Answer { block, .. } | Part::Letter { block, .. } if !whole => match block {
+                Block::Code { text, .. } => text.clone(),
+                _ => String::new(),
+            },
+            Part::Letter { .. } => match &self.items[r.item] {
+                i if i.kind == Kind::Tool => words::hub_letter(&i.title, text).unwrap_or_default(),
+                _ => words::of_letter(text).1.into(),
+            },
+            // A written file as it is, without the marks of a change.
+            Part::Call if self.items[r.item].title == "Write" => {
+                let lines = text.lines().skip(1);
+                let lines: Vec<&str> = lines.map(|l| l.strip_prefix('+').unwrap_or(l)).collect();
+                lines.join("\n")
+            }
+            Part::Output => self.text(self.output_of(r.item)).into(),
+            _ => text.into(),
+        }
+    }
+
+    /// The item with what a call returned, or the item itself for an error.
+    pub fn output_of(&self, item: usize) -> usize {
+        match &self.rows[self.row_of(item)].part {
+            Part::Fold(f) => f.result.unwrap_or(item),
+            _ => item,
         }
     }
 
@@ -285,7 +323,7 @@ impl Feed {
         let item = row.item;
         let i = &self.items[item];
         let letter = |text: &str| -> Vec<Row> {
-            let parts = blocks(text).into_iter().map(Part::Letter);
+            let parts = numbered(text).map(|(first, block)| Part::Letter { block, first });
             parts.map(|part| Row { item, part }).collect()
         };
         let Part::Fold(Fold { result, .. }) = row.part else {
@@ -315,14 +353,14 @@ impl Feed {
 }
 
 fn answer(item: usize, text: &str) -> impl Iterator<Item = Row> {
-    let parts = blocks(text).into_iter().enumerate();
-    parts.map(move |(n, block)| Row {
-        item,
-        part: Part::Answer {
-            block,
-            first: n == 0,
-        },
-    })
+    let parts = numbered(text).map(|(first, block)| Part::Answer { block, first });
+    parts.map(move |part| Row { item, part })
+}
+
+/// The blocks of a text, and whether each is the first one.
+fn numbered(text: &str) -> impl Iterator<Item = (bool, Block)> {
+    let all = blocks(text).into_iter().enumerate();
+    all.map(|(n, b)| (n == 0, b))
 }
 
 #[cfg(test)]
@@ -442,6 +480,33 @@ mod tests {
     }
 
     #[test]
+    fn copies_the_whole_text() {
+        let long = "line\n".repeat(9000);
+        let code = "Run:\n\n```powershell\ncd \"$env:X\"\n\npython a.py\n```";
+        let mut f = Followed::with(vec![
+            Item::new(Kind::Assistant, "", code),
+            tied(Kind::Tool, "Bash", "ls", "1"),
+            tied(Kind::Result, "", &long, "1"),
+            tied(Kind::Tool, "Write", "a.py\n+one\n+\n++two\n", "2"),
+            Item::new(Kind::Report, "", "[hub] Message from x:\n\nHi\n\nyou"),
+            Item::new(Kind::Error, "Stopped", "exit 1"),
+        ]);
+        for row in [4, 3, 2] {
+            f.then(|f| f.toggle(row));
+        }
+        let copied = |row, whole| f.feed.text_to_copy(row, whole);
+        assert_eq!(copied(0, true), code);
+        assert_eq!(copied(1, false), "cd \"$env:X\"\n\npython a.py");
+        assert_eq!(
+            (copied(3, false), copied(4, false)),
+            ("ls".into(), long.clone())
+        );
+        assert_eq!(copied(6, false), "one\n\n+two");
+        assert_eq!(copied(8, true), "Hi\n\nyou");
+        assert_eq!(copied(11, false), "exit 1");
+    }
+
+    #[test]
     fn messages_between_sessions() {
         let hub = r#"{"kind":"DONE","summary":"s","details":"One.\n\n- two"}"#;
         let mut f = Followed::with(vec![
@@ -461,6 +526,9 @@ mod tests {
         assert_eq!(f.fold(0).open, 0);
         f.then(|f| f.toggle(1));
         assert_eq!(f.fold(1).open, 2);
-        assert!(matches!(f.parts()[2..], [Part::Letter(_), Part::Letter(_)]));
+        assert!(matches!(
+            f.parts()[2..],
+            [Part::Letter { .. }, Part::Letter { .. }]
+        ));
     }
 }

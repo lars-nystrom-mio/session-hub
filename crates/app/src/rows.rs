@@ -46,6 +46,10 @@ impl Conversation {
         self.change(|f| f.toggle(row));
     }
 
+    pub fn text_to_copy(&self, row: usize, whole: bool) -> String {
+        self.feed.borrow().text_to_copy(row, whole)
+    }
+
     fn change(&self, f: impl FnOnce(&mut Feed)) {
         let changes = {
             let mut feed = self.feed.borrow_mut();
@@ -110,7 +114,8 @@ fn view(feed: &Feed, r: &Row) -> RowView {
             first: *first,
             ..block_view(block)
         },
-        Part::Letter(block) => RowView {
+        Part::Letter { block, first } => RowView {
+            first: *first,
             tone: Tone::Letter,
             ..block_view(block)
         },
@@ -184,12 +189,7 @@ fn call_view(tool: &str, text: &str) -> RowView {
 
 /// What a call returned, or what an error says.
 fn output_view(feed: &Feed, item: usize) -> RowView {
-    let rows = feed.rows();
-    let fold = &rows[rows.partition_point(|r| r.item < item)];
-    let result = match &fold.part {
-        Part::Fold(f) => f.result.unwrap_or(item),
-        _ => item,
-    };
+    let result = feed.output_of(item);
     let text = feed.text(result);
     let bad = feed
         .item(result)

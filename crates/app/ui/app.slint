@@ -15,6 +15,7 @@ export component App inherits Window {
     callback choose(int);
     callback toggle(int);
     callback link(string);
+    callback text-to-copy(int, bool) -> string;
     public function show-end() { conversation.show-end(); }
     public function grew() { conversation.grew(); }
 
@@ -60,6 +61,7 @@ export component App inherits Window {
             when-empty: "Nothing here yet.";
             toggle(i) => { root.toggle(i); }
             link(url) => { root.link(url); }
+            text-to-copy(i, whole) => { root.text-to-copy(i, whole) }
         }
     }
 }
