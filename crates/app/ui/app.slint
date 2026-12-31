@@ -7,9 +7,9 @@ import { SettingsPage, SettingsView, Amount, Paragraph } from "settings.slint";
 import { PlanPanel, PlanRow, RailPart } from "plan.slint";
 import { Steps, StepView, StepLight } from "steps.slint";
 import { CommandMenu, Hit } from "menu.slint";
-import { Pictures } from "pictures.slint";
+import { Pictures, Pasting } from "pictures.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
-export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView, HitView }
+export { Look, Pasting, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView, HitView }
 
 // The layout is in docs/design.
 export component App inherits Window {
@@ -157,10 +157,6 @@ export component App inherits Window {
     in property <[image]> pictures;
     // One that was just pasted isn't ready yet.
     in property <bool> pasting;
-    // Whether there was something else than text to paste.
-    callback paste() -> bool;
-    callback remove-picture(int);
-    callback open-pasted(int);
     changed draft => { root.written(root.draft); }
     in property <[Hit]> menu;
     in property <bool> menu-looking;
@@ -504,8 +500,8 @@ export component App inherits Window {
                                         cell-width: 97px;
                                         cell-height: 66px;
                                         removable: true;
-                                        open(n) => { root.open-pasted(n); }
-                                        remove(n) => { root.remove-picture(n); input.focus(); }
+                                        open(n) => { Pasting.open(root.selected, n); }
+                                        remove(n) => { Pasting.remove(root.selected, n); input.focus(); }
                                     }
                                     input := Field {
                                         x: middle.left;
@@ -517,7 +513,7 @@ export component App inherits Window {
                                         enabled: !composer.gone;
                                         text <=> root.draft;
                                         placeholder: root.orchestrator ? "Write to the orchestrator" : "Write to this session";
-                                        paste-other => { root.paste() }
+                                        paste-other => { Pasting.paste(root.selected) }
                                         key-pressed(e) => {
                                             if (menu.key(e, self.text) == EventResult.accept) {
                                                 return accept;

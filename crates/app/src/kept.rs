@@ -9,7 +9,8 @@ pub struct Kept {
     pub plan: bool,
     /// Messages that are written but not sent, by session.
     pub drafts: HashMap<String, String>,
-    /// The names of the pictures that go along with them.
+    /// The names of the pictures that go along with them. Also those pasted elsewhere, so that they can be removed
+    /// the next time.
     pub pictures: HashMap<String, Vec<String>>,
 }
 

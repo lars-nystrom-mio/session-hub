@@ -40,10 +40,15 @@ fn send(hub: &Hub, session: &str, text: &str) -> Result<(), String> {
 }
 
 /// The picture is a file with these bytes, where the window would have put it.
-fn show(hub: &Hub, folder: &Folder, session: &str, text: &str, picture: &str) {
+/// As the window does before it sends one.
+fn put_picture(folder: &Folder, picture: &str) {
     let there = folder.0.join("data").join("pictures");
     std::fs::create_dir_all(&there).unwrap();
     std::fs::write(there.join("0a.png"), picture).unwrap();
+}
+
+fn show(hub: &Hub, folder: &Folder, session: &str, text: &str, picture: &str) {
+    put_picture(folder, picture);
     let request = Request::Send {
         session: session.into(),
         text: text.into(),
@@ -325,6 +330,7 @@ fn answer(hub: &Hub, window: &mut Window, session: &str, text: &str, answer: Ans
         session: session.into(),
         need: window.needs[0].id.clone(),
         answer,
+        pictures: vec![],
     };
     hub.ask(request.clone()).unwrap();
     // Two windows can answer the same thing. The first one counts.
@@ -372,6 +378,46 @@ fn permissions_and_questions_get_their_answers() {
 }
 
 #[test]
+fn pictures_go_along_with_an_answer() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    put_picture(&folder, "one");
+    let answer = |window: &Window, answer, pictures: &[&str]| {
+        hub.ask(Request::Answer {
+            session: id.clone(),
+            need: window.needs[0].id.clone(),
+            answer,
+            pictures: pictures.iter().map(|p| p.to_string()).collect(),
+        })
+    };
+    send(&hub, &id, "permission").unwrap();
+    window.until("asked", |w| w.needs.len() == 1);
+    // It has no place for them.
+    assert!(answer(&window, Answer::Allow, &["0a.png"]).is_err());
+    answer(&window, Answer::Allow, &[]).unwrap();
+    window.until("allowed", |w| w.state == State::Idle);
+
+    send(&hub, &id, "question").unwrap();
+    window.until("asked", |w| w.needs.len() == 1);
+    let chosen = Answer::Choose([("Which color?".into(), "Rött".into())].into());
+    assert!(answer(&window, chosen.clone(), &["0b.png"]).is_err());
+    answer(&window, chosen, &["0a.png"]).unwrap();
+    window.until_said("You said: These pictures go with my answer., and showed b25l");
+    // The conversation has them with the answer itself.
+    let mine: Vec<_> = window
+        .items
+        .iter()
+        .filter(|i| i.kind == Kind::User)
+        .collect();
+    let shown = mine.iter().filter(|i| !i.pictures.is_empty());
+    let shown: Vec<_> = shown.map(|i| i.text.as_str()).collect();
+    assert_eq!(shown, ["Which color?\nRött"]);
+    quit(&hub);
+}
+
+#[test]
 fn an_answer_has_to_fit() {
     let folder = Folder::new();
     let hub = hub_in(&folder);
@@ -393,6 +439,7 @@ fn an_answer_has_to_fit() {
             session,
             need,
             answer,
+            pictures: vec![],
         };
         assert!(hub.ask(request(wrong)).unwrap_err().contains("doesn't fit"));
         // It is still there to answer.
@@ -431,6 +478,7 @@ fn an_answer_can_take_long() {
         session,
         need,
         answer,
+        pictures: vec![],
     })
     .unwrap();
     window.until_said("The file is there.");
@@ -1287,6 +1335,7 @@ fn an_idle_session_sleeps_and_wakes() {
         session,
         need,
         answer,
+        pictures: vec![],
     })
     .unwrap();
     window.until_said("The file is there.");
@@ -1856,15 +1905,23 @@ fn a_plan_waits_for_the_persons_go() {
 
     let go = |answers: &[&str]| {
         let answers = answers.iter().map(|a| a.to_string()).collect();
-        let session = id.clone();
-        hub.ask(Request::Go { session, answers })
+        hub.ask(Request::Go {
+            session: id.clone(),
+            answers,
+            pictures: vec!["0a.png".into()],
+        })
     };
+    put_picture(&folder, "one");
     assert!(go(&[]).is_err());
     assert!(go(&[" "]).is_err());
     go(&["The queue"]).unwrap();
     assert_eq!(now().gate, None);
     answered(&mut window, "You said: Go ahead with the plan.");
-    assert!(window.last().text.contains("Which one first?\nThe queue"));
+    let told = window.last().text.clone();
+    assert!(
+        told.ends_with("Which one first?\nThe queue, and showed b25l"),
+        "{told}"
+    );
     assert!(go(&["again"]).is_err());
 
     let mut ask = |tool: &str, input: serde_json::Value, answer: &str| {
@@ -2032,6 +2089,7 @@ fn a_session_goes_to_a_terminal_and_comes_back() {
         session: session.clone(),
         need,
         answer,
+        pictures: vec![],
     };
     hub.ask(request).unwrap();
     window.until("ready", |w| w.state == State::Idle);

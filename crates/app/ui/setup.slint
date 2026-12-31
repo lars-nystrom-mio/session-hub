@@ -1,6 +1,7 @@
 // Starting an orchestrator, and what a session runs with.
 import { ScrollView } from "std-widgets.slint";
 import { Look, Button, Field } from "look.slint";
+import { Pictures, Pasting } from "pictures.slint";
 
 // Claude Code's own words. `window.rs` turns them into the hub's.
 export struct Setup { model: string, mode: string }
@@ -138,7 +139,21 @@ export component NewOrchestrator inherits Rectangle {
             }
             Rectangle { height: 8px; }
             Heading { text: "What do you want done?"; }
-            Field { text <=> root.task; single-line: false; height: 120px; placeholder: "For example: deliver the open bugs, two at a time"; }
+            if Pasting.for-new.length > 0: Pictures {
+                pictures: Pasting.for-new;
+                cell-width: 97px;
+                cell-height: 66px;
+                removable: true;
+                open(n) => { Pasting.open("new", n); }
+                remove(n) => { Pasting.remove("new", n); }
+            }
+            Field {
+                text <=> root.task;
+                single-line: false;
+                height: 120px;
+                placeholder: "For example: deliver the open bugs, two at a time";
+                paste-other => { Pasting.paste("new") }
+            }
             Rectangle { height: 8px; }
             Heading { text: "Name"; }
             Field { text <=> root.name; placeholder: "The folder's name, if you leave this empty"; }
@@ -157,7 +172,7 @@ export component NewOrchestrator inherits Rectangle {
                 Button {
                     text: "Start";
                     primary: true;
-                    enabled: !root.starting && root.folder != "" && root.task != "";
+                    enabled: !root.starting && root.folder != "" && (root.task != "" || Pasting.for-new.length > 0) && !Pasting.more-for-new;
                     clicked => { root.begin(); }
                 }
                 if root.can-cancel: Button { text: "Cancel"; clicked => { root.cancel(); } }

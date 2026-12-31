@@ -50,6 +50,9 @@ pub enum Request {
         session: String,
         need: String,
         answer: Answer,
+        /// As in `Send`. Only questions take them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<String>,
     },
     /// Change what a session runs with, also in the middle of a turn. Sessions that an orchestrator has started
     /// already keep theirs.
@@ -67,6 +70,9 @@ pub enum Request {
     Go {
         session: String,
         answers: Vec<String>,
+        /// As in `Send`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<String>,
     },
     /// The person needs no reminder of what the session waits for them to decide.
     Seen { session: String },
@@ -158,6 +164,7 @@ mod tests {
                 session: "s".into(),
                 need: "n".into(),
                 answer: Answer::Choose([("Which?".into(), "A, B".into())].into()),
+                pictures: vec!["0a.png".into()],
             },
             Request::Earlier {
                 session: "s".into(),
