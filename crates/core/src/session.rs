@@ -7,6 +7,7 @@ use crate::plan::Plan;
 use crate::pull::{Pull, PullState};
 use crate::question::Question;
 use crate::settings::{Settings, Told};
+use crate::slack::Going;
 use crate::steps::Step;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -257,6 +258,8 @@ pub enum Update {
     Account { account: Account },
     /// The app's settings, and what each kind of session is told, which can only be read.
     Settings { settings: Settings, told: Vec<Told> },
+    /// How it goes with messages to Slack.
+    Slack { going: Going },
     /// What can be written after a `/`. Not told before the session has had a process.
     Commands { id: String, all: Vec<Command> },
     /// The hub was asked to end. Windows close too, or they would start another.

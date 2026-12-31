@@ -57,6 +57,16 @@ export component App inherits Window {
     in property <int> told-role;
     in property <[Paragraph]> told;
     callback open-app-settings();
+    in-out property <string> slack-user;
+    in-out property <string> slack-bot;
+    in-out property <string> slack-app;
+    in property <string> slack-said;
+    in property <bool> slack-failed;
+    callback set-slack(int);
+    callback new-slack-app();
+    callback save-slack();
+    callback try-slack();
+    callback forget-slack();
     callback set-idle(int);
     callback set-sessions(int);
     callback set-new(own: Setup, for-sessions: Setup);
@@ -302,6 +312,16 @@ export component App inherits Window {
                     set-new(own, sessions) => { root.set-new(own, sessions); }
                     follow-last => { root.follow-last(); }
                     show-told(role) => { root.show-told(role); }
+                    slack-user <=> root.slack-user;
+                    slack-bot <=> root.slack-bot;
+                    slack-app <=> root.slack-app;
+                    slack-said: root.slack-said;
+                    slack-failed: root.slack-failed;
+                    set-slack(n) => { root.set-slack(n); }
+                    new-slack-app => { root.new-slack-app(); }
+                    save-slack => { root.save-slack(); }
+                    try-slack => { root.try-slack(); }
+                    forget-slack => { root.forget-slack(); }
                 }
                 VerticalLayout {
                     visible: root.sessions.length > 0 && !root.on-a-page;

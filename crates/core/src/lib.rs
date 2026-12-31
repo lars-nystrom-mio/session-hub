@@ -1,5 +1,6 @@
 //! Shared by the hub and the window. Nothing here starts a process or draws anything.
 pub mod account;
+pub mod asked;
 pub mod claude;
 pub mod commands;
 pub mod conversation;
@@ -13,6 +14,7 @@ pub mod question;
 pub mod search;
 pub mod session;
 pub mod settings;
+pub mod slack;
 pub mod steps;
 pub mod wire;
 

@@ -22,6 +22,7 @@ fn start(folder: &Folder) -> Server {
         claude_config: Some(folder.0.join("claude")),
         idle: None,
         ask_pull: |_| Err("Nobody to ask.".into()),
+        slack: Default::default(),
     };
     Server::start(config, "c3f822c 1").unwrap()
 }
@@ -96,6 +97,7 @@ impl Window {
                     | Update::Commands { .. }
                     | Update::Account { .. }
                     | Update::Settings { .. }
+                    | Update::Slack { .. }
                     | Update::Ending,
                 ) => {}
             }

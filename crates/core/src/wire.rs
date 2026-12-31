@@ -8,6 +8,7 @@
 use crate::notes::Note;
 use crate::session::{Role, Setup, Update};
 use crate::settings::Settings;
+use crate::slack::Keys;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -112,6 +113,11 @@ pub enum Request {
     Wake { session: String },
     /// Replace the app's settings.
     Settings { settings: Settings },
+    /// Change the keys to Slack.
+    Slack { keys: Keys },
+    /// Send a message to Slack to see that it arrives.
+    #[serde(rename = "try slack")]
+    TrySlack,
     /// Only to hear that the hub still listens.
     Ping,
     /// End every session and the hub.

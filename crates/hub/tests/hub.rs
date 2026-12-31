@@ -12,6 +12,7 @@ use hub_core::pull::PullState;
 use hub_core::search::Found;
 use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
 use hub_core::settings::{ForNew, Settings};
+use hub_core::slack::{How, Slack};
 use hub_core::wire::{Answer, NewSession, Request};
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
@@ -89,6 +90,7 @@ fn config(folder: &Folder) -> Config {
         claude_config: Some(folder.0.join("claude")),
         idle: None,
         ask_pull: |_| Err("Nobody to ask.".into()),
+        slack: Default::default(),
     }
 }
 
@@ -160,9 +162,11 @@ impl<'a> Window<'a> {
             }
             Update::Whole { .. } => false,
             Update::Changed { session } => session.name == only,
-            Update::All | Update::Account { .. } | Update::Settings { .. } | Update::Ending => {
-                false
-            }
+            Update::All
+            | Update::Account { .. }
+            | Update::Settings { .. }
+            | Update::Slack { .. }
+            | Update::Ending => false,
             Update::Conversation { id, .. }
             | Update::Items { id, .. }
             | Update::Live { id, .. }
@@ -203,6 +207,7 @@ impl<'a> Window<'a> {
                 | Update::Commands { .. }
                 | Update::Account { .. }
                 | Update::Settings { .. }
+                | Update::Slack { .. }
                 | Update::Ending => {}
             }
         }
@@ -1814,7 +1819,7 @@ fn four_orchestrators_share_one_limit_without_mixing() {
             | Update::Live { .. }
             | Update::Commands { .. }
             | Update::Account { .. } => {}
-            Update::All | Update::Settings { .. } | Update::Ending => {}
+            Update::All | Update::Settings { .. } | Update::Slack { .. } | Update::Ending => {}
         }
     }
     assert!(waited);
@@ -2578,6 +2583,10 @@ fn settings_are_checked_and_kept() {
             own: setup("opus"),
             for_sessions: setup(model),
         }),
+        slack: Slack {
+            how: How::Notify,
+            user: "U1".into(),
+        },
     };
     let ask = |settings| hub.ask(Request::Settings { settings });
     ask(chosen("sonnet")).unwrap();

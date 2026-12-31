@@ -105,24 +105,6 @@ pub fn of_running(name: &str, text: &str) -> String {
     }
 }
 
-/// What a session wants to be allowed to do, after its name.
-pub fn of_request(tool: &str, input: &Value) -> String {
-    let path = input["file_path"].as_str().unwrap_or("");
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    match tool {
-        "Bash" | "PowerShell" => "wants to run a command".into(),
-        "Edit" => format!("wants to change {file}"),
-        "Write" => format!("wants to write {file}"),
-        "Read" => format!("wants to read {file}"),
-        "WebFetch" => "wants to read a web page".into(),
-        "ExitPlanMode" => "has a plan and wants to start on it".into(),
-        _ => match tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")) {
-            Some((server, tool)) => format!("wants to use {tool} from {server}"),
-            None => format!("wants to use {tool}"),
-        },
-    }
-}
-
 fn of_hub_call(tool: &str, input: &Value) -> String {
     let s = |k: &str| input[k].as_str().unwrap_or("");
     match tool {
