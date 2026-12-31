@@ -1,35 +1,70 @@
 //! Saves the window as a picture, so that a program can look at it.
 use crate::App;
-use slint::{ComponentHandle, LogicalSize, Rgba8Pixel, SharedPixelBuffer, Timer};
+use slint::{ComponentHandle, LogicalSize, Rgba8Pixel, SharedPixelBuffer, Timer, Weak};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+type Picture = SharedPixelBuffer<Rgba8Pixel>;
 
 /// The window on a screen of 3840 pixels at 200%, without the frame.
 const SIZE: LogicalSize = LogicalSize::new(1820.0, 1000.0);
 
-/// Save it when it has been drawn, and end the program.
+/// How often to look if the window has settled, and for how long at most.
+const LOOK: Duration = Duration::from_millis(500);
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The cursor in the message box goes on blinking. It has fewer pixels than this, and anything else that moves more.
+const CURSOR: usize = 500;
+
+/// Save it when it has settled, and end the program.
 pub fn take(app: &App, file: PathBuf) {
     app.window().set_size(SIZE);
-    let app = app.as_weak();
     // What has a height that isn't known at first moves a little in the beginning.
-    Timer::single_shot(Duration::from_millis(1500), move || {
-        let app = app.unwrap();
+    look(app.as_weak(), file, None, Instant::now());
+}
+
+/// It has settled when two pictures in a row, taken a while apart, are the same but for the cursor.
+fn look(app: Weak<App>, file: PathBuf, before: Option<Picture>, since: Instant) {
+    Timer::single_shot(LOOK, move || {
+        let window = app.unwrap();
         // Wherever the mouse happens to be, nothing is drawn as pointed at.
-        let _ = app
+        let _ = window
             .window()
             .dispatch_event_with_result(slint::platform::WindowEvent::PointerExited);
-        let picture = app.window().take_snapshot();
-        let saved = picture.map(|p| std::fs::write(&file, bmp(&p)));
-        if !matches!(saved, Ok(Ok(()))) {
-            eprintln!("No picture: {saved:?}");
-            std::process::exit(1);
+        let now = match window.window().take_snapshot() {
+            Ok(picture) => picture,
+            Err(e) => fail(&e),
+        };
+        let settled = before.is_some_and(|b| differ(&now, &b) < CURSOR);
+        if !settled && since.elapsed() < PATIENCE {
+            return look(app, file, Some(now), since);
+        }
+        if let Err(e) = std::fs::write(&file, bmp(&now)) {
+            fail(&e);
         }
         let _ = slint::quit_event_loop();
     });
 }
 
+/// How many pixels. Most rows are the same, and comparing those whole is fast in a debug build too.
+fn differ(a: &Picture, b: &Picture) -> usize {
+    if a.size() != b.size() {
+        return usize::MAX;
+    }
+    let width = a.width().max(1) as usize;
+    let rows = a.as_slice().chunks(width).zip(b.as_slice().chunks(width));
+    rows.filter(|(a, b)| a != b)
+        .map(|(a, b)| a.iter().zip(b).filter(|(a, b)| a != b).count())
+        .sum()
+}
+
+fn fail(why: &dyn std::error::Error) -> ! {
+    eprintln!("No picture: {why}");
+    std::process::exit(1);
+}
+
 /// The simplest kind of picture file, which needs no library.
-fn bmp(picture: &SharedPixelBuffer<Rgba8Pixel>) -> Vec<u8> {
+fn bmp(picture: &Picture) -> Vec<u8> {
     const HEAD: u32 = 54;
     let (width, height) = (picture.width(), picture.height());
     let size = width * height * 4;
@@ -56,6 +91,15 @@ fn bmp(picture: &SharedPixelBuffer<Rgba8Pixel>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_differs() {
+        let a = Picture::new(3, 2);
+        let mut b = a.clone();
+        b.make_mut_slice()[4].r = 1;
+        assert_eq!(differ(&a, &b), 1);
+        assert!(differ(&a, &Picture::new(2, 3)) > CURSOR);
+    }
 
     #[test]
     fn a_picture_file() {
