@@ -17,6 +17,11 @@ pub fn time(at: u64) -> String {
     local(at).map_or_else(String::new, |t| t.format("%H:%M").to_string())
 }
 
+/// `30 Dec 14:05`
+pub fn day_and_time(at: u64) -> String {
+    local(at).map_or_else(String::new, |t| t.format("%-d %b %H:%M").to_string())
+}
+
 /// `Wednesday 30 December 2026, 14:05:32`
 pub fn exact(at: u64) -> String {
     local(at).map_or_else(String::new, |t| {

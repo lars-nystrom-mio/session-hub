@@ -17,7 +17,8 @@ const TIME_TO_START: Duration = Duration::from_secs(5);
 #[allow(clippy::large_enum_variant)] // one at a time, never stored
 pub enum Event {
     /// Forget all sessions. The updates that follow have every one of them.
-    Connected,
+    /// It comes with the hub's version.
+    Connected(String),
     Update(Update),
     /// It is trying again already.
     Lost,
@@ -166,7 +167,7 @@ fn stay_connected(
     // The person ended the hub with this token, so it isn't for this window to start another.
     let mut ended: Option<String> = None;
     while !lock(shared).closed {
-        let Ok((socket, from_hub, token)) = connect(address) else {
+        let Ok((socket, from_hub, token, version)) = connect(address) else {
             if ended.is_none() && started.is_none_or(|t| t.elapsed() > TIME_TO_START) {
                 started = Some(Instant::now());
                 // Whether it worked shows when connecting.
@@ -184,7 +185,7 @@ fn stay_connected(
             (s.socket, s.lines) = (Some(socket), Some(tx.clone()));
         }
         std::thread::spawn(move || read(from_hub, &tx));
-        on_event(Event::Connected);
+        on_event(Event::Connected(version));
         while let Ok(Some(line)) = lines.recv() {
             match serde_json::from_slice(&line) {
                 Ok(FromHub::Update(u)) => {
@@ -231,7 +232,7 @@ fn read(mut from_hub: impl BufRead, to: &Sender<Option<Vec<u8>>>) {
 
 /// A connection where the hub has said hello, so what listens there is the hub and it took the token. Each hub has
 /// a token of its own.
-fn connect(file: &Path) -> io::Result<(TcpStream, BufReader<TcpStream>, String)> {
+fn connect(file: &Path) -> io::Result<(TcpStream, BufReader<TcpStream>, String, String)> {
     let address: Address = serde_json::from_slice(&std::fs::read(file)?)?;
     let to = SocketAddr::from(([127, 0, 0, 1], address.port));
     let mut socket = TcpStream::connect_timeout(&to, Duration::from_secs(1))?;
@@ -245,11 +246,11 @@ fn connect(file: &Path) -> io::Result<(TcpStream, BufReader<TcpStream>, String)>
     writeln!(socket, "{}", address.token)?;
     let mut first = String::new();
     lines.read_line(&mut first)?;
-    let FromHub::Hello(_) = serde_json::from_str(&first)? else {
+    let FromHub::Hello(version) = serde_json::from_str(&first)? else {
         return Err(io::ErrorKind::InvalidData.into());
     };
     lines.get_ref().set_read_timeout(None)?;
-    Ok((socket, lines, address.token))
+    Ok((socket, lines, address.token, version))
 }
 
 /// Start this same program as a hub that lives on when the window closes.

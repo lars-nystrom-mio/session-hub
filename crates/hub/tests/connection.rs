@@ -23,7 +23,7 @@ fn start(folder: &Folder) -> Server {
         idle: None,
         ask_pull: |_| Err("Nobody to ask.".into()),
     };
-    Server::start(config).unwrap()
+    Server::start(config, "c3f822c 1").unwrap()
 }
 
 fn address(folder: &Folder) -> Address {
@@ -69,7 +69,7 @@ impl Window {
             let e = self.events.recv_timeout(LONG);
             let e = e.unwrap_or_else(|_| panic!("never {what}: {:?} {:?}", self.state, self.items));
             match &e {
-                Event::Connected => self.items.clear(),
+                Event::Connected(_) => self.items.clear(),
                 Event::Lost => {}
                 Event::Update(Update::Whole {
                     session,
@@ -99,7 +99,7 @@ impl Window {
     }
 
     fn until_connected(&mut self) {
-        self.until("connected", |_, e| matches!(e, Event::Connected));
+        self.until("connected", |_, e| matches!(e, Event::Connected(_)));
     }
 
     fn quit(self, server: Server) {
@@ -221,7 +221,7 @@ fn a_new_hub_is_found() {
     );
     starts.recv_timeout(LONG).expect("a hub is asked for");
     let server = start(&folder);
-    assert!(matches!(events.recv_timeout(LONG), Ok(Event::Connected)));
+    assert!(matches!(events.recv_timeout(LONG), Ok(Event::Connected(v)) if v == "c3f822c 1"));
     let mut other = Window::open(&folder, Timing::default());
     other.until_connected();
     other.quit(server);
@@ -229,7 +229,7 @@ fn a_new_hub_is_found() {
     assert!(matches!(events.recv_timeout(LONG), Ok(Event::Lost)));
     assert!(starts.recv_timeout(Duration::from_millis(500)).is_err());
     let server = start(&folder);
-    assert!(matches!(events.recv_timeout(LONG), Ok(Event::Connected)));
+    assert!(matches!(events.recv_timeout(LONG), Ok(Event::Connected(_))));
     let mut other = Window::open(&folder, Timing::default());
     other.until_connected();
     other.quit(server);

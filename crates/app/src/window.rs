@@ -280,8 +280,12 @@ impl Window {
     pub fn event(&mut self, event: Event) {
         let app = self.app.unwrap();
         match event {
-            Event::Connected => {
+            Event::Connected(version) => {
                 app.set_connected(true);
+                // After an update the old hub may still be running.
+                let hub = build_in_words(&version);
+                let other = hub != app.get_build().as_str();
+                app.set_hub_build(if other { hub } else { String::new() }.into());
                 // What is shown stays until the hub has sent it again.
                 self.entries.clear();
                 self.show_list();
@@ -294,7 +298,10 @@ impl Window {
                     });
                 });
             }
-            Event::Lost => app.set_connected(false),
+            Event::Lost => {
+                app.set_connected(false);
+                app.set_hub_build("".into());
+            }
             Event::Update(u) => self.update(u),
         }
     }
@@ -1396,6 +1403,20 @@ fn account_in_words(a: &Account, now: SystemTime) -> String {
     parts.join(" · ")
 }
 
+/// `31 Dec 03:40 · c3f822c`, from what `crates/version` says.
+pub fn build_in_words(version: &str) -> String {
+    let mut parts = version.split(' ');
+    let commit = parts.next().unwrap_or_default();
+    match parts.next().and_then(|at| at.parse().ok()) {
+        Some(at) => {
+            let changed = parts.next().map_or("", |_| ", changed");
+            format!("{} · {commit}{changed}", clock::day_and_time(at))
+        }
+        // Built without git, or before the commit was kept.
+        None => format!("version {version}"),
+    }
+}
+
 /// What Claude Code says that it runs with, and before it has said so what was chosen.
 fn runs_with(s: &Session) -> String {
     let (model, mode) = match &s.actual {
@@ -1782,6 +1803,20 @@ mod tests {
         );
         a.limits = vec![limit(Period::FiveHours, 99.0, Some(1090))];
         assert_eq!(words(&a), "Team plan · 5 hours\u{a0}99%, 2 min left");
+    }
+
+    #[test]
+    fn the_build_in_a_line() {
+        let at = clock::day_and_time(1_798_684_800);
+        assert_eq!(
+            build_in_words("c3f822c 1798684800"),
+            format!("{at} · c3f822c")
+        );
+        assert_eq!(
+            build_in_words("c3f822c 1798684800 changed"),
+            format!("{at} · c3f822c, changed")
+        );
+        assert_eq!(build_in_words("0.1.0"), "version 0.1.0");
     }
 
     #[test]

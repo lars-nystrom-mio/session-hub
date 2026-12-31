@@ -172,6 +172,8 @@ export component SessionList inherits Rectangle {
     callback new();
     in property <string> account;
     in property <string> signed-in-as;
+    in property <string> build;
+    in property <string> hub-build;
     // How many requests wait for the person, and whether they are what is shown.
     in property <int> needs;
     in property <bool> needs-shown;
@@ -213,11 +215,13 @@ export component SessionList inherits Rectangle {
                 set-put-away(away) => { root.set-put-away(s.id, away); }
             }
         }
-        if root.account != "": VerticalLayout {
+        VerticalLayout {
             padding: 13px;
             padding-left: 20px;
-            Text { text: root.account; color: Look.dim; font-size: Look.tiny; wrap: word-wrap; }
+            if root.account != "": Text { text: root.account; color: Look.dim; font-size: Look.tiny; wrap: word-wrap; }
             if root.signed-in-as != "": Text { text: root.signed-in-as; color: Look.dim; font-size: Look.tiny; overflow: elide; }
+            Text { text: root.build; color: Look.dim; font-size: Look.tiny; overflow: elide; }
+            if root.hub-build != "": Text { text: "The hub runs " + root.hub-build; color: Look.warn; font-size: Look.tiny; wrap: word-wrap; }
         }
         Place {
             text: "Settings";

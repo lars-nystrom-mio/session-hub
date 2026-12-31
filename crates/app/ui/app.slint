@@ -1,4 +1,4 @@
-import { Look, Button, Field } from "look.slint";
+import { Look, Button, PanelButton, Field } from "look.slint";
 import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line, Went } from "conversation.slint";
 import { NeedCard, NeedsPage, NeedView, Question, Choice } from "needs.slint";
 import { NewOrchestrator, Settings, Setup } from "setup.slint";
@@ -14,6 +14,9 @@ export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, 
 // The layout is in docs/design.
 export component App inherits Window {
     in property <string> version;
+    // The commit that the window was built from, and the hub's when it is another.
+    in property <string> build;
+    in property <string> hub-build;
     in property <bool> claude-missing;
     in property <bool> connected;
 
@@ -210,6 +213,8 @@ export component App inherits Window {
                 sessions: root.sessions;
                 account: root.account;
                 signed-in-as: root.signed-in-as;
+                build: root.build;
+                hub-build: root.hub-build;
                 selected: root.on-a-page && !root.memory-open ? "" : root.selected;
                 needs: root.needs.length;
                 needs-shown: root.needs-open;
@@ -340,8 +345,8 @@ export component App inherits Window {
                             }
                             if root.orchestrator: VerticalLayout {
                                 alignment: center;
-                                Button {
-                                    text: root.plan-open ? "Hide the plan" : "Show the plan";
+                                PanelButton {
+                                    open: root.plan-open;
                                     clicked => { root.show-plan(!root.plan-open); }
                                 }
                             }

@@ -27,6 +27,7 @@ To look at the window with made-up conversations, without Claude Code: `cargo ru
 | --- | --- |
 | `crates/core` | Conversations, Claude Code's messages, and where files live. Shared by the hub and the window. |
 | `crates/hub` | The hub: starts and owns the Claude Code sessions. Its tests run against a stand-in for Claude Code in `stand-in`. |
+| `crates/version` | Which commit the program was built from. |
 | `crates/app` | The program and its Slint window. |
 | `docs` | [How it fits together](docs/architecture.md), [what has been decided](docs/decisions.md) and the chosen look (`design`). |
 | `tools` | `look.mjs` compares the window with the chosen look. |

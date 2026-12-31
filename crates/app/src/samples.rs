@@ -20,6 +20,8 @@ pub struct Sample {
     pub writing: &'static str,
 }
 
+pub const VERSION: &str = "c3f822c 1798684800";
+
 pub fn account() -> Account {
     let limit = |window, used| Limit {
         window,
