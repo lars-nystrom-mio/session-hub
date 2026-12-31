@@ -64,9 +64,9 @@ export component CommandMenu inherits Rectangle {
 
     height: 0px;
     if root.is-open || root.looking: Rectangle {
-        x: Look.margin;
+        x: Look.left-in(root.width);
         y: -self.height - 6px;
-        width: min(Look.column, parent.width - 2 * Look.margin);
+        width: Look.wide-in(root.width);
         height: rows.preferred-height;
         background: Look.card;
         border-color: Look.edge;

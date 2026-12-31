@@ -51,7 +51,7 @@ export component SettingsPage inherits Rectangle {
         content-height: max(all.preferred-height, self.visible-height);
         all := VerticalLayout {
             width: min(744px, scroll.visible-width);
-            x: max(0px, (scroll.visible-width - self.width) / 2);
+            x: (scroll.visible-width - self.width) / 2;
             y: 0;
             padding: 31px;
             padding-top: 26px;

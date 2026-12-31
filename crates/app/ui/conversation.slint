@@ -250,6 +250,7 @@ component Block inherits Rectangle {
     property <length> line-at: r.kind == RowKind.heading ? 14px : root.head ? 15.5px : root.fold ? 5px : r.kind == RowKind.person ? (r.marker != "" ? 41px : 19px) : r.kind == RowKind.note ? 3px : 7px;
     // The text's width. To its right is room for buttons.
     in property <length> column;
+    in property <length> left;
     callback toggle();
     callback link(string);
     callback go-to(string);
@@ -264,7 +265,7 @@ component Block inherits Rectangle {
 
     // The box around a fold and what is in it. It has round corners only where it begins and ends.
     if root.fold || r.boxed: Rectangle {
-        x: Look.margin;
+        x: root.left;
         y: root.above + (root.head ? 7px : 0px);
         width: root.column;
         height: root.height - self.y - (r.goes-on ? 0px : 8px);
@@ -277,8 +278,8 @@ component Block inherits Rectangle {
         }
     }
     VerticalLayout {
-        padding-left: Look.margin + r.indent * 24px + root.inset;
-        padding-right: root.width - root.column - Look.margin + (root.inset > 0px ? 13px : 0px);
+        padding-left: root.left + r.indent * 24px + root.inset;
+        padding-right: root.width - root.column - root.left + (root.inset > 0px ? 13px : 0px);
         padding-top: root.above + (root.head ? 7px : root.fold ? 0px : r.boxed ? 3px : r.kind == RowKind.person ? 8px : r.kind == RowKind.heading ? 13px : r.first ? 9px : r.marker != "" && !root.box ? 1px : 5px);
         padding-bottom: root.fold ? (r.goes-on ? 0px : r.inside ? 14px : 8px) : r.boxed ? (r.goes-on ? 5px : 21px) : r.kind == RowKind.person ? 8px : r.kind == RowKind.heading ? 4px : r.marker != "" && !root.box ? 5px : 10px;
 
@@ -361,7 +362,7 @@ component Block inherits Rectangle {
         }
     }
     if r.day != "": Text {
-        x: Look.margin;
+        x: root.left;
         y: root.first-above + 8px;
         width: root.column;
         height: 24px;
@@ -373,12 +374,12 @@ component Block inherits Rectangle {
     }
     if r.first: CopyButton {
         icon: true;
-        x: Look.margin + root.column + 9px;
+        x: root.left + root.column + 9px;
         y: root.above + root.line-at;
         copy => { root.copy(true); }
     }
     if r.time != "": Rectangle {
-        x: Look.margin + root.column + 35px;
+        x: root.left + root.column + 35px;
         // On the same line as the text that it belongs to.
         y: root.above + root.line-at;
         width: 42px;
@@ -444,7 +445,8 @@ export component Conversation inherits Rectangle {
             r: row;
             first-above: i == 0 ? 15px : 0px;
             width: list.visible-width;
-            column: min(Look.column, list.visible-width - Look.margin - 86px);
+            column: Look.column-in(root.width);
+            left: Look.left-in(root.width);
             toggle => { root.toggle(i); settle.running = true; }
             link(url) => { root.link(url); }
             go-to(name) => { root.go-to(name); }
@@ -491,7 +493,7 @@ export component Conversation inherits Rectangle {
         horizontal-alignment: center;
     }
     if !root.follow: Rectangle {
-        x: Look.margin + (min(Look.column, list.visible-width - 100px) - self.width) / 2;
+        x: Look.left-in(root.width) + (Look.column-in(root.width) - self.width) / 2;
         y: parent.height - self.height - 10px;
         width: label.preferred-width + 28px;
         height: 34px;
