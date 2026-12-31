@@ -15,7 +15,7 @@ use base64::prelude::*;
 use hub_core::account::{Account, api_key};
 use hub_core::claude::{claude_path, messages_given, projects_dir, transcript_in};
 use hub_core::commands::{Command, commands_of, is_clear};
-use hub_core::conversation::{Item, Kind, items_of, read_transcript};
+use hub_core::conversation::{CUT_OFF, Item, Kind, items_of, read_transcript};
 use hub_core::notes::{self, as_text};
 use hub_core::passed;
 use hub_core::pictures;
@@ -77,11 +77,6 @@ impl std::fmt::Display for StartError {
 }
 
 impl std::error::Error for StartError {}
-
-const CUT_OFF: &str = "[hub] The hub was restarted in the middle of your turn. A tool call, permission request or \
-question that was open then was cut off. That was not an answer or a refusal from the person. Check what was \
-already done, then continue the same work from there, and ask again for what you still need. If the work was in \
-fact finished, just say so.";
 
 /// The id of the request that every process begins with.
 const INIT: &str = "init";

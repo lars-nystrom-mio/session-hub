@@ -19,6 +19,12 @@ pub enum Kind {
     Error,
 }
 
+/// What the hub tells Claude when it goes on after a restart. The window says it to the person in fewer words.
+pub const CUT_OFF: &str = "[hub] The hub was restarted in the middle of your turn. A tool call, permission request or \
+question that was open then was cut off. That was not an answer or a refusal from the person. Check what was \
+already done, then continue the same work from there, and ask again for what you still need. If the work was in \
+fact finished, just say so.";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub kind: Kind,

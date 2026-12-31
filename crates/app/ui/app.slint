@@ -354,7 +354,6 @@ export component App inherits Window {
                             // Where its column is.
                             property <length> left: Look.left-in(self.width);
                             property <length> column: Look.column-in(self.width);
-                            property <length> wide: Look.wide-in(self.width);
                             VerticalLayout {
                                 // Given in full, since what is in it depends on the width.
                                 x: 0px;
@@ -392,7 +391,7 @@ export component App inherits Window {
                                 if root.fresh && root.earlier-shown == "": HorizontalLayout {
                                     vertical-stretch: 0;
                                     padding-left: middle.left;
-                                    padding-right: middle.width - middle.left - middle.wide;
+                                    padding-right: middle.width - middle.left - middle.column;
                                     padding-top: 8px;
                                     padding-bottom: 13px;
                                     FreshCard {
@@ -406,7 +405,7 @@ export component App inherits Window {
                                 if root.earlier-shown != "": HorizontalLayout {
                                     padding: 14px;
                                     padding-left: middle.left;
-                                    padding-right: middle.width - middle.left - middle.wide;
+                                    padding-right: middle.width - middle.left - middle.column;
                                     spacing: 12px;
                                     Text {
                                         text: "An earlier conversation, " + root.earlier-shown + ".";
@@ -424,7 +423,7 @@ export component App inherits Window {
                                 if root.need.id != "": HorizontalLayout {
                                     vertical-stretch: 0;
                                     padding-left: middle.left;
-                                    padding-right: middle.width - middle.left - middle.wide;
+                                    padding-right: middle.width - middle.left - middle.column;
                                     padding-top: 8px;
                                     padding-bottom: 13px;
                                     NeedCard {
@@ -440,7 +439,7 @@ export component App inherits Window {
                                 }
                                 if root.problem != "": HorizontalLayout {
                                     padding-left: middle.left;
-                                    padding-right: middle.width - middle.left - middle.wide;
+                                    padding-right: middle.width - middle.left - middle.column;
                                     padding-bottom: 7px;
                                     Text { text: root.problem; color: Look.bad; font-size: Look.size; wrap: word-wrap; }
                                 }
@@ -460,7 +459,7 @@ export component App inherits Window {
                                 if root.in-terminal && root.earlier-shown == "": HorizontalLayout {
                                     padding: 14px;
                                     padding-left: middle.left;
-                                    padding-right: middle.width - middle.left - middle.wide;
+                                    padding-right: middle.width - middle.left - middle.column;
                                     spacing: 12px;
                                     Text {
                                         text: "This conversation is open in a terminal. When you have ended it there with /exit, take it back and go on here.";
@@ -493,7 +492,7 @@ export component App inherits Window {
                                     input := Field {
                                         x: middle.left;
                                         y: root.pictures.length > 0 ? pictures.height + 8px : 0px;
-                                        width: middle.wide - send.width - 9px;
+                                        width: middle.column;
                                         // Grows with the text, up to a point.
                                         height: clamp(self.wanted, 69px, 290px);
                                         single-line: false;
@@ -517,9 +516,10 @@ export component App inherits Window {
                                         }
                                     }
                                     send := Button {
+                                        // Under the copy buttons and the times, from the first's left edge to the last's right.
                                         x: input.x + input.width + 9px;
                                         y: input.y + input.height - self.height;
-                                        width: self.min-width;
+                                        width: 68px;
                                         text: root.sending ? "Sending" : root.pasting ? "Adding" : "Send";
                                         primary: true;
                                         enabled: !root.sending && !composer.gone;

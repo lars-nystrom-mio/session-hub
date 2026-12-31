@@ -44,10 +44,6 @@ export global Look {
     pure public function left-in(room: length) -> length {
         min((room - root.column-in(room)) / 2, room - root.column-in(room) - root.beside)
     }
-    // For what has no buttons beside it, such as the message box.
-    pure public function wide-in(room: length) -> length {
-        min(root.column, room - root.left-in(room) - root.margin)
-    }
 
     in property <string> font: "Segoe UI";
     in property <string> mono: "Consolas";

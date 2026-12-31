@@ -137,7 +137,7 @@ fn view(feed: &Feed, r: &Row) -> RowView {
     match &r.part {
         Part::Person => person_view(feed, r.item, text),
         Part::Note => RowView {
-            text: text.into(),
+            text: words::of_note(text).into(),
             ..of_kind(RowKind::Note)
         },
         Part::Answer { block, first } => RowView {

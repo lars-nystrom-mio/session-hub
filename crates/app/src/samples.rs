@@ -3,7 +3,7 @@ use crate::pictures::Found;
 use chrono::TimeZone;
 use hub_core::account::{Account, Limit, Window};
 use hub_core::commands::Command;
-use hub_core::conversation::{Item, Kind, describe_tool};
+use hub_core::conversation::{CUT_OFF, Item, Kind, describe_tool};
 use hub_core::notes::{About, Note};
 use hub_core::plan::{Gate, Plan};
 use hub_core::session::{Earlier, Mode, Need, Reported, Role, Session, Setup, State};
@@ -960,6 +960,7 @@ fn retry_queue() -> Vec<Item> {
         between(
             "[hub] Brief from the orchestrator stock-service:\n\nDeliver issue #88 with an outbox table.",
         ),
+        between(CUT_OFF),
         claude("Pull request 91 is open and its checks are green."),
         Item::new(
             Kind::Error,

@@ -2,7 +2,7 @@
 //! conversation is cheap to keep. `rows.rs` makes what the window draws, for the rows in view.
 use crate::markdown::{Block, blocks};
 use crate::words;
-use hub_core::conversation::{Item, Kind};
+use hub_core::conversation::{CUT_OFF, Item, Kind};
 use hub_core::passed;
 use std::collections::HashMap;
 
@@ -358,6 +358,11 @@ impl Feed {
                 self.steps = None;
                 self.rows.push(row(Part::Note));
             }
+            // Said to the person in a few words.
+            Kind::Report if i.text == CUT_OFF => {
+                self.steps = None;
+                self.rows.push(row(Part::Note));
+            }
             // Claude Code looking up its own tools says nothing about the work.
             Kind::Tool if i.title == "ToolSearch" => {}
             Kind::Tool => {
@@ -694,6 +699,12 @@ mod tests {
         assert_eq!(f.parts()[3], &Part::Output { all: true });
         f.then(|f| f.toggle(1));
         assert_eq!(f.feed.rows().len(), 3);
+    }
+
+    #[test]
+    fn a_restart_is_a_note() {
+        let f = Followed::with(vec![Item::new(Kind::Report, "", CUT_OFF)]);
+        assert_eq!(f.parts(), [&Part::Note]);
     }
 
     #[test]
