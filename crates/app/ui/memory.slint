@@ -7,6 +7,8 @@ import { Heading, Label } from "setup.slint";
 export struct NoteView { n: int, text: string, when: string }
 export struct NoteGroup { title: string, about: string, notes: [NoteView] }
 export struct EarlierView { n: int, when: string }
+// Something that a search found: in which conversation, and where in it.
+export struct HitView { n: int, item: int, when: string, who: string, text: string }
 
 component Act inherits Text {
     callback clicked();
@@ -90,6 +92,11 @@ export component MemoryPage inherits Rectangle {
     in property <string> name;
     in property <[NoteGroup]> groups;
     in property <[EarlierView]> earlier;
+    in-out property <string> words;
+    in property <string> searched;
+    in property <[HitView]> hits;
+    callback search(words: string);
+    callback read-hit(n: int, item: int);
     in property <string> problem;
     // The person can start afresh now.
     in property <bool> fresh;
@@ -196,9 +203,35 @@ export component MemoryPage inherits Rectangle {
                 padding-top: 12px;
                 spacing: 8px;
                 Heading { text: "Earlier conversations"; }
-                for e in root.earlier: HorizontalLayout {
-                    alignment: start;
-                    Act { text: e.when; font-size: Look.size; clicked => { root.read(e.n); } }
+                Field {
+                    text <=> root.words;
+                    placeholder: "Search them";
+                    accepted => { root.search(root.words); }
+                    edited(t) => { if (t == "") { root.search(""); } }
+                }
+                if root.searched != "": Label { text: root.searched; }
+                for h in root.hits: Rectangle {
+                    background: hit-touch.has-hover ? Look.selected : Look.card;
+                    border-radius: 6.6px;
+                    accessible-role: button;
+                    accessible-label: h.who + ", " + h.when + ": " + h.text;
+                    accessible-action-default => { root.read-hit(h.n, h.item); }
+                    hit-touch := TouchArea { mouse-cursor: pointer; clicked => { root.read-hit(h.n, h.item); } }
+                    VerticalLayout {
+                        padding: 11px;
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 5px;
+                        Text { text: h.text; color: Look.text; font-size: Look.size; wrap: word-wrap; }
+                        Text { text: h.who + ", " + h.when; color: Look.dim; font-size: Look.small; }
+                    }
+                }
+                if root.searched == "": VerticalLayout {
+                spacing: 8px;
+                    for e in root.earlier: HorizontalLayout {
+                        alignment: start;
+                        Act { text: e.when; font-size: Look.size; clicked => { root.read(e.n); } }
+                    }
                 }
             }
         }

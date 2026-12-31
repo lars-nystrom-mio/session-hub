@@ -1,0 +1,53 @@
+# Modules
+
+A module adds something playful or personal to the window, such as an animal instead of a session's dot. It is source code that is built into the app, without a change to the app's own.
+
+| Folder | What |
+| --- | --- |
+| `own` | Your modules. Git ignores it, so it stays on your PC, and pulling and committing never see it. |
+| `none` | What is built in when there is no `own/mod.rs`: nothing. |
+| `example` | The smallest module that uses everything. CI builds it. It is never in the normal app. |
+
+## Write one
+
+Copy `example` to `own` and build as usual, with `update.cmd` or `cargo build`. A new, changed or removed `own` is noticed. If it doesn't build, for example since a new version of the app has changed what modules get, `update.cmd` builds without it and says so. `cargo build` stops at the error. The environment variable `SESSION_HUB_MODULES` picks another of the folders for a build: `none` leaves yours out, and `example` shows the example.
+
+The app needs three files in the folder. The rest is up to you.
+
+- **`mod.rs`** has `pub fn all(app: &App, data: &Path, is_on: &dyn Fn(&str) -> bool) -> Vec<Box<dyn Module>>`, which starts every module whose name `is_on`. `data` is the app's own folder, `%LOCALAPPDATA%\SessionHub`, for a small file of the module's own.
+- **`globals.slint`** exports the globals that the Rust code sets, such as `Example`. It can be empty. The names are shared with the app, so `Look`, `Lights` and `Slots` are taken.
+- **`slots.slint`** exports two components, also when they draw nothing:
+  - `Mark`, with `in property <string> session` and `in property <color> light`, is what stands beside a session. Its place is 46 by 52 pixels. It is used when a module's `draws_marks` returns true.
+  - `Side` is at the bottom of the list. It must set its `height`, 0 when it has nothing to show. More than 120 pixels is cut off.
+
+A module implements `Module` in [`src/modules.rs`](../src/modules.rs), and `hear` gets a `Happening`:
+
+| Happening | When |
+| --- | --- |
+| `Connected` | The window has reached the hub. Forget all sessions, since they come again. |
+| `Known(session)` | A session was there already. |
+| `Started(session)` | A session is new. A hub from before modules can't tell, and then it is `Known`. |
+| `Changed { before, now }` | Something other than the conversation changed. |
+| `Reported(session)` | A session has reported, and `session.reported` has it. |
+| `Wrote` | The person sent a message. |
+| `Answered { refused }` | The person answered a permission request or a question, or gave a plan their go. |
+| `Lost` | The connection to the hub is gone. |
+| `Ending` | The person ended the hub, and the window closes. |
+
+`Wrote` and `Answered` come when the request has been sent. They don't tell whether the hub took it.
+
+Keep it light. The window's thread runs it, so the window stands still while `hear` works. Move things with a `Timer` in steps instead of `animate`, which draws the window again and again, and let nothing move when nothing happens. Undo in `Drop` what the module has put in the window. Use only the crates that the app has, since a new one changes files that git follows.
+
+To look at it without the hub: `cargo run -- --samples`. The samples have their own data folder, `session-hub-samples` in the temporary folder, which may be missing.
+
+## Switch one off
+
+`modules.json` in the app's folder, such as `{"pets": false}`. It is read when the window opens. Without the file, or if it can't be read, all modules are on.
+
+## What a module can't do
+
+- Change what sessions do or are told. It gets no connection to the hub.
+- Hide, delay, draw or answer permission requests and questions. Its two places are clipped and away from them, and it hears of something only when the window has been told, and of an answer only when it has been sent.
+- Take the app with it when it panics in `hear` or while it starts. One that panics in `hear` is dropped, also if it panics again in `Drop`, and the dots come back if it drew the marks. If one panics while it starts, all of them are left out.
+
+This is a boundary and not a lock. Modules are compiled in and run with the app's rights, so one that goes around `hear` can do what the app can, and one that is slow or panics in a timer or a callback of its own disturbs the window. Only build in code that you trust.

@@ -12,19 +12,21 @@ use crate::rows::Conversation;
 use crate::samples;
 use crate::steps::{self, Shown};
 use crate::{
-    App, Light, NeedView, SessionRow, SettingsView, Setup as SetupView, link, needs, settings,
-    words,
+    App, Light, NeedView, Pasting, SessionRow, SettingsView, Setup as SetupView, clock, link,
+    needs, settings, words,
 };
 use hub::client::Event;
 use hub::terminal::InTerminal;
 use hub_core::account::{Account, Window as Period};
 use hub_core::conversation::{Item, Kind};
 use hub_core::notes::Note;
-use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
+use hub_core::pull::Pull;
+use hub_core::search::Found;
+use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update, is_finished};
 use hub_core::settings::{ForNew, Settings, Told};
 use hub_core::steps::{now, progress};
 use hub_core::wire::{Answer, NewSession, Outcome, Request};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, TimerMode, VecModel, Weak};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, TimerMode, VecModel, Weak};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -58,10 +60,14 @@ pub struct Window {
     drafts: HashMap<String, String>,
     /// Pictures that aren't sent yet are in `kept`. This is how many are still being read, by session.
     pasting: HashMap<String, usize>,
+    /// Those that go along with an answer that isn't given yet, by the place where they were pasted.
+    with_answers: HashMap<String, ModelRc<Image>>,
     /// The person has pressed Enter in this session while a picture was being read.
     send_when_pasted: Option<String>,
     /// Runs out when nothing has been written for a while.
     to_save: slint::Timer,
+    /// Runs while something waits for the person, to show for how long.
+    waits: slint::Timer,
     /// What the person has folded or opened in the list. Orchestrators are open from the start, while `PUT_AWAY` and
     /// `done_under` are folded.
     turned: HashSet<String>,
@@ -89,6 +95,18 @@ pub struct Window {
     file: Option<PathBuf>,
 }
 
+/// Where pictures are pasted, besides a session's message box. That has the session's id.
+const NEW: &str = "new";
+const ANSWER: &str = "answer ";
+
+fn answer_to(need: &str) -> String {
+    format!("{ANSWER}{need}")
+}
+
+fn is_session(place: &str) -> bool {
+    place != NEW && !place.starts_with(ANSWER)
+}
+
 struct Entry {
     session: Session,
     conversation: Rc<Conversation>,
@@ -104,7 +122,11 @@ impl Window {
         let needs = Rc::new(VecModel::default());
         app.set_needs(needs.clone().into());
         app.set_rows(ModelRc::from(Rc::new(Conversation::default())));
-        let kept = file.as_deref().map(Kept::read).unwrap_or_default();
+        let mut kept = file.as_deref().map(Kept::read).unwrap_or_default();
+        // The text that these belonged to isn't kept.
+        for (_, left) in kept.pictures.extract_if(|place, _| !is_session(place)) {
+            left.iter().for_each(|p| pictures::delete(p));
+        }
         app.set_plan_open(kept.plan);
         let window = Window {
             app: app.as_weak(),
@@ -113,8 +135,10 @@ impl Window {
             selected: String::new(),
             drafts: kept.drafts.clone(),
             pasting: HashMap::new(),
+            with_answers: HashMap::new(),
             send_when_pasted: None,
             to_save: slint::Timer::default(),
+            waits: slint::Timer::default(),
             turned: HashSet::new(),
             list,
             account: Account::default(),
@@ -139,6 +163,13 @@ impl Window {
                     w.choose(&parent);
                 }
             });
+        });
+        app.on_start_early(|item| {
+            with(|w| {
+                let session = w.selected.clone();
+                let item = item.into();
+                w.request(Request::Early { session, item }, Window::done);
+            })
         });
         app.on_go_to(|name| {
             with(|w| {
@@ -183,11 +214,12 @@ impl Window {
                 w.request(Request::PutAway { session, away }, Window::done);
             });
         });
-        app.on_paste(|| with(Window::paste));
-        app.on_remove_picture(|n| with(|w| w.remove_picture(n as usize)));
-        app.on_open_pasted(|n| {
+        let pasting = app.global::<Pasting>();
+        pasting.on_paste(|place| with(|w| w.paste(&place)));
+        pasting.on_remove(|place, n| with(|w| w.remove_picture(&place, n as usize)));
+        pasting.on_open(|place, n| {
             with(|w| {
-                let pasted = w.kept.pictures.get(&w.selected);
+                let pasted = w.kept.pictures.get(place.as_str());
                 if let Some(name) = pasted.and_then(|p| p.get(n as usize)) {
                     link::open_picture(name);
                 }
@@ -219,7 +251,9 @@ impl Window {
                 w.request(Request::Afresh { session, go }, Window::done);
             });
         });
-        app.on_read_earlier(|n| with(|w| w.read_earlier(n as u32)));
+        app.on_read_earlier(|n| with(|w| w.read_earlier(n as u32, None)));
+        app.on_search_earlier(|words| with(|w| w.search_earlier(&words)));
+        app.on_read_hit(|n, item| with(|w| w.read_hit(n as u32, item as usize)));
         app.on_leave_earlier(|| {
             with(|w| {
                 let id = w.selected.clone();
@@ -251,6 +285,15 @@ impl Window {
         app.on_write(|id, q, text| {
             with(|w| w.fill_in(&id, |all| needs::write(all, q as usize, &text)));
         });
+        app.on_seen(|session| {
+            with(|w| {
+                if w.is_settled() {
+                    let session = session.into();
+                    w.request(Request::Seen { session }, Window::done);
+                }
+            });
+        });
+        app.on_look_at_needs(|| with(|w| w.request(Request::Look, |_, _| {})));
         app.on_toggle(|row| {
             // The list asks for rows meanwhile, but never for the window.
             with(|w| w.shown().toggle(row as usize));
@@ -264,12 +307,16 @@ impl Window {
     pub fn event(&mut self, event: Event) {
         let app = self.app.unwrap();
         match event {
-            Event::Connected => {
+            Event::Connected(version) => {
                 app.set_connected(true);
+                // After an update the old hub may still be running.
+                let hub = build_in_words(&version);
+                let other = hub != app.get_build().as_str();
+                app.set_hub_build(if other { hub } else { String::new() }.into());
                 // What is shown stays until the hub has sent it again.
                 self.entries.clear();
                 self.show_list();
-                // The hub doesn't say when it has sent them all, but it takes no time.
+                // It takes the hub no time to send them all, and an older one doesn't say when it has.
                 slint::Timer::single_shot(Duration::from_millis(300), || {
                     with(|w| {
                         if w.entries.is_empty() && !w.app.unwrap().get_claude_missing() {
@@ -278,7 +325,10 @@ impl Window {
                     });
                 });
             }
-            Event::Lost => app.set_connected(false),
+            Event::Lost => {
+                app.set_connected(false);
+                app.set_hub_build("".into());
+            }
             Event::Update(u) => self.update(u),
         }
     }
@@ -309,6 +359,8 @@ impl Window {
                     self.choose(&id);
                 }
             }
+            // Only modules need to know. See `modules.rs`.
+            Update::All => {}
             Update::Changed { session } => {
                 let id = session.id.clone();
                 let Some(at) = self.find(&id) else { return };
@@ -318,6 +370,7 @@ impl Window {
                 for old in ids(&self.entries[at].session) {
                     if !left.contains(&old) {
                         self.questions.remove(&old);
+                        self.drop_pictures(&answer_to(&old));
                     }
                 }
                 self.entries[at].session = session;
@@ -418,8 +471,11 @@ impl Window {
             self.drafts.insert(left, app.get_draft().into());
             app.set_draft(self.drafts.remove(&id).unwrap_or_default().into());
             app.set_problem("".into());
+            app.set_hits(ModelRc::default());
+            app.set_searched("".into());
+            app.set_search_words("".into());
             self.send_when_pasted = None;
-            self.show_pictures();
+            self.show_pictures(&id);
         }
         self.earlier = None;
         app.set_earlier_shown("".into());
@@ -445,6 +501,13 @@ impl Window {
             "needs" => app.set_needs_open(true),
             "new" => self.begin_new(),
             "settings" => self.open_settings(),
+            "found" => {
+                let found = crate::samples::found();
+                app.set_search_words("end time".into());
+                app.set_searched(memory::searched(&found).into());
+                app.set_hits(memory::hits(&found, seconds()));
+                app.set_memory_open(true);
+            }
             "pictures" => {
                 let all = samples::pictures();
                 let said = |text: &str, pictures: &[String]| Item {
@@ -464,7 +527,7 @@ impl Window {
                 app.invoke_show_end();
                 self.kept.pictures.insert(self.selected.clone(), all);
                 app.set_draft("And here it is in the list".into());
-                self.show_pictures();
+                self.show_pictures(&self.selected.clone());
             }
             "fresh" | "memory" => {
                 let at = self.find(&self.selected).unwrap();
@@ -502,8 +565,7 @@ impl Window {
         app.set_for_sessions(setup_view(s.for_sessions.as_ref().unwrap_or(&s.setup)));
         let repos: Vec<SharedString> = all_repos(s).iter().map(|f| path_text(f)).collect();
         app.set_repos(ModelRc::new(VecModel::from(repos)));
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.map_or(0, |d| d.as_secs());
+        let now = seconds();
         app.set_notes(memory::groups(&s.notes, now));
         app.set_notes_count(s.notes.len() as i32);
         app.set_earlier(memory::earlier(&s.earlier, now));
@@ -526,20 +588,50 @@ impl Window {
         self.request(Request::Note { session, note }, Window::done);
     }
 
-    fn read_earlier(&self, n: u32) {
+    fn search_earlier(&self, words: &str) {
+        let app = self.app.unwrap();
+        let (session, words) = (self.selected.clone(), words.trim().to_string());
+        app.set_hits(ModelRc::default());
+        app.set_searched("".into());
+        if words.is_empty() {
+            return;
+        }
+        let id = session.clone();
+        let request = Request::Search {
+            session,
+            words: words.clone(),
+        };
+        self.request(request, move |w, outcome| {
+            let found = outcome.as_ref().ok().and_then(|o| o.as_deref());
+            let found: Option<Found> = found.and_then(|f| serde_json::from_str(f).ok());
+            if let Some(found) = found.filter(|_| w.selected == id) {
+                let app = w.app.unwrap();
+                app.set_searched(memory::searched(&found).into());
+                app.set_hits(memory::hits(&found, seconds()));
+            }
+            w.done(outcome);
+        });
+    }
+
+    fn read_hit(&self, n: u32, item: usize) {
+        self.read_earlier(n, Some(item));
+    }
+
+    /// Show an earlier conversation from this item on, or its end.
+    fn read_earlier(&self, n: u32, item: Option<usize>) {
         let session = self.selected.clone();
         let id = session.clone();
         self.request(Request::Earlier { session, which: n }, move |w, outcome| {
             let items = outcome.as_ref().ok().and_then(|o| o.as_deref());
             let items = items.and_then(|i| serde_json::from_str(i).ok());
             if let Some(items) = items.filter(|_| w.selected == id) {
-                w.show_earlier(items, n);
+                w.show_earlier(items, n, item);
             }
             w.done(outcome);
         });
     }
 
-    fn show_earlier(&mut self, items: Vec<Item>, n: u32) {
+    fn show_earlier(&mut self, items: Vec<Item>, n: u32, item: Option<usize>) {
         let app = self.app.unwrap();
         let conversation = Rc::new(Conversation::default());
         conversation.replace(items, "");
@@ -547,8 +639,11 @@ impl Window {
         app.set_earlier_shown(when.map(|e| e.when).unwrap_or_default());
         app.set_memory_open(false);
         app.set_rows(conversation.clone().into());
+        match item {
+            Some(item) => app.invoke_show_row(conversation.row_of(item) as i32),
+            None => app.invoke_show_end(),
+        }
         self.earlier = Some(conversation);
-        app.invoke_show_end();
     }
 
     fn show_steps(&self) {
@@ -721,6 +816,11 @@ impl Window {
             app.set_new_own(SetupView::default());
             // The hub tells of a new session before it answers.
             w.choose(&id);
+            if let Some(pasted) = w.kept.pictures.remove(NEW) {
+                w.kept.pictures.insert(id.clone(), pasted);
+                w.show_pictures(NEW);
+                w.show_pictures(&id);
+            }
             // From here it is a message like any other, and stays in the box if it can't be sent.
             app.set_draft(task.clone());
             w.send(&task);
@@ -800,15 +900,17 @@ impl Window {
             let ask = all.remove(at);
             let questions = self.questions.entry(ask.id(session));
             let questions = questions.or_insert_with(|| ask.questions());
-            go = needs::go_beside_plan(ask.view(session, questions, 0));
+            let view = ask.view(session, questions, 0);
+            go = needs::go_beside_plan(self.with_pictures(view));
         }
         let view = match asked.zip(all.first()) {
             Some((session, ask)) => {
                 let questions = self.questions.entry(ask.id(session));
                 let questions = questions.or_insert_with(|| ask.questions());
+                let view = ask.view(session, questions, all.len() - 1);
                 NeedView {
                     from: from(&self.entries, session).into(),
-                    ..ask.view(session, questions, all.len() - 1)
+                    ..self.with_pictures(view)
                 }
             }
             None => NeedView::default(),
@@ -848,8 +950,12 @@ impl Window {
             all.find(|e| e.session.item.as_deref() == Some(key))
                 .map(work)
         };
+        let finished = |key: &str| {
+            let all = self.entries.iter().filter(own).map(|e| &e.session);
+            is_finished(all, key)
+        };
         let of_plan = session.plan.as_ref();
-        let items = of_plan.map_or(vec![], |p| plan::rows(p, works_on));
+        let items = of_plan.map_or(vec![], |p| plan::rows(p, works_on, finished));
         let in_plan = |e: &&Entry| {
             let item = e.session.item.as_deref();
             item.is_some_and(|i| of_plan.is_some_and(|p| p.item(i).is_some()))
@@ -896,13 +1002,31 @@ impl Window {
         }
         for (at, (session, ask)) in waiting.into_iter().enumerate() {
             let id = ask.id(session);
-            if self.needs.row_data(at).is_some_and(|n| n.id == id) {
+            if let Some(n) = self.needs.row_data(at).filter(|n| n.id == id) {
+                let (waited, long) = clock::waited(ask.since(), clock::now());
+                if n.waited != waited.as_str() {
+                    let waited = waited.into();
+                    self.needs.set_row_data(at, NeedView { waited, long, ..n });
+                }
                 continue;
             }
             let questions = self.questions.entry(id).or_insert_with(|| ask.questions());
             let from = from(&self.entries, session).into();
             let view = ask.view(session, questions, 0);
+            let view = self.with_pictures(view);
             self.needs.insert(at, NeedView { from, ..view });
+        }
+        let waits = self.needs.row_count() > 0;
+        if waits && !self.waits.running() {
+            let minute = Duration::from_secs(60);
+            self.waits.start(TimerMode::Repeated, minute, || {
+                with(|w| {
+                    w.show_needs();
+                    w.show_need();
+                });
+            });
+        } else if !waits {
+            self.waits.stop();
         }
     }
 
@@ -912,19 +1036,35 @@ impl Window {
         };
         change(q);
         let ready = needs::is_ready(q);
+        self.change_need(need, |n| NeedView { ready, ..n });
+    }
+
+    /// Wherever it is shown.
+    fn change_need(&self, need: &str, change: impl Fn(NeedView) -> NeedView) {
         let app = self.app.unwrap();
-        let shown = app.get_need();
-        if shown.id == need && shown.ready != ready {
-            app.set_need(NeedView { ready, ..shown });
+        let changed = |old: NeedView| {
+            let new = (old.id == need).then(|| change(old.clone()));
+            new.filter(|new| *new != old)
+        };
+        if let Some(new) = changed(app.get_need()) {
+            app.set_need(new);
         }
-        let go = app.get_go();
-        if go.id == need && go.ready != ready {
-            app.set_go(NeedView { ready, ..go });
+        if let Some(new) = changed(app.get_go()) {
+            app.set_go(new);
         }
         for (at, n) in self.needs.iter().enumerate() {
-            if n.id == need && n.ready != ready {
-                self.needs.set_row_data(at, NeedView { ready, ..n });
+            if let Some(new) = changed(n) {
+                self.needs.set_row_data(at, new);
             }
+        }
+    }
+
+    fn with_pictures(&self, view: NeedView) -> NeedView {
+        let place = answer_to(&view.id);
+        NeedView {
+            pictures: self.with_answers.get(&place).cloned().unwrap_or_default(),
+            pasting: self.pasting.contains_key(&place),
+            ..view
         }
     }
 
@@ -938,10 +1078,20 @@ impl Window {
         let Some(session) = self.entries.iter().find_map(go) else {
             return self.answer(need, needs::answer);
         };
+        let place = answer_to(need);
         let answers = self.questions.get(need).and_then(needs::answers);
-        if let Some(answers) = answers.filter(|_| self.is_settled()) {
-            let answers = answers.into_iter().map(|(_, a)| a).collect();
-            self.request(Request::Go { session, answers }, Window::done);
+        if let Some(answers) = answers.filter(|_| self.is_settled())
+            && !self.pasting.contains_key(&place)
+        {
+            let pictures = self.take_pictures(&place);
+            let request = Request::Go {
+                session,
+                answers: answers.into_iter().map(|(_, a)| a).collect(),
+                pictures: pictures.clone(),
+            };
+            self.request(request, move |w, outcome| {
+                w.answered(&place, pictures, outcome);
+            });
         }
     }
 
@@ -962,18 +1112,43 @@ impl Window {
         let Some(answer) = self.questions.get(need).and_then(answer) else {
             return;
         };
-        let need = need.to_string();
+        let (session, need, place) = (entry.session.id.clone(), need.to_string(), answer_to(need));
+        let mut pictures = vec![];
+        if matches!(answer, Answer::Choose(_)) {
+            if self.pasting.contains_key(&place) {
+                return;
+            }
+            pictures = self.take_pictures(&place);
+        }
         let request = Request::Answer {
-            session: entry.session.id.clone(),
+            session,
             need: need.clone(),
             answer,
+            pictures: pictures.clone(),
         };
         self.request(request, move |w, outcome| {
             if outcome.is_ok() {
                 w.questions.remove(&need);
             }
-            w.done(outcome);
+            w.answered(&place, pictures, outcome);
         });
+    }
+
+    /// The hub may tell that the need is gone before it answers, and that must not remove what was just sent.
+    fn take_pictures(&mut self, place: &str) -> Vec<String> {
+        let taken = self.kept.pictures.remove(place).unwrap_or_default();
+        if !taken.is_empty() {
+            self.save();
+            self.show_pictures(place);
+        }
+        taken
+    }
+
+    fn answered(&mut self, place: &str, pictures: Vec<String>, outcome: Outcome) {
+        if outcome.is_err() && !pictures.is_empty() {
+            self.add_pictures(place, pictures);
+        }
+        self.done(outcome);
     }
 
     fn fold(&mut self, id: &str) {
@@ -1035,42 +1210,40 @@ impl Window {
     }
 
     /// Take a picture from the clipboard. False when there is text, or nothing that can be a picture.
-    fn paste(&mut self) -> bool {
+    fn paste(&mut self, place: &str) -> bool {
         let Some(found) = pictures::on_clipboard() else {
             return false;
         };
         let app = self.app.unwrap();
-        let session = self.selected.clone();
-        *self.pasting.entry(session.clone()).or_default() += 1;
-        app.set_pasting(true);
-        app.set_problem("".into());
+        if place == NEW && app.get_starting() {
+            return true;
+        }
+        let place = place.to_string();
+        *self.pasting.entry(place.clone()).or_default() += 1;
+        self.tell_of_picture(&place, None);
+        self.show_pictures(&place);
         // A large one takes a moment to read and pack.
         std::thread::spawn(move || {
             let saved = found.save();
-            later(move |w| w.pasted(&session, saved));
+            later(move |w| w.pasted(&place, saved));
         });
         true
     }
 
-    fn pasted(&mut self, session: &str, (names, problem): (Vec<String>, Option<String>)) {
-        if let Some(n) = self.pasting.get_mut(session) {
+    fn pasted(&mut self, place: &str, (names, problem): (Vec<String>, Option<String>)) {
+        if let Some(n) = self.pasting.get_mut(place) {
             *n -= 1;
             if *n == 0 {
-                self.pasting.remove(session);
+                self.pasting.remove(place);
             }
         }
-        let all = self.kept.pictures.entry(session.into()).or_default();
-        all.extend(names);
-        self.save();
-        if self.selected == session {
-            self.show_pictures();
-        }
+        self.add_pictures(place, names);
         let failed = problem.is_some();
-        if let Some(problem) = problem {
-            self.done(Err(problem));
+        if failed {
+            self.tell_of_picture(place, problem);
         }
-        let waits = self.send_when_pasted.as_deref() == Some(session);
-        if waits && !self.pasting.contains_key(session) {
+        let waits = self.send_when_pasted.as_deref() == Some(place);
+        if waits && !self.pasting.contains_key(place) {
             self.send_when_pasted = None;
             // Without the picture the message may make no sense.
             if !failed {
@@ -1079,22 +1252,74 @@ impl Window {
         }
     }
 
-    fn remove_picture(&mut self, n: usize) {
-        let all = self.kept.pictures.entry(self.selected.clone()).or_default();
-        // While it is being sent, the hub may have it already.
-        if n < all.len() && !self.app.unwrap().get_sending() {
+    fn tell_of_picture(&self, place: &str, problem: Option<String>) {
+        let app = self.app.unwrap();
+        let problem = problem.unwrap_or_default().into();
+        match place {
+            NEW => app.set_new_problem(problem),
+            _ => app.set_problem(problem),
+        }
+    }
+
+    fn add_pictures(&mut self, place: &str, names: Vec<String>) {
+        let all = self.kept.pictures.entry(place.into()).or_default();
+        all.extend(names);
+        // The question may have been withdrawn meanwhile.
+        let need = place.strip_prefix(ANSWER);
+        if need.is_some_and(|need| !self.is_asked(need)) {
+            return self.drop_pictures(place);
+        }
+        self.save();
+        self.show_pictures(place);
+    }
+
+    fn is_asked(&self, need: &str) -> bool {
+        let sessions = self.entries.iter().map(|e| &e.session);
+        let mut all = sessions.flat_map(|s| asked_by(s).into_iter().map(|a| a.id(s)));
+        all.any(|id| id == need)
+    }
+
+    fn remove_picture(&mut self, place: &str, n: usize) {
+        let app = self.app.unwrap();
+        // The hub may have it already.
+        let on_its_way = match place {
+            NEW => app.get_starting(),
+            _ => app.get_sending() && place == self.selected,
+        };
+        let all = self.kept.pictures.entry(place.into()).or_default();
+        if n < all.len() && !on_its_way {
             pictures::delete(&all.remove(n));
         }
         self.save();
-        self.show_pictures();
+        self.show_pictures(place);
     }
 
-    fn show_pictures(&self) {
+    /// Nobody can send them any more.
+    fn drop_pictures(&mut self, place: &str) {
+        self.with_answers.remove(place);
+        if let Some(all) = self.kept.pictures.remove(place) {
+            all.iter().for_each(|p| pictures::delete(p));
+            self.save();
+        }
+    }
+
+    /// Those that were pasted in a place and aren't sent.
+    fn show_pictures(&mut self, place: &str) {
         let app = self.app.unwrap();
-        let all = self.kept.pictures.get(&self.selected);
+        let all = self.kept.pictures.get(place);
         let all = all.into_iter().flatten().map(|p| pictures::load_small(p));
-        app.set_pictures(ModelRc::new(VecModel::from_iter(all)));
-        app.set_pasting(self.pasting.contains_key(&self.selected));
+        let all = ModelRc::new(VecModel::from_iter(all));
+        let pasting = self.pasting.contains_key(place);
+        if let Some(need) = place.strip_prefix(ANSWER) {
+            self.with_answers.insert(place.into(), all);
+            self.change_need(need, |n| self.with_pictures(n));
+        } else if place == NEW {
+            app.global::<Pasting>().set_for_new(all);
+            app.global::<Pasting>().set_more_for_new(pasting);
+        } else if place == self.selected {
+            app.set_pictures(all);
+            app.set_pasting(pasting);
+        }
     }
 
     fn sent(&mut self, session: &str, text: &str, pictures: &[String], outcome: Outcome) {
@@ -1120,7 +1345,7 @@ impl Window {
                 .to_string()
         };
         if here {
-            self.show_pictures();
+            self.show_pictures(session);
             app.set_draft(rest(&app.get_draft()).into());
             app.invoke_show_end();
         } else if let Some(draft) = self.drafts.get_mut(session) {
@@ -1228,6 +1453,12 @@ pub fn with<R: Default>(f: impl FnOnce(&mut Window) -> R) -> R {
         .unwrap_or_default()
 }
 
+/// Since 1970.
+fn seconds() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs())
+}
+
 fn ends_in_error(items: &[Item]) -> bool {
     items.last().is_some_and(|i| i.kind == Kind::Error)
 }
@@ -1315,6 +1546,20 @@ fn account_in_words(a: &Account, now: SystemTime) -> String {
     parts.join(" · ")
 }
 
+/// `31 Dec 03:40 · c3f822c`, from what `crates/version` says.
+pub fn build_in_words(version: &str) -> String {
+    let mut parts = version.split(' ');
+    let commit = parts.next().unwrap_or_default();
+    match parts.next().and_then(|at| at.parse().ok()) {
+        Some(at) => {
+            let changed = parts.next().map_or("", |_| ", changed");
+            format!("{} · {commit}{changed}", clock::day_and_time(at))
+        }
+        // Built without git, or before the commit was kept.
+        None => format!("version {version}"),
+    }
+}
+
 /// What Claude Code says that it runs with, and before it has said so what was chosen.
 fn runs_with(s: &Session) -> String {
     let (model, mode) = match &s.actual {
@@ -1330,13 +1575,21 @@ fn runs_with(s: &Session) -> String {
     format!("{}, {mode}", model.trim_start_matches("claude-"))
 }
 
-/// Everything that waits for the person, the oldest first.
+/// Everything that waits for the person, the oldest first. Not what sessions of an orchestrator that is put away wait
+/// for.
 fn waiting(entries: &[Entry]) -> Vec<(&Session, Asked<'_>)> {
+    let away = |id: &String| {
+        let mut all = entries.iter().map(|e| &e.session);
+        all.any(|s| s.put_away && s.id == *id)
+    };
     let of = |e| {
         let Entry { session, .. }: &Entry = e;
         asked_by(session).into_iter().map(move |a| (session, a))
     };
-    let mut all: Vec<_> = entries.iter().flat_map(of).collect();
+    let here = entries
+        .iter()
+        .filter(|e| !e.session.parent.as_ref().is_some_and(away));
+    let mut all: Vec<_> = here.flat_map(of).collect();
     all.sort_by_key(|(_, a)| a.since());
     all
 }
@@ -1442,19 +1695,27 @@ fn waits_for_go(e: &Entry) -> bool {
     all.iter().any(|a| matches!(a, Asked::Go(..)))
 }
 
+/// Its pull request is merged, also if it hasn't heard of that itself.
+fn is_merged(e: &Entry) -> bool {
+    let kind = e.session.reported.as_ref().map(|r| r.kind.as_str());
+    let merged = e.session.pull.as_ref().is_some_and(Pull::is_merged);
+    merged && is_resting(e) && matches!(kind, Some("PR" | "IN_REVIEW"))
+}
+
 /// Whether nothing more is expected from it, so that it needn't take room in the list.
 fn is_done(e: &Entry) -> bool {
     light(e) == Light::Done && is_resting(e) && asked_by(&e.session).is_empty()
 }
 
 fn light(e: &Entry) -> Light {
-    if waits_for_go(e) || e.session.can_start_afresh() {
+    if waits_for_go(e) || e.session.review().is_some() || e.session.can_start_afresh() {
         return Light::Waiting;
     }
     match e.session.state {
         State::Waiting => Light::Waiting,
         State::Working => Light::Working,
         _ if e.failed => Light::Failed,
+        _ if is_merged(e) => Light::Done,
         _ if e
             .session
             .reported
@@ -1471,7 +1732,10 @@ fn light(e: &Entry) -> Light {
 /// How it is with an orchestrator and its sessions: what matters most to the person.
 fn together(top: &Entry, own: &[&Entry]) -> (Light, String) {
     let asked = |e: &Entry| asked_by(&e.session).len();
-    let from_sessions: usize = own.iter().map(|e| asked(e)).sum();
+    let from_sessions: usize = match top.session.put_away {
+        true => 0,
+        false => own.iter().map(|e| asked(e)).sum(),
+    };
     let lit = |l: Light| own.iter().filter(|e| light(e) == l).count();
     match (asked(top) + from_sessions, light(top)) {
         (n, _) if from_sessions > 0 => {
@@ -1516,6 +1780,7 @@ fn title(entries: &[Entry], e: &Entry) -> String {
 /// Its state in a few words, and what came of its work if it has said so.
 fn result_in_words(e: &Entry) -> String {
     match &e.session.reported {
+        Some(r) if is_merged(e) => words::of_report("merged", &r.summary),
         Some(r) if is_resting(e) && e.session.role != Role::Exploration => {
             words::of_report(&r.kind, &r.summary)
         }
@@ -1555,6 +1820,8 @@ fn state_in_words(e: &Entry) -> String {
         State::Idle | State::Stopped => match reported {
             Some("DONE") if e.session.role == Role::Exploration => "Reported back",
             Some("QUESTION") => "Asked the orchestrator",
+            _ if is_merged(e) => "Merged",
+            _ if e.session.review().is_some() => "Waits for your decision",
             Some(kind) => return words::of_kind(kind),
             None if e.session.state == State::Idle => "Ready",
             None => "Asleep",
@@ -1641,11 +1908,21 @@ mod tests {
         assert_eq!(state_in_words(e), "2 of 2: Watch CI");
         e.session.reported = Some(Reported {
             kind: "IN_REVIEW".into(),
-            summary: String::new(),
+            ..Reported::default()
         });
         assert_eq!(state_in_words(e), "In review, 2 of 2");
         e.session.state = State::Idle;
+        assert_eq!(state_in_words(e), "Waits for your decision");
+        assert_eq!(light(e), Light::Waiting);
+        e.session.reported.as_mut().unwrap().seen = true;
         assert_eq!(state_in_words(e), "In review");
+        // Merged outside the app, and nobody has told the session.
+        e.session.pull = Some(Pull {
+            url: String::new(),
+            state: Some(hub_core::pull::PullState::Merged),
+        });
+        assert_eq!(state_in_words(e), "Merged");
+        assert!(is_done(e));
     }
 
     #[test]
@@ -1672,6 +1949,20 @@ mod tests {
     }
 
     #[test]
+    fn the_build_in_a_line() {
+        let at = clock::day_and_time(1_798_684_800);
+        assert_eq!(
+            build_in_words("c3f822c 1798684800"),
+            format!("{at} · c3f822c")
+        );
+        assert_eq!(
+            build_in_words("c3f822c 1798684800 changed"),
+            format!("{at} · c3f822c, changed")
+        );
+        assert_eq!(build_in_words("0.1.0"), "version 0.1.0");
+    }
+
+    #[test]
     fn what_is_put_away_is_last_and_folded() {
         let mut all = entries();
         all[0].session.put_away = true;
@@ -1692,7 +1983,7 @@ mod tests {
         let mut all = entries();
         let done = Some(Reported {
             kind: "DONE".into(),
-            summary: String::new(),
+            ..Reported::default()
         });
         // Under "checkout": one that asks, one that works, and one that is done and has its own line.
         let names = |all: &[Entry], turned: &HashSet<String>, selected: &str| -> Vec<String> {
@@ -1736,9 +2027,14 @@ mod tests {
 
     #[test]
     fn what_waits_is_oldest_first_over_all_sessions() {
-        let all = entries();
-        let ids: Vec<_> = waiting(&all).iter().map(|(s, a)| a.id(s)).collect();
-        assert_eq!(ids[..3], ["p1", "q1", "p2"]);
-        assert!(ids[3].starts_with("go stock-service"));
+        let mut all = entries();
+        let ids = |all: &[Entry]| -> Vec<_> { waiting(all).iter().map(|(s, a)| a.id(s)).collect() };
+        let now = ids(&all);
+        assert!(now[0].starts_with("review 91-many-articles"));
+        assert_eq!(now[1..4], ["p1", "q1", "p2"]);
+        assert!(now[4].starts_with("go stock-service"));
+        let away = all.iter_mut().find(|e| e.session.name == "stock-service");
+        away.unwrap().session.put_away = true;
+        assert_eq!(ids(&all), ["p1", "q1", "p2"]);
     }
 }

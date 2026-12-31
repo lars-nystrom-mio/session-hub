@@ -21,6 +21,8 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt
       - run: rustup default stable
       - run: cargo fmt --all --check
+      # Which modules are built in is chosen by build.rs, so cargo doesn't find them.
+      - run: rustfmt --check --edition 2024 crates/app/modules/*/mod.rs
 
   check:
     # Windows is where the app runs.
@@ -46,3 +48,8 @@ jobs:
           path: target/look/*.png
           if-no-files-found: ignore
           retention-days: 14
+      # Last, since it builds the app anew.
+      - name: The example module still fits
+        run: cargo clippy -p session-hub --all-targets --locked -- -D warnings
+        env:
+          SESSION_HUB_MODULES: example

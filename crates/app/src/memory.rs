@@ -1,6 +1,8 @@
 //! What the page with an orchestrator's notes and earlier conversations shows.
-use crate::{EarlierView, NoteGroup, NoteView, clock};
+use crate::{EarlierView, HitView, NoteGroup, NoteView, clock};
+use hub_core::conversation::Kind;
 use hub_core::notes::{About, Note};
+use hub_core::search::{Found, Hit};
 use hub_core::session::Earlier;
 use slint::{ModelRc, VecModel};
 
@@ -40,6 +42,37 @@ pub fn earlier(all: &[Earlier], now: u64) -> ModelRc<EarlierView> {
         when: clock::span(e.from, e.to, now).into(),
     };
     model(all.iter().rev().map(view).collect())
+}
+
+/// What a search came to, above what it found.
+pub fn searched(found: &Found) -> String {
+    match (found.all, found.hits.len()) {
+        (0, _) => "Nothing there has all of those words.".into(),
+        (all, shown) if shown < all => format!("The newest {shown} of {all}"),
+        (1, _) => "Found once".into(),
+        (all, _) => format!("Found {all} times"),
+    }
+}
+
+pub fn hits(found: &Found, now: u64) -> ModelRc<HitView> {
+    let view = |h: &Hit| HitView {
+        n: h.which as i32,
+        item: h.item as i32,
+        when: format!("{}, {}", clock::day(h.at, now), clock::time(h.at)).into(),
+        who: match h.kind {
+            Kind::User => "You",
+            Kind::Report => "Report",
+            _ => "The orchestrator",
+        }
+        .into(),
+        text: h
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into(),
+    };
+    model(found.hits.iter().map(view).collect())
 }
 
 fn model<T: Clone + 'static>(all: Vec<T>) -> ModelRc<T> {

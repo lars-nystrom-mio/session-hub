@@ -8,6 +8,8 @@ pub mod passed;
 pub mod paths;
 pub mod pictures;
 pub mod plan;
+pub mod pull;
+pub mod search;
 pub mod session;
 pub mod settings;
 pub mod steps;

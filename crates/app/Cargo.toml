@@ -19,6 +19,7 @@ pulldown-cmark.workspace = true
 serde_json.workspace = true
 slint.workspace = true
 uuid.workspace = true
+version.workspace = true
 
 # For the folder dialog, which is Windows' own, and the window's icon.
 [target.'cfg(windows)'.dependencies]

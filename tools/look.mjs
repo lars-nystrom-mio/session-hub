@@ -39,8 +39,8 @@ if (!windows && !execFileSync("fc-list", { encoding: "utf8" }).includes("Selawik
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
-function drawWindow(state) {
-  const args = [program, "--samples", `layout/${state}`, join(out, `${state}-window.bmp`)];
+function drawWindow(state, sample = `layout/${state}`) {
+  const args = [program, "--samples", sample, join(out, `${state}-window.bmp`)];
   const command = windows ? args : ["xvfb-run", "-a", "-s", "-screen 0 3840x2160x24", ...args];
   const env = { ...process.env, SLINT_SCALE_FACTOR: String(scale), SESSION_HUB_DIR: join(out, "data") };
   return new Promise((done, fail) =>
@@ -50,7 +50,7 @@ function drawWindow(state) {
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const browser = await chromium.launch(windows ? { channel: "msedge" } : {});
-await Promise.all(states.map(drawWindow));
+await Promise.all([...states.map((s) => drawWindow(s)), drawWindow("emojis", "emojis")]);
 const page = await browser.newPage({ deviceScaleFactor: scale * zoom });
 const sizes = {};
 for (const state of states) {
@@ -113,5 +113,25 @@ for (const state of states) {
   for (const [name, picture] of Object.entries(pictures)) writeFileSync(join(out, `${state}-${name}.png`), Buffer.from(picture, "base64"));
   console.log(state.padEnd(14), `${width}x${height}`, Object.entries(figures).map(([k, v]) => `${k} ${v}`).join(", "));
 }
+
+// Emojis are in color. In the wrong font they are thin white lines, as they may be on Linux, where every font is asked.
+const yellow = await compare.evaluate(async (src) => {
+  const i = new Image();
+  i.src = src;
+  await i.decode();
+  const c = new OffscreenCanvas(i.width, i.height);
+  const g = c.getContext("2d");
+  g.drawImage(i, 0, 0);
+  const [left, top] = [2 * 321, 2 * 62];
+  const p = g.getImageData(left, top, i.width - left - 2 * 462, 900).data;
+  let found = 0;
+  for (let n = 0; n < p.length; n += 4) found += p[n] > 200 && p[n + 1] > 140 && p[n + 2] < 110;
+  return found;
+}, data("emojis-window.bmp", "bmp"));
+console.log(`emojis         ${yellow} yellow pixels`);
 await browser.close();
 console.log(`The pictures are in ${out}`);
+if (windows && yellow < 1000) {
+  console.error("The emojis have no color. See add_symbols in main.rs.");
+  process.exit(1);
+}

@@ -21,8 +21,9 @@ fn start(folder: &Folder) -> Server {
         claude: Some(STAND_IN.into()),
         claude_config: Some(folder.0.join("claude")),
         idle: None,
+        ask_pull: |_| Err("Nobody to ask.".into()),
     };
-    Server::start(config).unwrap()
+    Server::start(config, "c3f822c 1").unwrap()
 }
 
 fn address(folder: &Folder) -> Address {
@@ -68,7 +69,7 @@ impl Window {
             let e = self.events.recv_timeout(LONG);
             let e = e.unwrap_or_else(|_| panic!("never {what}: {:?} {:?}", self.state, self.items));
             match &e {
-                Event::Connected => self.items.clear(),
+                Event::Connected(_) => self.items.clear(),
                 Event::Lost => {}
                 Event::Update(Update::Whole {
                     session,
@@ -85,7 +86,8 @@ impl Window {
                 }
                 Event::Update(Update::Live { more, .. }) => self.live += more,
                 Event::Update(
-                    Update::Commands { .. }
+                    Update::All
+                    | Update::Commands { .. }
                     | Update::Account { .. }
                     | Update::Settings { .. }
                     | Update::Ending,
@@ -98,7 +100,7 @@ impl Window {
     }
 
     fn until_connected(&mut self) {
-        self.until("connected", |_, e| matches!(e, Event::Connected));
+        self.until("connected", |_, e| matches!(e, Event::Connected(_)));
     }
 
     fn quit(self, server: Server) {
@@ -144,6 +146,9 @@ fn a_window_can_close_and_reopen_in_the_middle_of_a_turn() {
     let mut second = Window::open(&folder, Timing::default());
     second.until("there", |w, _| w.state.is_some());
     assert_eq!(second.state, Some(State::Working));
+    second.until("told that it was all", |_, e| {
+        matches!(e, Event::Update(Update::All))
+    });
     // It has the text so far, and the rest follows without a gap.
     assert!(second.live.starts_with("word word"), "{}", second.live);
     second.until("done", |w, _| w.state == Some(State::Idle));
@@ -220,7 +225,7 @@ fn a_new_hub_is_found() {
     );
     starts.recv_timeout(LONG).expect("a hub is asked for");
     let server = start(&folder);
-    assert!(matches!(events.recv_timeout(LONG), Ok(Event::Connected)));
+    assert!(matches!(events.recv_timeout(LONG), Ok(Event::Connected(v)) if v == "c3f822c 1"));
     let mut other = Window::open(&folder, Timing::default());
     other.until_connected();
     other.quit(server);
@@ -228,7 +233,7 @@ fn a_new_hub_is_found() {
     assert!(matches!(events.recv_timeout(LONG), Ok(Event::Lost)));
     assert!(starts.recv_timeout(Duration::from_millis(500)).is_err());
     let server = start(&folder);
-    assert!(matches!(events.recv_timeout(LONG), Ok(Event::Connected)));
+    assert!(matches!(events.recv_timeout(LONG), Ok(Event::Connected(_))));
     let mut other = Window::open(&folder, Timing::default());
     other.until_connected();
     other.quit(server);

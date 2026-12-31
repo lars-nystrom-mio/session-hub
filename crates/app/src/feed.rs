@@ -1,6 +1,6 @@
 //! The rows a conversation is drawn as. A row only says which item it shows and which part of it, so that a long
 //! conversation is cheap to keep. `rows.rs` makes what the window draws, for the rows in view.
-use crate::markdown::{Block, blocks};
+use crate::markdown::{Block, with_quotes};
 use crate::words;
 use hub_core::conversation::{CUT_OFF, Item, Kind};
 use hub_core::passed;
@@ -17,10 +17,11 @@ pub enum Part {
     /// What the person wrote, here or to the orchestrator that passed it on.
     Person,
     Note,
-    /// One block of an answer.
+    /// One block of an answer. `quote` is all of the quote that begins in it.
     Answer {
         block: Block,
         first: bool,
+        quote: Option<String>,
     },
     /// A run of steps that only Claude cares about, such as commands and searches, on one line.
     Steps(Steps),
@@ -30,6 +31,7 @@ pub enum Part {
     Letter {
         block: Block,
         first: bool,
+        quote: Option<String>,
     },
     Call {
         all: bool,
@@ -264,18 +266,20 @@ impl Feed {
         }
     }
 
-    /// The whole text behind a row, also what the window leaves out. For a code block it is only the code, unless the
-    /// `whole` answer or message that it is part of is asked for.
+    /// The whole text behind a row, also what the window leaves out. For a code block or a quote it is only that, unless
+    /// the `whole` answer or message that it is part of is asked for.
     pub fn text_to_copy(&self, row: usize, whole: bool) -> String {
         let Some(r) = self.rows.get(row) else {
             return String::new();
         };
         let text = self.text(r.item);
         match &r.part {
-            Part::Answer { block, .. } | Part::Letter { block, .. } if !whole => match block {
-                Block::Code { text, .. } => text.clone(),
-                _ => String::new(),
-            },
+            Part::Answer { block, quote, .. } | Part::Letter { block, quote, .. } if !whole => {
+                match block {
+                    Block::Code { text, .. } => text.clone(),
+                    _ => quote.clone().unwrap_or_default(),
+                }
+            }
             Part::Letter { .. } => match &self.items[r.item] {
                 i if i.kind == Kind::Tool => words::hub_letter(&i.title, text).unwrap_or_default(),
                 _ => words::of_letter(text).1.into(),
@@ -546,7 +550,11 @@ impl Feed {
         let item = row.item;
         let i = &self.items[item];
         let letter = |text: &str| -> Vec<Row> {
-            let parts = numbered(text).map(|(first, block)| Part::Letter { block, first });
+            let parts = numbered(text).map(|(first, block, quote)| Part::Letter {
+                block,
+                first,
+                quote,
+            });
             parts.map(|part| Row { item, part }).collect()
         };
         let result = self.went(item).result;
@@ -579,14 +587,18 @@ pub fn is_step(i: &Item) -> bool {
 }
 
 fn answer(item: usize, text: &str) -> impl Iterator<Item = Row> {
-    let parts = numbered(text).map(|(first, block)| Part::Answer { block, first });
+    let parts = numbered(text).map(|(first, block, quote)| Part::Answer {
+        block,
+        first,
+        quote,
+    });
     parts.map(move |part| Row { item, part })
 }
 
-/// The blocks of a text, and whether each is the first one.
-fn numbered(text: &str) -> impl Iterator<Item = (bool, Block)> {
-    let all = blocks(text).into_iter().enumerate();
-    all.map(|(n, b)| (n == 0, b))
+/// The blocks of a text, whether each is the first one, and the quote that begins in it.
+fn numbered(text: &str) -> impl Iterator<Item = (bool, Block, Option<String>)> {
+    let all = with_quotes(text).into_iter().enumerate();
+    all.map(|(n, (b, quote))| (n == 0, b, quote))
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ The README covers what this is and how to build it. Read `docs/architecture.md` 
 ## Structure
 
 - `crates/core` has no processes and no drawing, so it can be tested alone. `crates/hub` must not depend on Slint. `crates/app` keeps logic out of the `.slint` files.
+- `crates/app/modules/example` keeps the interface for modules alive, and CI builds it. When you change `modules.rs` or the slots in `list.slint`, change the example and `modules/README.md` too. `own` in the same folder is the owner's: leave it alone.
 - Add a dependency's version in the root `Cargo.toml`, and use `workspace = true` in the crate.
 - The app runs on Windows. Code for other systems is there so that it can be tested on Linux; keep it small.
 
@@ -22,6 +23,13 @@ The README covers what this is and how to build it. Read `docs/architecture.md` 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+```
+
+`cargo fmt` and the checks above don't cover the example module:
+
+```
+rustfmt --check --edition 2024 crates/app/modules/none/mod.rs crates/app/modules/example/mod.rs
+SESSION_HUB_MODULES=example cargo clippy -p session-hub --all-targets --locked -- -D warnings
 ```
 
 CI runs the same on Windows. From Linux, `cargo clippy --target x86_64-pc-windows-msvc` checks the Windows-only code without linking.
@@ -34,7 +42,7 @@ The chosen look is in `docs/design/layout-b`, one page per state of the window. 
 cargo build && node tools/look.mjs
 ```
 
-It draws the layout and the window with the same content and writes the pictures to `target/look`. Open each `<state>-both.png` and fix what isn't meant to differ before handing it over. The figures only tell where to look first. Meant to differ: the model button, copy icons, times, account lines, answer fields where the layout has buttons, and a plan's items on "Needs you". A change that is meant to look different changes the page in `docs/design` too. It needs Playwright, and on Linux `xvfb-run` and the font [Selawik](https://github.com/microsoft/Selawik/releases), which has the widths of Segoe UI. CI does the same on Windows and keeps the pictures as `look`.
+It draws the layout and the window with the same content and writes the pictures to `target/look`. Open each `<state>-both.png` and fix what isn't meant to differ before handing it over. The figures only tell where to look first. Meant to differ: the model button, copy icons, times, account and version lines, answer fields where the layout has buttons, and a plan's items on "Needs you". A change that is meant to look different changes the page in `docs/design` too. It needs Playwright, and on Linux `xvfb-run` and the font [Selawik](https://github.com/microsoft/Selawik/releases), which has the widths of Segoe UI. CI does the same on Windows and keeps the pictures as `look`.
 
 For a change to the window, also run it with the sample conversations (`cargo run -- --samples`, or `--samples checkout` to open one of them), look at your own screenshots and fix what looks wrong before handing it over. On Linux: `xvfb-run`, with `libxkbcommon-x11-0` installed. Set `SESSION_HUB_DIR` to a scratch folder so that real data is left alone.
 

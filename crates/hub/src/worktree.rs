@@ -2,13 +2,13 @@
 //!
 //! They are where Claude Code's own are, in `.claude/worktrees` of the repository. Everything here can take
 //! seconds, so it runs on a thread of its own.
+use crate::command::output_of;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// A fetch from a server that doesn't answer has to end some time.
 const PATIENCE: Duration = Duration::from_secs(120);
@@ -167,41 +167,7 @@ fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
     // Nobody is there to type a password.
     c.env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never");
-    c.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    crate::launch::hide_console(&mut c);
-    let mut child = c.spawn().map_err(|e| format!("git did not start: {e}"))?;
-    let (out, err) = (child.stdout.take(), child.stderr.take());
-    let out = std::thread::spawn(move || read(out));
-    let err = std::thread::spawn(move || read(err));
-    let end = Instant::now() + PATIENCE;
-    let mut pause = Duration::from_millis(2);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if Instant::now() < end => std::thread::sleep(pause),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("git {} took too long.", args[0]));
-            }
-        }
-        pause = (pause * 2).min(Duration::from_millis(100));
-    };
-    let text = |t: std::thread::JoinHandle<String>| t.join().unwrap_or_default();
-    if status.success() {
-        return Ok(text(out).trim_end().into());
-    }
-    Err(format!("git {} failed: {}", args[0], text(err).trim()))
-}
-
-fn read(from: Option<impl Read>) -> String {
-    let mut bytes = vec![];
-    if let Some(mut f) = from {
-        let _ = f.read_to_end(&mut bytes);
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
+    output_of(c, &format!("git {}", args[0]), PATIENCE)
 }
 
 #[cfg(test)]

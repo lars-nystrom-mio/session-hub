@@ -8,7 +8,6 @@ use hub_core::passed;
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, StyledText, VecModel};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// More characters than this of one output, change or pasted text are left out of the middle.
 const SHOWN: usize = 8000;
@@ -49,6 +48,14 @@ impl Conversation {
     /// Open or close the fold in this row.
     pub fn toggle(&self, row: usize) {
         self.change(|f| f.toggle(row));
+    }
+
+    /// The row that shows an item, or the fold that it is in.
+    pub fn row_of(&self, item: usize) -> usize {
+        let feed = self.feed.borrow();
+        let rows = feed.rows();
+        let own = rows.iter().position(|r| r.item == item);
+        own.unwrap_or_else(|| rows.iter().rposition(|r| r.item < item).unwrap_or(0))
     }
 
     /// The name of one of the pictures in this row.
@@ -95,7 +102,7 @@ impl Model for Conversation {
                 let day = match at {
                     0 => String::new(),
                     _ if inside => String::new(),
-                    _ => clock::new_day(feed.time_before(row), at, now()),
+                    _ => clock::new_day(feed.time_before(row), at, clock::now()),
                 };
                 Some(RowView {
                     inside,
@@ -120,11 +127,6 @@ impl Model for Conversation {
     }
 }
 
-fn now() -> u64 {
-    let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH);
-    since_1970.map_or(0, |d| d.as_secs())
-}
-
 fn of_kind(kind: RowKind) -> RowView {
     RowView {
         kind,
@@ -140,12 +142,22 @@ fn view(feed: &Feed, r: &Row) -> RowView {
             text: words::of_note(text).into(),
             ..of_kind(RowKind::Note)
         },
-        Part::Answer { block, first } => RowView {
+        Part::Answer {
+            block,
+            first,
+            quote,
+        } => RowView {
             first: *first,
+            can_take: quote.is_some(),
             ..block_view(block)
         },
-        Part::Letter { block, first } => RowView {
+        Part::Letter {
+            block,
+            first,
+            quote,
+        } => RowView {
             first: *first,
+            can_take: quote.is_some(),
             tone: Tone::Letter,
             ..block_view(block)
         },

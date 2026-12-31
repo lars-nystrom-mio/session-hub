@@ -1,19 +1,26 @@
-import { Look, Button, Field } from "look.slint";
+import { Look, Button, PanelButton, Field } from "look.slint";
 import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line, Went } from "conversation.slint";
 import { NeedCard, NeedsPage, NeedView, Question, Choice } from "needs.slint";
 import { NewOrchestrator, Settings, Setup } from "setup.slint";
-import { MemoryPage, FreshCard, NoteGroup, NoteView, EarlierView } from "memory.slint";
+import { MemoryPage, FreshCard, NoteGroup, NoteView, EarlierView, HitView } from "memory.slint";
 import { SettingsPage, SettingsView, Amount, Paragraph } from "settings.slint";
 import { PlanPanel, PlanRow, RailPart } from "plan.slint";
 import { Steps, StepView, StepLight } from "steps.slint";
 import { CommandMenu, Hit } from "menu.slint";
-import { Pictures } from "pictures.slint";
+import { Pictures, Pasting } from "pictures.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
-export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView }
+export { Look, Pasting, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView, HitView }
+export { Slots } from "list.slint";
+
+// What Rust reaches in the modules, from the folder that build.rs has chosen.
+export * from "@modules/globals.slint";
 
 // The layout is in docs/design.
 export component App inherits Window {
     in property <string> version;
+    // The commit that the window was built from, and the hub's when it is another.
+    in property <string> build;
+    in property <string> hub-build;
     in property <bool> claude-missing;
     in property <bool> connected;
 
@@ -89,6 +96,12 @@ export component App inherits Window {
     in property <[NoteGroup]> notes;
     in property <int> notes-count;
     in property <[EarlierView]> earlier;
+    // What the person has searched them for, and what was found.
+    in-out property <string> search-words;
+    in property <string> searched;
+    in property <[HitView]> hits;
+    callback search-earlier(string);
+    callback read-hit(n: int, item: int);
     in property <bool> fresh;
     in property <bool> tidying;
     callback write-note(n: int, about: string, text: string);
@@ -114,6 +127,7 @@ export component App inherits Window {
     callback open-picture(row: int, picture: int);
     callback text-to-copy(int, bool) -> string;
     public function show-end() { conversation.show-end(); }
+    public function show-row(i: int) { conversation.show-row(i); }
     public function grew() { conversation.grew(); }
 
     // What the session that is shown asks, when `need.id` isn't empty.
@@ -126,6 +140,8 @@ export component App inherits Window {
     callback submit(id: string);
     callback pick(id: string, question: int, option: int);
     callback write(id: string, question: int, text: string);
+    callback seen(session: string);
+    callback look-at-needs();
 
     // The plan of the orchestrator that is shown.
     in property <bool> plan-open;
@@ -136,6 +152,7 @@ export component App inherits Window {
     in property <bool> plan-numbered;
     in property <[PlanRow]> plan-others;
     in property <string> plan-others-are;
+    callback start-early(item: string);
     in property <NeedView> go;
 
     // The message box.
@@ -148,10 +165,6 @@ export component App inherits Window {
     in property <[image]> pictures;
     // One that was just pasted isn't ready yet.
     in property <bool> pasting;
-    // Whether there was something else than text to paste.
-    callback paste() -> bool;
-    callback remove-picture(int);
-    callback open-pasted(int);
     changed draft => { root.written(root.draft); }
     in property <[Hit]> menu;
     in property <bool> menu-looking;
@@ -201,12 +214,14 @@ export component App inherits Window {
                 sessions: root.sessions;
                 account: root.account;
                 signed-in-as: root.signed-in-as;
+                build: root.build;
+                hub-build: root.hub-build;
                 selected: root.on-a-page && !root.memory-open ? "" : root.selected;
                 needs: root.needs.length;
                 needs-shown: root.needs-open;
                 settings-shown: root.app-settings-open;
                 show-settings => { root.memory-open = false; root.making = false; root.needs-open = false; root.open-app-settings(); }
-                show-needs => { root.memory-open = false; root.making = false; root.app-settings-open = false; root.needs-open = true; }
+                show-needs => { root.memory-open = false; root.making = false; root.app-settings-open = false; root.needs-open = true; root.look-at-needs(); }
                 choose(id) => { root.memory-open = false; root.making = false; root.needs-open = false; root.app-settings-open = false; root.choose(id); input.focus(); }
                 new => { root.memory-open = false; root.needs-open = false; root.begin-new(); }
                 fold(id) => { root.fold(id); }
@@ -254,11 +269,18 @@ export component App inherits Window {
                     submit(id) => { root.submit(id); }
                     pick(id, q, o) => { root.pick(id, q, o); }
                     write(id, q, text) => { root.write(id, q, text); }
+                    seen(id) => { root.seen(id); }
+                    link(url) => { root.link(url); }
                 }
                 if root.memory-open: MemoryPage {
                     name: root.name;
                     groups: root.notes;
                     earlier: root.earlier;
+                    words <=> root.search-words;
+                    searched: root.searched;
+                    hits: root.hits;
+                    search(words) => { root.search-earlier(words); }
+                    read-hit(n, item) => { root.read-hit(n, item); }
                     problem: root.problem;
                     fresh: root.fresh;
                     tidying: root.tidying;
@@ -324,8 +346,8 @@ export component App inherits Window {
                             }
                             if root.orchestrator: VerticalLayout {
                                 alignment: center;
-                                Button {
-                                    text: root.plan-open ? "Hide the plan" : "Show the plan";
+                                PanelButton {
+                                    open: root.plan-open;
                                     clicked => { root.show-plan(!root.plan-open); }
                                 }
                             }
@@ -435,6 +457,8 @@ export component App inherits Window {
                                         submit => { root.submit(root.need.id); }
                                         pick(q, o) => { root.pick(root.need.id, q, o); }
                                         write(q, text) => { root.write(root.need.id, q, text); }
+                                        seen => { root.seen(root.need.session); }
+                                        link(url) => { root.link(url); }
                                     }
                                 }
                                 if root.problem != "": HorizontalLayout {
@@ -486,8 +510,8 @@ export component App inherits Window {
                                         cell-width: 97px;
                                         cell-height: 66px;
                                         removable: true;
-                                        open(n) => { root.open-pasted(n); }
-                                        remove(n) => { root.remove-picture(n); input.focus(); }
+                                        open(n) => { Pasting.open(root.selected, n); }
+                                        remove(n) => { Pasting.remove(root.selected, n); input.focus(); }
                                     }
                                     input := Field {
                                         x: middle.left;
@@ -499,7 +523,7 @@ export component App inherits Window {
                                         enabled: !composer.gone;
                                         text <=> root.draft;
                                         placeholder: root.orchestrator ? "Write to the orchestrator" : "Write to this session";
-                                        paste-other => { root.paste() }
+                                        paste-other => { Pasting.paste(root.selected) }
                                         key-pressed(e) => {
                                             if (menu.key(e, self.text) == EventResult.accept) {
                                                 return accept;
@@ -541,6 +565,7 @@ export component App inherits Window {
                             others-are: root.plan-others-are;
                             go: root.go;
                             open(id) => { root.choose(id); input.focus(); }
+                            early(item) => { root.start-early(item); }
                             submit(id) => { root.submit(id); }
                             write(id, q, text) => { root.write(id, q, text); }
                         }

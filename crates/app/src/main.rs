@@ -16,6 +16,7 @@ mod link;
 mod markdown;
 mod memory;
 mod menu;
+mod modules;
 mod needs;
 mod picture;
 mod pictures;
@@ -36,13 +37,15 @@ use hub_core::conversation::{Item, Kind};
 use hub_core::paths::data_dir;
 use hub_core::session::Update;
 use hub_core::settings::Settings;
-use slint::fontique_012::fontique::GenericFamily;
+use slint::fontique_012::fontique::Script;
 use std::error::Error;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 use window::{Window, later, with};
 
 slint::include_modules!();
+// `mod built_in`, from the folder with modules that build.rs has chosen.
+include!(concat!(env!("OUT_DIR"), "/built_in.rs"));
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
@@ -60,8 +63,9 @@ fn run_hub() -> Result<(), Box<dyn Error>> {
         claude: None,
         claude_config: None,
         idle: None,
+        ask_pull: hub::pulls::ask,
     };
-    match Server::start(config) {
+    match Server::start(config, version::VERSION) {
         Ok(server) => server.wait(),
         // Two windows may have started one each.
         Err(StartError::AlreadyRunning) => {}
@@ -77,7 +81,7 @@ fn quit_hub() -> Result<(), Box<dyn Error>> {
         let _ = tx.send(e);
     });
     let mut events = std::iter::from_fn(|| events.recv_timeout(Duration::from_secs(5)).ok());
-    if !events.any(|e| matches!(e, Event::Connected)) {
+    if !events.any(|e| matches!(e, Event::Connected(_))) {
         println!("No hub is running.");
         return Ok(());
     }
@@ -105,6 +109,7 @@ fn new_app() -> Result<App, slint::PlatformError> {
         look.set_mono(first_font(&["Inconsolata", "DejaVu Sans Mono"]));
     }
     app.set_version(env!("CARGO_PKG_VERSION").into());
+    app.set_build(window::build_in_words(version::VERSION).into());
     app.set_claude_missing(claude_path().is_none());
     #[cfg(windows)]
     later(|_| icon::set());
@@ -112,11 +117,15 @@ fn new_app() -> Result<App, slint::PlatformError> {
 }
 
 /// Windows' usual fonts lack many symbols, such as the triangles of a fold or a check mark in an answer, and Slint
-/// draws nothing for those. Another of its fonts has them.
+/// draws nothing for those. Another of its fonts has them. It has emojis in black and white too, so it must come after
+/// the font with colored ones, which is asked before the fonts for other scripts. The fonts for Chinese are always
+/// asked, whatever the text is.
 fn add_symbols() {
     let mut fonts = slint::fontique_012::shared_collection();
     if let Some(symbols) = fonts.family_id("Segoe UI Symbol") {
-        fonts.append_generic_families(GenericFamily::SansSerif, [symbols].into_iter());
+        let chinese = Script::from_bytes(*b"Hani");
+        let known: Vec<_> = fonts.fallback_families(chinese).collect();
+        fonts.set_fallbacks(chinese, [symbols].into_iter().chain(known));
     }
 }
 
@@ -128,11 +137,19 @@ fn first_font(names: &[&'static str]) -> slint::SharedString {
 
 fn show_window() -> Result<(), Box<dyn Error>> {
     let app = new_app()?;
-    let on_event = |e| later(|w| w.event(e));
+    modules::open(&app, &data_dir());
+    let on_event = |e| {
+        // It only fails when the window is closing.
+        let _ = slint::invoke_from_event_loop(|| event(e));
+    };
     let client = Client::new(&data_dir(), Timing::default(), start_hub_process, on_event);
     Window::open(
         &app,
-        Box::new(move |request, done| client.ask(request, done)),
+        Box::new(move |request, done| {
+            let news = modules::news_in(&request);
+            client.ask(request, done);
+            modules::tell_later(news);
+        }),
         Some(data_dir().join("window.json")),
     );
     app.run()?;
@@ -140,21 +157,30 @@ fn show_window() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// The window comes first, so that it has shown what needs the person before a module hears of it.
+fn event(e: Event) {
+    let news = modules::news_of(&e);
+    with(|w| w.event(e));
+    modules::tell(news);
+}
+
 fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box<dyn Error>> {
     let app = new_app()?;
+    // Not the real data. The folder may be missing.
+    modules::open(&app, &std::env::temp_dir().join("session-hub-samples"));
     let nobody = |_, done: window::Done| done(Err("There is no hub behind the samples.".into()));
     Window::open(&app, Box::new(nobody), None);
+    // The same for every commit, so that pictures can be compared.
+    app.set_build(window::build_in_words(samples::VERSION).into());
     let name = name.unwrap_or_else(|| "checkout".into());
     let state = name.strip_prefix("layout/").map(str::to_string);
-    if let Some(file) = picture {
-        picture::take(&app, file.into());
-    }
-    later(move |w| {
-        w.event(Event::Connected);
-        w.event(Event::Update(Update::Account {
+    let shown = app.as_weak();
+    slint::invoke_from_event_loop(move || {
+        event(Event::Connected(samples::VERSION.into()));
+        event(Event::Update(Update::Account {
             account: samples::account(),
         }));
-        w.event(Event::Update(Update::Settings {
+        event(Event::Update(Update::Settings {
             settings: Settings::default(),
             told: for_the_person(),
         }));
@@ -166,21 +192,26 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
             if !s.writing.is_empty() {
                 write_slowly(s.session.id.clone(), s.writing);
             }
-            w.event(Event::Update(Update::Commands {
+            event(Event::Update(Update::Commands {
                 id: s.session.id.clone(),
                 all: samples::commands(),
             }));
-            w.event(Event::Update(Update::Whole {
+            event(Event::Update(Update::Whole {
                 session: s.session,
                 items: s.items,
                 live: String::new(),
             }));
         }
-        match state {
+        event(Event::Update(Update::All));
+        with(|w| match state {
             Some(state) => w.show_layout(&state),
             None => w.choose(&name),
+        });
+        // Not before, or a busy PC may have the empty window settle first.
+        if let Some(file) = picture {
+            picture::take(&shown.unwrap(), file.into());
         }
-    });
+    })?;
     Ok(app.run()?)
 }
 

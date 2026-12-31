@@ -26,7 +26,13 @@ pub enum Block {
 }
 
 pub fn blocks(src: &str) -> Vec<Block> {
+    with_quotes(src).into_iter().map(|(b, _)| b).collect()
+}
+
+/// The blocks, and with the first text in a quote also all that is quoted, without the marks.
+pub fn with_quotes(src: &str) -> Vec<(Block, Option<String>)> {
     let mut out = vec![];
+    let mut quoted: Option<String> = None;
     let mut lists: Vec<Option<u64>> = vec![];
     let mut marker = String::new();
     let (mut quote, mut heading) = (0, 0);
@@ -71,12 +77,13 @@ pub fn blocks(src: &str) -> Vec<Block> {
         );
         if block_edge && span.is_some() {
             let md = inline(src, &mut span);
-            out.push(Block::Text {
+            let text = Block::Text {
                 md,
                 indent: lists.len().saturating_sub(1) as i32,
                 marker: std::mem::take(&mut marker),
                 quote: quote > 0,
-            });
+            };
+            out.push((text, quoted.take()));
         }
         match e {
             Event::Start(Tag::List(n)) => lists.push(n),
@@ -92,13 +99,23 @@ pub fn blocks(src: &str) -> Vec<Block> {
                     _ => "•".into(),
                 }
             }
-            Event::Start(Tag::BlockQuote(_)) => quote += 1,
-            Event::End(TagEnd::BlockQuote(_)) => quote -= 1,
+            Event::Start(Tag::BlockQuote(_)) => {
+                if quote == 0 {
+                    quoted = Some(unquoted(&src[r]));
+                }
+                quote += 1;
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                quote -= 1;
+                if quote == 0 {
+                    quoted = None;
+                }
+            }
             Event::Start(Tag::Heading { level, .. }) => heading = level as i32,
-            Event::End(TagEnd::Heading(_)) => out.push(Block::Heading {
-                md: inline(src, &mut span),
-                level: heading,
-            }),
+            Event::End(TagEnd::Heading(_)) => {
+                let md = inline(src, &mut span);
+                out.push((Block::Heading { md, level: heading }, None));
+            }
             Event::Start(Tag::CodeBlock(k)) => {
                 let lang = match k {
                     CodeBlockKind::Fenced(l) => l.to_string(),
@@ -108,11 +125,12 @@ pub fn blocks(src: &str) -> Vec<Block> {
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((lang, text)) = code.take() {
-                    out.push(Block::Code {
+                    let code = Block::Code {
                         lang,
                         text: text.trim_end_matches('\n').into(),
                         indent: lists.len() as i32,
-                    });
+                    };
+                    out.push((code, None));
                 }
             }
             Event::Text(t) if code.is_some() => code.as_mut().unwrap().1.push_str(&t),
@@ -126,15 +144,19 @@ pub fn blocks(src: &str) -> Vec<Block> {
                     row.push(cell)
                 }
             }
-            Event::End(TagEnd::Table) => out.push(Block::Table {
-                rows: table.take().unwrap_or_default(),
-            }),
-            Event::Rule => out.push(Block::Rule),
-            Event::Html(t) => out.push(Block::Code {
-                lang: "html".into(),
-                text: t.trim_end().into(),
-                indent: 0,
-            }),
+            Event::End(TagEnd::Table) => {
+                let rows = table.take().unwrap_or_default();
+                out.push((Block::Table { rows }, None));
+            }
+            Event::Rule => out.push((Block::Rule, None)),
+            Event::Html(t) => {
+                let html = Block::Code {
+                    lang: "html".into(),
+                    text: t.trim_end().into(),
+                    indent: 0,
+                };
+                out.push((html, None));
+            }
             Event::Text(_)
             | Event::Code(_)
             | Event::InlineHtml(_)
@@ -154,6 +176,16 @@ pub fn blocks(src: &str) -> Vec<Block> {
         }
     }
     out
+}
+
+/// A quote as it was before it was quoted. A line may lack its mark, and a quote in the quote keeps its own.
+fn unquoted(src: &str) -> String {
+    let bare = |l: &str| match l.trim_start().strip_prefix('>') {
+        Some(l) => l.strip_prefix(' ').unwrap_or(l).to_string(),
+        None => l.to_string(),
+    };
+    let lines: Vec<String> = src.lines().map(bare).collect();
+    lines.join("\n").trim().into()
 }
 
 #[cfg(test)]
@@ -204,6 +236,36 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_quote_can_be_taken_as_it_was() {
+        let quotes =
+            |src| -> Vec<Option<String>> { with_quotes(src).into_iter().map(|(_, q)| q).collect() };
+        let some = |s: &str| Some(s.to_string());
+        let whole = "Do `this`:\n\n- one\n- two\n\n```\na > b\n  c\n```\n\n> in";
+        let marked: Vec<String> = whole.lines().map(|l| format!("> {l}")).collect();
+        let src = format!("Paste:\n\n{}\n\nAnd\n\n>x\ny\n\nEnd", marked.join("\n"));
+        // Only the first text in it has it.
+        let expected = [
+            None,
+            some(whole),
+            None,
+            None,
+            None,
+            None,
+            None,
+            some("x\ny"),
+            None,
+        ];
+        assert_eq!(quotes(&src), expected);
+        assert_eq!(quotes("1. a\n\n   > b\n   > c"), [None, some("b\nc")]);
+        // One that begins with code, which has a button of its own.
+        assert_eq!(
+            quotes("> ```\n> a\n> ```\n> b\n\nc"),
+            [None, some("```\na\n```\nb"), None]
+        );
+        assert_eq!(quotes("> ```\n> a\n> ```\n\nc"), [None, None]);
     }
 
     #[test]

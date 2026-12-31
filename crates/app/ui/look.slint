@@ -71,6 +71,7 @@ export component Button inherits Rectangle {
     in property <bool> chosen;
     in property <bool> enabled: true;
     callback clicked();
+    out property <bool> noticed: touch.has-hover || focus.has-focus;
     min-width: label.preferred-width + 30px;
     preferred-width: self.min-width;
     height: 37px;
@@ -108,6 +109,50 @@ export component Button inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
+}
+
+// Shows or hides the panel to the right: a window with a line, and the part beyond it filled while the panel is there.
+export component PanelButton inherits Rectangle {
+    in property <bool> open;
+    callback clicked();
+    property <string> does: root.open ? "Hide the plan" : "Show the plan";
+    property <color> ink: root.open || touch.has-hover ? Look.text : Look.dim;
+    width: 37px;
+    height: 37px;
+    border-radius: 6.6px;
+    border-width: 1px;
+    border-color: focus.has-focus ? Look.accent : transparent;
+    background: touch.has-hover ? Look.selected : transparent;
+    accessible-role: button;
+    accessible-label: root.does;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    Rectangle {
+        width: 20px;
+        height: 17px;
+        border-width: 1.5px;
+        border-radius: 4px;
+        border-color: root.ink;
+        Rectangle {
+            x: 12.5px;
+            y: 3.5px;
+            width: root.open ? 4px : 1.5px;
+            height: 10px;
+            border-radius: root.open ? 1px : 0px;
+            background: root.ink;
+        }
+    }
+    Tooltip { text: @markdown("\{root.does}"); }
 }
 
 // Something to write in, of one line or several.

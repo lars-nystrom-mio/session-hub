@@ -1,6 +1,18 @@
 // The person's pictures, in the message box and in the conversation. Rust has made them small already.
 import { Look } from "look.slint";
 
+// What is pasted besides text, wherever that can be done. A place is the id of a session, for its message box, `new` for
+// a new orchestrator, or `answer` and the id of a need.
+export global Pasting {
+    // Whether there was something else than text to paste.
+    callback paste(place: string) -> bool;
+    callback remove(place: string, picture: int);
+    callback open(place: string, picture: int);
+    // For a new orchestrator, and whether one more is on its way.
+    in property <[image]> for-new;
+    in property <bool> more-for-new;
+}
+
 component Thumb inherits Rectangle {
     in property <image> picture;
     // Shows a part of it, so that several have the same size.

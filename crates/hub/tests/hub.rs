@@ -8,12 +8,15 @@ use hub_core::account::Account;
 use hub_core::claude::transcript_in;
 use hub_core::conversation::{Item, Kind};
 use hub_core::notes::{About, Note};
+use hub_core::pull::PullState;
+use hub_core::search::Found;
 use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
 use hub_core::settings::{ForNew, Settings};
 use hub_core::wire::{Answer, NewSession, Request};
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -37,10 +40,15 @@ fn send(hub: &Hub, session: &str, text: &str) -> Result<(), String> {
 }
 
 /// The picture is a file with these bytes, where the window would have put it.
-fn show(hub: &Hub, folder: &Folder, session: &str, text: &str, picture: &str) {
+/// As the window does before it sends one.
+fn put_picture(folder: &Folder, picture: &str) {
     let there = folder.0.join("data").join("pictures");
     std::fs::create_dir_all(&there).unwrap();
     std::fs::write(there.join("0a.png"), picture).unwrap();
+}
+
+fn show(hub: &Hub, folder: &Folder, session: &str, text: &str, picture: &str) {
+    put_picture(folder, picture);
     let request = Request::Send {
         session: session.into(),
         text: text.into(),
@@ -80,6 +88,7 @@ fn config(folder: &Folder) -> Config {
         claude: Some(STAND_IN.into()),
         claude_config: Some(folder.0.join("claude")),
         idle: None,
+        ask_pull: |_| Err("Nobody to ask.".into()),
     }
 }
 
@@ -146,7 +155,9 @@ impl Window {
             }
             Update::Whole { .. } => false,
             Update::Changed { session } => session.name == only,
-            Update::Account { .. } | Update::Settings { .. } | Update::Ending => false,
+            Update::All | Update::Account { .. } | Update::Settings { .. } | Update::Ending => {
+                false
+            }
             Update::Items { id, .. } | Update::Live { id, .. } | Update::Commands { id, .. } => {
                 self.ids.contains(id)
             }
@@ -178,7 +189,8 @@ impl Window {
                     self.live.clear();
                 }
                 Update::Live { more, .. } => self.live += &more,
-                Update::Commands { .. }
+                Update::All
+                | Update::Commands { .. }
                 | Update::Account { .. }
                 | Update::Settings { .. }
                 | Update::Ending => {}
@@ -321,6 +333,7 @@ fn answer(hub: &Hub, window: &mut Window, session: &str, text: &str, answer: Ans
         session: session.into(),
         need: window.needs[0].id.clone(),
         answer,
+        pictures: vec![],
     };
     hub.ask(request.clone()).unwrap();
     // Two windows can answer the same thing. The first one counts.
@@ -368,6 +381,46 @@ fn permissions_and_questions_get_their_answers() {
 }
 
 #[test]
+fn pictures_go_along_with_an_answer() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    put_picture(&folder, "one");
+    let answer = |window: &Window, answer, pictures: &[&str]| {
+        hub.ask(Request::Answer {
+            session: id.clone(),
+            need: window.needs[0].id.clone(),
+            answer,
+            pictures: pictures.iter().map(|p| p.to_string()).collect(),
+        })
+    };
+    send(&hub, &id, "permission").unwrap();
+    window.until("asked", |w| w.needs.len() == 1);
+    // It has no place for them.
+    assert!(answer(&window, Answer::Allow, &["0a.png"]).is_err());
+    answer(&window, Answer::Allow, &[]).unwrap();
+    window.until("allowed", |w| w.state == State::Idle);
+
+    send(&hub, &id, "question").unwrap();
+    window.until("asked", |w| w.needs.len() == 1);
+    let chosen = Answer::Choose([("Which color?".into(), "Rött".into())].into());
+    assert!(answer(&window, chosen.clone(), &["0b.png"]).is_err());
+    answer(&window, chosen, &["0a.png"]).unwrap();
+    window.until_said("You said: These pictures go with my answer., and showed b25l");
+    // The conversation has them with the answer itself.
+    let mine: Vec<_> = window
+        .items
+        .iter()
+        .filter(|i| i.kind == Kind::User)
+        .collect();
+    let shown = mine.iter().filter(|i| !i.pictures.is_empty());
+    let shown: Vec<_> = shown.map(|i| i.text.as_str()).collect();
+    assert_eq!(shown, ["Which color?\nRött"]);
+    quit(&hub);
+}
+
+#[test]
 fn an_answer_has_to_fit() {
     let folder = Folder::new();
     let hub = hub_in(&folder);
@@ -389,6 +442,7 @@ fn an_answer_has_to_fit() {
             session,
             need,
             answer,
+            pictures: vec![],
         };
         assert!(hub.ask(request(wrong)).unwrap_err().contains("doesn't fit"));
         // It is still there to answer.
@@ -427,6 +481,7 @@ fn an_answer_can_take_long() {
         session,
         need,
         answer,
+        pictures: vec![],
     })
     .unwrap();
     window.until_said("The file is there.");
@@ -696,6 +751,54 @@ fn an_orchestrator_passes_on_what_the_person_wrote() {
     let with_it: Vec<_> = with_it.filter(|i| i.kind == Kind::Report).collect();
     assert_eq!(with_it.len(), 1);
     assert!(with_it[0].text.contains("I asked"));
+    quit(&hub);
+}
+
+#[test]
+fn a_review_waits_for_the_person_until_the_pull_request_is_merged() {
+    static SERVER: Mutex<Option<PullState>> = Mutex::new(None);
+    let set = |state| *SERVER.lock().unwrap() = state;
+    let folder = Folder::new();
+    let start_hub = || {
+        let ask_pull = |url: &str| {
+            assert_eq!(url, "https://github.com/a/b/pull/7");
+            SERVER.lock().unwrap().ok_or("No answer.".into())
+        };
+        Hub::start(Config {
+            ask_pull,
+            ..config(&folder)
+        })
+        .unwrap()
+    };
+    let hub = start_hub();
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let review = json!({"kind":"IN_REVIEW","summary":"Ready for you",
+        "details":"Merge now? https://github.com/a/b/pull/7/files"});
+    let mut child = Window::on_only(&hub, "x");
+    send(&hub, &id, &start("x", "delivery", &call("report", review))).unwrap();
+    child.until("idle", |w| w.state == State::Idle && w.items.len() > 2);
+    let now = |hub: &Hub| session(hub, "x");
+    let reported = now(&hub).review().unwrap().clone();
+    assert!(reported.at > 0 && reported.details.starts_with("Merge now?"));
+    assert_eq!(now(&hub).pull.unwrap().state, None);
+
+    // The person can take it off the list, and it stays off.
+    let x = now(&hub).id;
+    hub.ask(Request::Seen { session: x }).unwrap();
+    assert_eq!(now(&hub).review(), None);
+    quit(&hub);
+
+    // It is merged in the browser. Nobody hears of it as long as the server can't be asked.
+    let hub = start_hub();
+    assert_eq!(now(&hub).pull.unwrap().state, None);
+    let mut window = Window::on_only(&hub, "Beställningar");
+    set(Some(PullState::Merged));
+    hub.ask(Request::Look).unwrap();
+    let told = "[hub] The pull request of session x is merged\n\nhttps://github.com/a/b/pull/7";
+    window.until("told", |w| {
+        w.state == State::Idle && w.items.iter().any(|i| i.text == told)
+    });
+    assert!(now(&hub).pull.unwrap().is_merged());
     quit(&hub);
 }
 
@@ -1064,6 +1167,31 @@ fn an_orchestrator_cannot_give_more_freedom_than_the_person_did() {
     quit(&hub);
 }
 
+#[test]
+fn a_window_hears_when_it_has_every_session() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let first = updates(&hub);
+    let next = || loop {
+        match first.recv_timeout(Duration::from_secs(20)).unwrap() {
+            Update::Whole { .. } => return "session",
+            Update::All => return "all",
+            _ => {}
+        }
+    };
+    assert_eq!(next(), "all");
+    create(&hub, session_in(&folder)).unwrap();
+    assert_eq!(next(), "session");
+    create(&hub, session_in(&folder)).unwrap();
+    assert_eq!(next(), "session");
+
+    let before = updates(&hub).into_iter();
+    let before = before.take_while(|u| *u != Update::All);
+    let whole = before.filter(|u| matches!(u, Update::Whole { .. }));
+    assert_eq!(whole.count(), 2);
+    quit(&hub);
+}
+
 /// Every session as a window that has just opened gets it.
 fn all(hub: &Hub, sessions: usize) -> Vec<Update> {
     let updates = updates(hub).into_iter();
@@ -1261,9 +1389,10 @@ fn an_idle_session_sleeps_and_wakes() {
     window.until_said("You have sent 2 messages.");
 
     // It stays while something it started is running, and while it waits for the person.
+    // From before it is sent, since the window can be slow to hear of the text.
+    let since = Instant::now();
     send(&hub, &id, "background").unwrap();
     window.until_said("It runs in the background.");
-    let since = Instant::now();
     window.until("asleep", |w| w.state == State::Stopped);
     assert!(
         since.elapsed() > Duration::from_millis(1200),
@@ -1283,6 +1412,7 @@ fn an_idle_session_sleeps_and_wakes() {
         session,
         need,
         answer,
+        pictures: vec![],
     })
     .unwrap();
     window.until_said("The file is there.");
@@ -1462,6 +1592,22 @@ fn an_orchestrator_starts_afresh_with_its_notes() {
     let said: Vec<Item> = serde_json::from_str(&earlier(1).unwrap().unwrap()).unwrap();
     assert_eq!(said.len(), before);
     assert!(earlier(2).is_err());
+
+    // Both can search it. What Claude still has in front of it is left out.
+    let find = |words: &str| {
+        let (session, words) = (id.clone(), words.into());
+        let found = hub.ask(Request::Search { session, words });
+        serde_json::from_str::<Found>(&found.unwrap().unwrap()).unwrap()
+    };
+    let found = find("afresh NOTES");
+    assert!(found.all >= 2 && found.hits.iter().all(|h| h.which == 1));
+    assert_eq!(find("count").all, 0);
+    send(&hub, &id, &call("search", json!({"words":"afresh notes"}))).unwrap();
+    window.until("found", |w| w.last().text.contains("the newest first"));
+    assert!(window.last().text.contains("It approves nothing."));
+    window.until("ready", |w| w.state == State::Idle);
+    send(&hub, &id, &call("search", json!({"words":"count"}))).unwrap();
+    window.until("not found", |w| w.last().text.contains("Nothing has all"));
     quit(&hub);
 }
 
@@ -1552,7 +1698,7 @@ fn four_orchestrators_share_one_limit_without_mixing() {
                 }
             }
             Update::Live { .. } | Update::Commands { .. } | Update::Account { .. } => {}
-            Update::Settings { .. } | Update::Ending => {}
+            Update::All | Update::Settings { .. } | Update::Ending => {}
         }
     }
     assert!(waited);
@@ -1836,15 +1982,23 @@ fn a_plan_waits_for_the_persons_go() {
 
     let go = |answers: &[&str]| {
         let answers = answers.iter().map(|a| a.to_string()).collect();
-        let session = id.clone();
-        hub.ask(Request::Go { session, answers })
+        hub.ask(Request::Go {
+            session: id.clone(),
+            answers,
+            pictures: vec!["0a.png".into()],
+        })
     };
+    put_picture(&folder, "one");
     assert!(go(&[]).is_err());
     assert!(go(&[" "]).is_err());
     go(&["The queue"]).unwrap();
     assert_eq!(now().gate, None);
     answered(&mut window, "You said: Go ahead with the plan.");
-    assert!(window.last().text.contains("Which one first?\nThe queue"));
+    let told = window.last().text.clone();
+    assert!(
+        told.ends_with("Which one first?\nThe queue, and showed b25l"),
+        "{told}"
+    );
     assert!(go(&["again"]).is_err());
 
     let mut ask = |tool: &str, input: serde_json::Value, answer: &str| {
@@ -1917,6 +2071,86 @@ fn a_plan_finds_the_work_that_was_started_without_it() {
     assert_eq!(of("remove-checks").as_deref(), Some("shop#remove-checks"));
     assert_eq!(of("12-gift-cards").as_deref(), Some("shop#12"));
     assert_eq!(of("why"), None);
+    quit(&hub);
+}
+
+#[test]
+fn an_item_waits_until_the_ones_before_it_are_merged() {
+    static SERVER: Mutex<PullState> = Mutex::new(PullState::Open);
+    let folder = Folder::new();
+    let ask_pull = |_: &str| Ok(*SERVER.lock().unwrap());
+    let hub = Hub::start(Config {
+        ask_pull,
+        ..config(&folder)
+    })
+    .unwrap();
+    let mut window = Window::on_only(&hub, "Beställningar");
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut ask = |tool: &str, input: serde_json::Value, answer: &str| {
+        send(&hub, &id, &call(tool, input)).unwrap();
+        window.until(answer, |w| {
+            w.state == State::Idle && w.items.iter().any(|i| i.text.contains(answer))
+        });
+    };
+    let item = |id: &str, after: &[&str]| json!({"repo":"shop","id":id,"title":"T","start":"now","after":after});
+    let plan =
+        json!({"items":[item("1", &[]), item("2", &["1"]), item("3", &["2"]), item("4", &["1"])]});
+    let new = |name: &str, brief: &str| json!({"name":name,"role":"delivery","brief":brief});
+    ask("plan", plan.clone(), "The plan is saved");
+    ask(
+        "start_session",
+        new("2", "hello"),
+        "shop#1, which no delivery works on",
+    );
+
+    // Done, but its pull request is still open.
+    let report = |kind: &str| {
+        let details = "https://github.com/a/b/pull/7";
+        call(
+            "report",
+            json!({"kind":kind,"summary":"s","details":details}),
+        )
+    };
+    let seen = updates(&hub);
+    ask("start_session", new("1", &report("DONE")), "Started 1");
+    until_session(&seen, "1", |s| {
+        s.pull
+            .as_ref()
+            .is_some_and(|p| p.state == Some(PullState::Open))
+    });
+    ask("start_session", new("2-b", "hello"), "isn't merged");
+    ask(
+        "start_session",
+        new("1-again", "hello"),
+        "Session 1 already works on shop#1",
+    );
+
+    // The person doesn't want to wait with one of them, and the orchestrator can't lose that.
+    let early = |item: &str| {
+        hub.ask(Request::Early {
+            session: id.clone(),
+            item: item.into(),
+        })
+    };
+    assert!(early("shop#1").is_err());
+    early("shop#4").unwrap();
+    ask("plan", plan, "Start shop#4 now (T)");
+    ask("start_session", new("4", "hello"), "Started 4");
+
+    *SERVER.lock().unwrap() = PullState::Merged;
+    hub.ask(Request::Look).unwrap();
+    ask(
+        "list_sessions",
+        json!({}),
+        "This was the last that these items in your plan waited for: shop#2",
+    );
+    ask("start_session", new("2", "hello"), "Started 2");
+    ask(
+        "start_session",
+        new("3", "hello"),
+        "session 2 hasn't finished",
+    );
+    ask("start_session", new("1-more", "hello"), "Started 1-more");
     quit(&hub);
 }
 
@@ -2012,6 +2246,7 @@ fn a_session_goes_to_a_terminal_and_comes_back() {
         session: session.clone(),
         need,
         answer,
+        pictures: vec![],
     };
     hub.ask(request).unwrap();
     window.until("ready", |w| w.state == State::Idle);

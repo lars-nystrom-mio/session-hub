@@ -12,6 +12,8 @@ window (Slint)  <-- local socket -->  hub  <-- stdin/stdout, stream-json -->  cl
 
 **The window** shows what the hub has and sends what the person does. It holds nothing that matters, so closing it stops nothing.
 
+**Modules** can be built into the window, for things that are only for show. They hear what the window hears, after it, and get no connection to the hub. When a window connects, the hub sends every session and then says that it was all, so that a module can tell a new session from an old one. [How to write one](../crates/app/modules/README.md).
+
 **A session** is an ordinary Claude Code session run with `claude -p`. Its conversation can be opened in a terminal with `claude --resume` and brought back. The hub ends its own process first, and the window opens the terminal. Afterwards what was said there is read from Claude Code's transcript, from where it ended before. A command that the person ran there with `!`, and what it printed, is shown as a step and isn't the person's words.
 
 **The tools** are how sessions reach each other. An orchestrator can start a session with a brief, read it and message it. A session can report back. The hub knows who is calling from a token of the session's own. A report is saved before it is passed on, so one that can't be delivered waits until the hub starts again, the orchestrator is back from a terminal, or someone writes to it. The same goes for the news that a session has stopped.
@@ -38,15 +40,21 @@ One limit (four, if the person hasn't chosen another) covers the processes of al
 
 A delivery gets a git worktree in `.claude/worktrees` of the repository, on the newest commit of the default branch, before its process starts. The hub does one thing at a time in each repository, since two fetches at once make one of them fail. Without one it doesn't start, so it never works in the person's checkout. A folder that isn't in a repository is used as it is. The worktree is removed when the session has reported `DONE`, its process has ended, and merging what it holds into the default branch would change nothing, which also recognizes a squash merge. Anything uncommitted keeps it. If the session is woken later, it gets a new one in the same place, since Claude Code finds a conversation by its folder.
 
+A pull request that a session reports is followed until it is merged or closed. The person does that in the browser, so the hub asks with their own `gh` or `az`: after 5 minutes at first and more seldom with time, when the person opens "Needs you", and at once when a session reports `DONE`. After two weeks it asks only when the person looks. It never asks while the session is at work. The orchestrator hears of it as it hears of a report. Without `gh` or `az` the review stays in "Needs you" until the session reports something else or the person takes it off the list.
+
 An orchestrator keeps its plan in its record, through a tool. While the plan waits for the person's go the hub starts no deliveries for it. The person gives the go with a button, or in words that the orchestrator reads. It can't lift the wait before the person has said something. When the orchestrator clears the plan, it stays in view as it ended until there is a new one, unless nothing was started from it. A session belongs to the item that it was started for. A delivery that was started before the plan, or without an item, belongs to the one that its name points out.
+
+The hub holds a delivery back until the items that its own comes `after` are finished, and says which are left. An item is finished when its pull request is merged, or when its session reports `DONE` and nothing is known of a pull request. The report that finishes the last one names the items that can start. The person can have an item start anyway from the plan, which reaches the orchestrator as their own words. An item that has a delivery gets no second one, unless the first is finished, `PARKED`, closed without a merge or stopped by an error.
 
 An orchestrator also keeps short notes in its record, through a tool: what was decided, how the person wants things done, and what is still open. The person can change them. They are part of what the orchestrator is told when its process starts, and it gets them again after a compact, through a hook, since a summary may have lost them.
 
 `/clear` is the hub's own, and never reaches Claude Code. The orchestrator first goes through its notes, and the person sees them and says go. Then the process ends, and the next message starts a new conversation with a new id, so the id of a conversation is kept apart from the id of the session, which its folder and its sessions go by. What was said moves to `earlier-<n>.jsonl` and can be read in the window. The plan and the sessions stay. Another session has no notes, and starts over from its brief.
 
+An orchestrator can search what it no longer has in front of it, through a tool: its earlier conversations, and the current one up to where it was last compacted. Its sessions' reports are part of those. The person can search the earlier ones in the window. There is no index: the files are read at each search.
+
 Every session can keep a short list of its own steps in its record, also through a tool. It writes the whole list each time. Claude Code's own task tools aren't used: on newer models they are off unless `CLAUDE_CODE_ENABLE_TODO_TOOLS` or `--allowedTools` turns them on, and then they are hidden until the model searches for them.
 
-Pictures that the person pastes are files in the folder `pictures`, written by the window: the picture as it was, and a small copy that is all the window draws. Messages, records and drafts only have their names, so a message that an orchestrator passes on takes its pictures along. The hub reads a file when it gives the message to Claude, and keeps no picture in memory. Nothing removes a picture that was sent, since the conversation shows it.
+Pictures that the person pastes are files in the folder `pictures`, written by the window: the picture as it was, and a small copy that is all the window draws. Messages, records and drafts only have their names, so a message that an orchestrator passes on takes its pictures along. The hub reads a file when it gives the message to Claude, and keeps no picture in memory. Nothing removes a picture that was sent, since the conversation shows it. Those that were pasted for a new orchestrator or with an answer are removed the next time the window opens, as the text that they belong to is not kept either.
 
 `hub.log` names sessions by the start of their id. Their names are the person's words, and error output may quote the conversation.
 
@@ -66,6 +74,7 @@ These cost time to find. Keep them in mind when writing the real version.
 - The answer to `initialize` lists the commands and skills that work with `-p`, before any message and without using tokens. They differ between folders, so the hub keeps them per session.
 - A message that comes during a turn reaches Claude with the next tool result, in the same turn. Only one that comes after the last tool call gets a turn of its own.
 - A message's `content` can be a list with pictures in base64 and a text. Claude Code looks for a command in the last one, so the text comes last. It makes large pictures smaller by itself (2000 pixels in 2.1.358), and writes the list to the transcript as it is.
+- An answer to `AskUserQuestion` only holds text. A message with pictures that is written just before the `control_response` reaches Claude in the same request as the answer.
 - A compact, by itself or by command, is a `compact_boundary` line, in the stream and in the transcript. The session keeps its id. `/clear` gives it a new one, after a `conversation_reset` line.
 - `initialize` can ask for hooks, which then arrive as `hook_callback` control requests. `PreCompact` and `SessionStart` with the source `compact` work so. `SessionStart` when the process starts doesn't. What the latter answers as `additionalContext` becomes part of the system prompt.
 - A timer that goes off begins a turn after a `command_lifecycle` line with a `wakeup_source`. What the timer tools returned, such as when it goes off, is in `tool_use_result` of the line with the result.
@@ -98,6 +107,7 @@ These cost time to find. Keep them in mind when writing the real version.
 - A text's smallest width is its longest word. Set `min-width: 0px`, or a long path pushes the row out of view instead of being broken.
 - A layout with `x` or `width` set no longer gives its parent a height. The window's own layout is set so on purpose: otherwise nothing in it may depend on the window's height.
 - `Path` draws nothing with the software renderer without the feature `software-renderer-path`.
+- Color emojis work with the software renderer, from fonts with bitmaps or with color layers of the first kind (COLR version 0). Fonts are asked in this order: the text's own, the one for emojis, then the ones for the script. Segoe UI Symbol has emojis in black and white, so `main.rs` puts it among the last. Windows has no flags, and shows the country's letters.
 - `StyledText` has no line height, so long answers have tighter lines than in the chosen layout.
 
 ## What the conversation shows

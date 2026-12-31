@@ -2,6 +2,7 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Look, Button, Field } from "look.slint";
 import { Line, Mono } from "conversation.slint";
+import { Pictures, Pasting } from "pictures.slint";
 
 export struct Choice { label: string, about: string, picked: bool }
 export struct Question { text: string, multi: bool, options: [Choice], other: string }
@@ -18,10 +19,19 @@ export struct NeedView {
     rows: int,
     // The go for a plan. `lines` are its items.
     plan: bool,
+    // Something to decide on, which `link` leads to if it is a pull request.
+    review: bool,
+    link: string,
+    // Such as "Waited 2 h". Empty at first.
+    waited: string,
+    long: bool,
     // None for a permission request.
     questions: [Question],
     // Every question has an answer.
     ready: bool,
+    // What goes along with the answers, and whether one more is on its way.
+    pictures: [image],
+    pasting: bool,
     // How many others wait after this one.
     more: int,
 }
@@ -79,6 +89,10 @@ export component NeedCard inherits Rectangle {
     callback submit();
     callback pick(question: int, option: int);
     callback write(question: int, text: string);
+    callback seen();
+    callback link(string);
+    property <bool> can-submit: need.ready && !need.pasting;
+    property <string> place: "answer " + need.id;
     property <bool> asks: need.questions.length > 0;
     vertical-stretch: 0;
     background: Look.warn-bg;
@@ -107,6 +121,12 @@ export component NeedCard inherits Rectangle {
                 }
             }
             if need.more > 0: Text { text: need.more + " more after this"; color: Look.dim; font-size: Look.small; }
+            if need.waited != "": Text {
+                text: need.waited;
+                color: need.long ? Look.warn : Look.dim;
+                font-size: Look.small;
+                font-weight: need.long ? 600 : 400;
+            }
         }
         if need.title != "": HorizontalLayout {
             Text {
@@ -169,25 +189,36 @@ export component NeedCard inherits Rectangle {
                             text <=> q.other;
                             placeholder: q.options.length > 0 ? "Something else" : "Your answer";
                             edited(t) => { root.write(qi, t); }
-                            accepted => { if (need.ready) { root.submit(); } }
+                            paste-other => { Pasting.paste(root.place) }
+                            accepted => { if (root.can-submit) { root.submit(); } }
                         }
                     }
                 }
             }
         }
+        if need.pictures.length > 0: Pictures {
+            pictures: need.pictures;
+            cell-width: 97px;
+            cell-height: 66px;
+            removable: true;
+            open(n) => { Pasting.open(root.place, n); }
+            remove(n) => { Pasting.remove(root.place, n); }
+        }
         HorizontalLayout {
             alignment: start;
             spacing: 8px;
-            if need.plan: Button { text: "Go"; primary: true; enabled: need.ready; clicked => { root.submit(); } }
+            if need.plan: Button { text: "Go"; primary: true; enabled: root.can-submit; clicked => { root.submit(); } }
             if root.beside-plan: Text {
                 text: need.ready ? "Or write what to change" : "Answer first, or write what to change";
                 color: #c3c6cb;
                 font-size: 14.3px;
                 vertical-alignment: center;
             }
-            if root.asks && !need.plan: Button { text: "Answer"; primary: true; enabled: need.ready; clicked => { root.submit(); } }
-            if !root.asks && !need.plan: Button { text: "Allow once"; primary: true; clicked => { root.allow(); } }
-            if !need.plan: Button { text: root.asks ? "Don't answer" : "Refuse"; clicked => { root.refuse(); } }
+            if root.asks && !need.plan: Button { text: "Answer"; primary: true; enabled: root.can-submit; clicked => { root.submit(); } }
+            if need.link != "": Button { text: "Open the pull request"; primary: true; clicked => { root.link(need.link); } }
+            if need.review: Button { text: "Take it off the list"; clicked => { root.seen(); } }
+            if !root.asks && !need.plan && !need.review: Button { text: "Allow once"; primary: true; clicked => { root.allow(); } }
+            if !need.plan && !need.review: Button { text: root.asks ? "Don't answer" : "Refuse"; clicked => { root.refuse(); } }
             if root.listed: Button { text: need.plan ? "Open the plan" : "Open the conversation"; clicked => { root.open(); } }
         }
     }
@@ -203,6 +234,8 @@ export component NeedsPage inherits Rectangle {
     callback submit(id: string);
     callback pick(id: string, question: int, option: int);
     callback write(id: string, question: int, text: string);
+    callback seen(session: string);
+    callback link(string);
 
     VerticalLayout {
         // In the middle. The scroll bar is at the edge all the same.
@@ -220,7 +253,7 @@ export component NeedsPage inherits Rectangle {
         }
         if root.problem != "": Text { text: root.problem; color: Look.bad; font-size: Look.size; wrap: word-wrap; }
         if needs.length == 0: Text {
-            text: "Questions, permission requests and plans show here when a session waits for you.";
+            text: "Questions, permission requests, plans and pull requests show here when a session waits for you.";
             color: Look.dim;
             font-size: Look.size;
             wrap: word-wrap;
@@ -245,6 +278,8 @@ export component NeedsPage inherits Rectangle {
                     submit => { root.submit(n.id); }
                     pick(q, o) => { root.pick(n.id, q, o); }
                     write(q, text) => { root.write(n.id, q, text); }
+                    seen => { root.seen(n.session); }
+                    link(url) => { root.link(url); }
                 }
             }
         }

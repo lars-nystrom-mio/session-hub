@@ -1,6 +1,6 @@
 // An orchestrator's plan, to the right of its conversation. Rust makes the rows (plan.rs).
 import { ScrollView } from "std-widgets.slint";
-import { Look } from "look.slint";
+import { Look, Button } from "look.slint";
 import { Light, Lights, Dot } from "list.slint";
 import { NeedCard, NeedView } from "needs.slint";
 
@@ -15,12 +15,16 @@ export struct PlanRow {
     skipped: bool,
     // The id of the session that works on it, or nothing.
     session: string,
+    // It waits for others only, and the person can have it start anyway.
+    waits: bool,
+    key: string,
     rail: [RailPart],
 }
 
 component Item inherits Rectangle {
     in property <PlanRow> r;
     callback open();
+    callback early();
     property <bool> opens: r.session != "";
     // Where the dot is, and the lines meet it.
     property <length> middle: root.height / 2;
@@ -32,9 +36,9 @@ component Item inherits Rectangle {
     accessible-label: r.number + " " + r.title + ", " + r.about;
     accessible-action-default => { if (root.opens) { root.open(); } }
     touch := TouchArea {
-        enabled: root.opens;
+        enabled: root.opens || r.waits;
         mouse-cursor: root.opens ? pointer : default;
-        clicked => { root.open(); }
+        clicked => { if (root.opens) { root.open(); } }
     }
     for p in r.rail: Rectangle {
         property <length> line-x: 32px + p.lane * 6.6px;
@@ -113,6 +117,14 @@ component Item inherits Rectangle {
             overflow: elide;
         }
     }
+    // Only under the pointer or with the keyboard on it, since it is seldom wanted.
+    if r.waits: Button {
+        opacity: touch.has-hover || self.noticed ? 1 : 0;
+        width: self.preferred-width;
+        x: parent.width - self.width - 16px;
+        text: "Start now";
+        clicked => { root.early(); }
+    }
 }
 
 export component PlanPanel inherits Rectangle {
@@ -127,6 +139,7 @@ export component PlanPanel inherits Rectangle {
     // The go, when the plan waits for it.
     in property <NeedView> go;
     callback open(session: string);
+    callback early(key: string);
     callback submit(id: string);
     callback write(id: string, question: int, text: string);
     background: Look.side;
@@ -174,7 +187,7 @@ export component PlanPanel inherits Rectangle {
                     }
                 }
                 if root.items.length > 0: Rectangle { height: 6.6px; }
-                for r in root.items: Item { r: r; text-x: root.numbered ? 114px : 59.4px; open => { root.open(r.session); } }
+                for r in root.items: Item { r: r; text-x: root.numbered ? 114px : 59.4px; open => { root.open(r.session); } early => { root.early(r.key); } }
                 if root.items.length > 0: Rectangle { height: 6.6px; }
                 if root.others.length > 0: Rectangle { height: 1px; background: Look.line; }
                 if root.others.length > 0: VerticalLayout {

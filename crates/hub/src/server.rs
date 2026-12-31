@@ -40,7 +40,8 @@ struct Connection {
 type Out = SyncSender<Option<String>>;
 
 impl Server {
-    pub fn start(config: Config) -> Result<Self, StartError> {
+    /// `version` is what windows hear that this hub is.
+    pub fn start(config: Config, version: &'static str) -> Result<Self, StartError> {
         let address_file = config.data.join(ADDRESS_FILE);
         let hub = Arc::new(Hub::start(config)?);
         let listener = TcpListener::bind("127.0.0.1:0").map_err(StartError::Io)?;
@@ -66,7 +67,7 @@ impl Server {
                 std::thread::spawn(move || {
                     let id = Uuid::new_v4();
                     // It only fails when the window has gone.
-                    let _ = serve(&hub, socket, &token, &connections, id);
+                    let _ = serve(&hub, socket, &token, &connections, id, version);
                     if let Some(c) = connections.lock().unwrap().remove(&id) {
                         let _ = c.socket.shutdown(Shutdown::Both);
                     }
@@ -111,6 +112,7 @@ fn serve(
     token: &str,
     connections: &Connections,
     id: Uuid,
+    version: &str,
 ) -> std::io::Result<()> {
     let mut lines = BufReader::new(socket.try_clone()?);
     lines.get_ref().set_read_timeout(Some(TIME_TO_GREET))?;
@@ -141,7 +143,7 @@ fn serve(
         // Neither side should go on believing in half a connection.
         let _ = socket.shutdown(Shutdown::Both);
     });
-    tell(&out, &FromHub::Hello(env!("CARGO_PKG_VERSION").into()));
+    tell(&out, &FromHub::Hello(version.into()));
     let updates = out.clone();
     hub.subscribe(move |u| {
         let taken = tell(&updates, &FromHub::Update(u.clone()));

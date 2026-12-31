@@ -22,18 +22,22 @@ pub struct Row {
     /// It waits for a decision.
     pub held: bool,
     pub skipped: bool,
+    /// Only for others to be finished, so the person can have it start anyway.
+    pub waits: bool,
+    /// Its key in the plan.
+    pub key: String,
     /// Empty when no session works on it.
     pub session: String,
     pub rail: Vec<RailPart>,
 }
 
-/// `worker` finds the session for an item's key.
-pub fn rows(plan: &Plan, worker: impl Fn(&str) -> Option<Worker>) -> Vec<Row> {
+/// `worker` finds the session for an item's key, and `finished` says whether others can build on it.
+pub fn rows(
+    plan: &Plan,
+    worker: impl Fn(&str) -> Option<Worker>,
+    finished: impl Fn(&str) -> bool,
+) -> Vec<Row> {
     let workers: Vec<_> = plan.items.iter().map(|i| worker(&i.key())).collect();
-    let is_done = |at: usize| {
-        let light = workers[at].as_ref().map(|w| w.light);
-        light == Some(Light::Done)
-    };
     let place = |key: &str| plan.items.iter().position(|i| i.key() == key);
     let one = |(at, i): (usize, &Item)| {
         // The column with the numbers has no room for it.
@@ -45,6 +49,7 @@ pub fn rows(plan: &Plan, worker: impl Fn(&str) -> Option<Worker>) -> Vec<Row> {
             number: number(i).unwrap_or_default(),
             title: i.title.clone(),
             skipped: i.start == Start::Skip,
+            key: i.key(),
             ..Row::default()
         };
         if let Some(w) = &workers[at] {
@@ -62,12 +67,8 @@ pub fn rows(plan: &Plan, worker: impl Fn(&str) -> Option<Worker>) -> Vec<Row> {
                 ..row
             };
         }
-        let left: Vec<_> = i
-            .after
-            .iter()
-            .filter(|a| place(a).is_none_or(|p| !is_done(p)))
-            .map(|a| short(plan, a))
-            .collect();
+        let left = plan.waits_for(i, &finished);
+        let left: Vec<_> = left.into_iter().map(|a| short(plan, a)).collect();
         let (held, skipped) = (i.start == Start::Hold, i.start == Start::Skip);
         let mut about = match i.start {
             Start::Skip => "Skipped".to_string(),
@@ -95,6 +96,7 @@ pub fn rows(plan: &Plan, worker: impl Fn(&str) -> Option<Worker>) -> Vec<Row> {
         Row {
             about: repo(&about),
             held,
+            waits: !held && !skipped && !left.is_empty() && plan.gate.is_none(),
             ..row
         }
     };
@@ -124,7 +126,7 @@ pub fn rows(plan: &Plan, worker: impl Fn(&str) -> Option<Worker>) -> Vec<Row> {
                 up: at > top,
                 down: at < end,
                 stub: at == top || at == end,
-                met: is_done(from),
+                met: finished(&plan.items[from].key()),
                 proposed,
             });
         }
@@ -198,6 +200,8 @@ pub fn model(rows: &[Row]) -> ModelRc<PlanRow> {
         light: r.light,
         held: r.held,
         skipped: r.skipped,
+        waits: r.waits,
+        key: r.key.as_str().into(),
         session: r.session.as_str().into(),
         rail: ModelRc::new(VecModel::from(r.rail.clone())),
     };
@@ -238,7 +242,10 @@ mod tests {
         ]);
         let plan = plan(items, json!(["Q?"]));
         let about = |p: &Plan, w: fn(&str) -> Option<Worker>| -> Vec<String> {
-            rows(p, w).into_iter().map(|r| r.about).collect()
+            rows(p, w, |key| w(key).is_some())
+                .into_iter()
+                .map(|r| r.about)
+                .collect()
         };
         assert_eq!(
             about(&plan, |_| None),
@@ -255,9 +262,11 @@ mod tests {
             about(&going, done),
             ["Done: ok", "Next", "After #2", "On hold", "Not ours"]
         );
-        let rows = rows(&going, done);
+        let rows = rows(&going, done, |key| key == "a#1");
         assert_eq!(rows[0].session, "s1");
         assert_eq!(tally(&rows), "1 of 4 done");
+        let waits: Vec<bool> = rows.iter().map(|r| r.waits).collect();
+        assert_eq!(waits, [false, false, true, false, false]);
         let over = Plan {
             over: true,
             ..going
@@ -279,7 +288,7 @@ mod tests {
             ]),
             json!([]),
         );
-        let got = rows(&one, |_| None);
+        let got = rows(&one, |_| None, |_| false);
         assert_eq!(got[0].number, "");
         assert_eq!(got[2].number, "#7");
         assert_eq!(got[1].about, "After Remove the checks, #7");
@@ -294,7 +303,7 @@ mod tests {
             ]),
             json!([]),
         );
-        let got = rows(&two, |_| None);
+        let got = rows(&two, |_| None, |_| false);
         assert_eq!((&*got[1].number, &*got[1].about), ("#7", "b: After a#7"));
     }
 
@@ -312,7 +321,7 @@ mod tests {
             item(3, "later", &["1"]),
             item(4, "later", &["2"])
         ]);
-        let rows = rows(&plan(items, json!([])), done);
+        let rows = rows(&plan(items, json!([])), done, |key| key == "a#1");
         assert_eq!(lanes(&rows), 2);
         let second = &rows[1].rail;
         assert_eq!(second.len(), 2);
@@ -324,6 +333,9 @@ mod tests {
             item(2, "later", &["1"]),
             item(3, "later", &["2"])
         ]);
-        assert_eq!(lanes(&super::rows(&plan(items, json!([])), done)), 1);
+        assert_eq!(
+            lanes(&super::rows(&plan(items, json!([])), done, |key| key == "a#1")),
+            1
+        );
     }
 }

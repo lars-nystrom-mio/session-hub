@@ -48,6 +48,9 @@ pub struct Item {
     /// The person hasn't agreed to the order in `after`.
     #[serde(default)]
     pub proposed: bool,
+    /// The person has decided that it starts without waiting for those.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub early: bool,
     /// Why it is held or skipped.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
@@ -79,6 +82,33 @@ impl Item {
 impl Plan {
     pub fn item(&self, key: &str) -> Option<&Item> {
         self.items.iter().find(|i| i.key() == key)
+    }
+
+    /// The keys of what an item still has to wait for. What is skipped is never finished, so nothing waits for it.
+    pub fn waits_for<'a>(
+        &'a self,
+        item: &'a Item,
+        finished: impl Fn(&str) -> bool,
+    ) -> Vec<&'a str> {
+        let skipped = |key: &str| self.item(key).is_some_and(|i| i.start == Start::Skip);
+        let after = item.after.iter().map(String::as_str);
+        after
+            .filter(|a| !item.early && !skipped(a) && !finished(a))
+            .collect()
+    }
+
+    /// An item that waits for itself by way of others, so that none of them could ever start.
+    fn circle(&self) -> Option<&Item> {
+        // Take away what waits for nothing that is left, until nothing changes.
+        let mut left: Vec<&Item> = self.items.iter().collect();
+        loop {
+            let before = left.len();
+            let keys: Vec<String> = left.iter().map(|i| i.key()).collect();
+            left.retain(|i| i.after.iter().any(|a| keys.contains(a)));
+            if left.len() == before {
+                return left.first().copied();
+            }
+        }
     }
 
     /// The item that a session's name points out: `remove-checks` for one with that id, and `12-gift-cards` for number
@@ -129,6 +159,7 @@ impl Plan {
                 start,
                 after,
                 proposed: v["proposed"] == true,
+                early: false,
                 reason: line(&v["reason"], 300),
                 question,
                 repo,
@@ -158,6 +189,12 @@ impl Plan {
                 }
             }
         }
+        if let Some(item) = plan.circle() {
+            return Err(format!(
+                "{} waits for itself by way of others in the plan.",
+                item.key()
+            ));
+        }
         if input["waiting_for_go"] == true || !questions.is_empty() {
             plan.gate = Some(Gate {
                 questions,
@@ -186,6 +223,21 @@ mod tests {
         assert_eq!(plan.items[1].after, ["shop#12"]);
         assert_eq!(plan.items[2].after, ["stock#12"]);
         assert_eq!(plan.gate, None);
+    }
+
+    #[test]
+    fn an_item_waits_for_what_is_not_finished() {
+        let item = |id: u32, start: &str, after: &[&str]| json!({"repo":"a","id":id,"title":"t","start":start,"after":after});
+        let mut plan = Plan::read(&json!({"items":[
+            item(1, "now", &[]), item(2, "skip", &[]), item(3, "now", &[]), item(4, "later", &["1", "2", "3"])]}))
+        .unwrap();
+        let left = |p: &Plan| -> Vec<String> {
+            let all = p.waits_for(&p.items[3], |key| key == "a#1");
+            all.into_iter().map(Into::into).collect()
+        };
+        assert_eq!(left(&plan), ["a#3"]);
+        plan.items[3].early = true;
+        assert!(left(&plan).is_empty());
     }
 
     #[test]
@@ -224,6 +276,12 @@ mod tests {
         assert!(wrong(json!([item(json!({"start":"soon"}))])).contains("now, later"));
         assert!(wrong(json!([item(json!({})), item(json!({}))])).contains("twice"));
         assert!(wrong(json!([item(json!({"after":["2"]}))])).contains("a#2"));
+        let circle = [
+            json!({"after":["2"]}),
+            json!({"id":"2","after":["3"]}),
+            json!({"id":"3","after":["2"]}),
+        ];
+        assert!(wrong(circle.map(item).into_iter().collect()).contains("waits for itself"));
         assert!(wrong(json!([item(json!({"question":1}))])).contains("question"));
         assert!(wrong(json!([item(json!({"repo":""}))])).contains("needs a repo"));
     }

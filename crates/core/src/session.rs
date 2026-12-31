@@ -4,6 +4,7 @@ use crate::commands::Command;
 use crate::conversation::Item;
 use crate::notes::Note;
 use crate::plan::Plan;
+use crate::pull::{Pull, PullState};
 use crate::settings::{Settings, Told};
 use crate::steps::Step;
 use serde::{Deserialize, Serialize};
@@ -105,6 +106,9 @@ pub struct Session {
     /// The last thing it reported to its orchestrator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<Reported>,
+    /// The last pull request that it reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<Pull>,
     /// An orchestrator's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<Plan>,
@@ -148,11 +152,20 @@ pub struct Earlier {
     pub to: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Reported {
     /// `DONE`, `QUESTION` and so on.
     pub kind: String,
     pub summary: String,
+    /// The beginning of what it said besides that, when the person has to decide on it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub details: String,
+    /// Seconds since 1970. 0 for what an earlier hub kept.
+    #[serde(default)]
+    pub at: u64,
+    /// The person has taken it off the list of what needs them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seen: bool,
 }
 
 /// A permission request, or a question when the tool is `AskUserQuestion`.
@@ -173,6 +186,43 @@ impl Need {
     }
 }
 
+impl Session {
+    /// What it was started for is there to build on: its pull request is merged, or it says that it is done and nothing
+    /// is known of a pull request.
+    pub fn is_finished(&self) -> bool {
+        match self.pull.as_ref().and_then(|p| p.state) {
+            Some(state) => state == PullState::Merged,
+            None => self.reported.as_ref().is_some_and(|r| r.kind == "DONE"),
+        }
+    }
+
+    /// Writing to it is better than starting another for the same work.
+    pub fn can_go_on(&self) -> bool {
+        let closed = self.pull.as_ref().is_some_and(Pull::is_over);
+        let parked = self.reported.as_ref().is_some_and(|r| r.kind == "PARKED");
+        !closed && !parked && !self.is_finished()
+    }
+
+    /// The report with which it waits for the person's decision, such as to merge its pull request.
+    pub fn review(&self) -> Option<&Reported> {
+        let resting = matches!(self.state, State::Idle | State::Stopped);
+        let over = self.pull.as_ref().is_some_and(Pull::is_over);
+        let waits = |r: &&Reported| r.kind == "IN_REVIEW" && !r.seen && resting && !over;
+        self.reported.as_ref().filter(waits)
+    }
+}
+
+/// Whether an item in a plan is finished, from the sessions that work on it. An exploration only tells when nothing is
+/// being built.
+pub fn is_finished<'a>(sessions: impl Iterator<Item = &'a Session>, item: &str) -> bool {
+    let all: Vec<_> = sessions
+        .filter(|s| s.item.as_deref() == Some(item))
+        .collect();
+    let built = all.iter().any(|s| s.role == Role::Delivery);
+    let mut tell = all.iter().filter(|s| !built || s.role == Role::Delivery);
+    tell.any(|s| s.is_finished())
+}
+
 /// What the hub tells a window. Applied in order they give the hub's own view.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "update", rename_all = "lowercase")]
@@ -183,6 +233,8 @@ pub enum Update {
         items: Vec<Item>,
         live: String,
     },
+    /// That was every session. A window hears it once each time it connects, and any that comes later is new.
+    All,
     /// Something other than the conversation changed.
     Changed { session: Session },
     /// More of a conversation. The live text is part of it now, so it starts over from nothing.

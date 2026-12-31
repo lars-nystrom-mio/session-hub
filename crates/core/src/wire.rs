@@ -1,7 +1,10 @@
 //! What the window and the hub say to each other: one JSON object per line, over a local socket.
 //!
-//! The window's first line is the token from `hub.json`. The hub answers `Hello`, then sends every session whole and
-//! every change after that. Each request gets a reply with its number.
+//! The window's first line is the token from `hub.json`. The hub answers `Hello`, then sends every session whole, says
+//! that it was `All`, and sends every change after that. Each request gets a reply with its number.
+//!
+//! The two may be of different versions for a while. Each leaves out what it doesn't understand, so something new must
+//! not be needed by the other end.
 use crate::notes::Note;
 use crate::session::{Role, Setup, Update};
 use crate::settings::Settings;
@@ -50,6 +53,9 @@ pub enum Request {
         session: String,
         need: String,
         answer: Answer,
+        /// As in `Send`. Only questions take them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<String>,
     },
     /// Change what a session runs with, also in the middle of a turn. Sessions that an orchestrator has started
     /// already keep theirs.
@@ -67,13 +73,24 @@ pub enum Request {
     Go {
         session: String,
         answers: Vec<String>,
+        /// As in `Send`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<String>,
     },
+    /// Start an item in an orchestrator's plan without waiting for the ones before it.
+    Early { session: String, item: String },
+    /// The person needs no reminder of what the session waits for them to decide.
+    Seen { session: String },
+    /// The person looks at what needs them, so ask now what has become of the pull requests.
+    Look,
     /// Write, change or remove one of an orchestrator's notes. `n` 0 is a new one, and no text removes it.
     Note { session: String, note: Note },
     /// After `/clear` in an orchestrator: start afresh with the notes as they are, or keep going.
     Afresh { session: String, go: bool },
     /// The reply is what was said in an earlier conversation, as JSON. Not `n`, which is the request's own number.
     Earlier { session: String, which: u32 },
+    /// Search an orchestrator's earlier conversations. The reply is what was `Found`, as JSON.
+    Search { session: String, words: String },
     /// End an orchestrator with its sessions and set it aside, or take it back.
     #[serde(rename = "put away")]
     PutAway { session: String, away: bool },
@@ -152,10 +169,15 @@ mod tests {
                 session: "s".into(),
                 need: "n".into(),
                 answer: Answer::Choose([("Which?".into(), "A, B".into())].into()),
+                pictures: vec!["0a.png".into()],
             },
             Request::Earlier {
                 session: "s".into(),
                 which: 1,
+            },
+            Request::Search {
+                session: "s".into(),
+                words: "två ord".into(),
             },
             Request::Create(NewSession {
                 name: "n".into(),
@@ -177,6 +199,7 @@ mod tests {
         }
         for reply in [
             FromHub::Hello("0.1.0".into()),
+            FromHub::Update(Update::All),
             FromHub::Reply(1, Ok(None)),
             FromHub::Reply(2, Err("no".into())),
         ] {

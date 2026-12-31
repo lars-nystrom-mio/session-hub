@@ -26,12 +26,18 @@ serde_json = "1"
 slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-path", "unstable-fontique-012"] }
 slint-build = "1.19"
 tiny_http = "0.12"
+version = { path = "crates/version" }
 uuid = { version = "1", features = ["v4"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 winresource = { version = "0.1", default-features = false }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Without this the window takes seconds to draw a large picture, for tools/look.mjs.
+[profile.dev.package]
+i-slint-core.opt-level = 2
+i-slint-renderer-software.opt-level = 2
 
 [profile.release]
 opt-level = "s"
