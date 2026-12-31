@@ -19,9 +19,18 @@ const program = join(root, "target/debug", windows ? "session-hub.exe" : "sessio
 const all = readdirSync(design).filter((f) => f.endsWith(".html")).map((f) => f.slice(0, -5));
 const states = process.argv.length > 2 ? process.argv.slice(2) : all;
 
-// The size in crates/app/src/picture.rs, and the layout's own numbers at 110%.
-const [width, height, scale, zoom] = [1820, 1000, 2, 1.1];
-const parts = { list: [0, 0, 321, 1000], heading: [321, 0, 1499, 62], conversation: [321, 62, 1037, 838], "message box": [321, 900, 1037, 100], plan: [1358, 62, 462, 938] };
+// The window is twice as sharp, and the layout is drawn at 110%.
+const [scale, zoom] = [2, 1.1];
+const partsOf = (width, height) => {
+  const middle = width - 321 - 462;
+  return {
+    list: [0, 0, 321, height],
+    heading: [321, 0, width - 321, 62],
+    conversation: [321, 62, middle, height - 162],
+    "message box": [321, height - 100, middle, 100],
+    plan: [width - 462, 62, 462, height - 62],
+  };
+};
 
 if (!windows && !execFileSync("fc-list", { encoding: "utf8" }).includes("Selawik")) {
   console.error("The font Selawik is missing, so the widths would say nothing.");
@@ -41,17 +50,23 @@ function drawWindow(state) {
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const browser = await chromium.launch(windows ? { channel: "msedge" } : {});
-const drawn = states.map(drawWindow);
-const page = await browser.newPage({ viewport: { width: Math.round(width / zoom), height: Math.round(height / zoom) }, deviceScaleFactor: scale * zoom });
+await Promise.all(states.map(drawWindow));
+const page = await browser.newPage({ deviceScaleFactor: scale * zoom });
+const sizes = {};
 for (const state of states) {
+  // Windows may make the window smaller than it asks to be, where the screen is small. The layout follows it.
+  const bmp = readFileSync(join(out, `${state}-window.bmp`));
+  const [width, height] = [bmp.readInt32LE(18), Math.abs(bmp.readInt32LE(22))].map((n) => Math.round(n / scale));
+  sizes[state] = [width, height];
+  await page.setViewportSize({ width: Math.round(width / zoom), height: Math.round(height / zoom) });
   await page.goto(pathToFileURL(join(design, `${state}.html`)).href);
   await page.screenshot({ path: join(out, `${state}-layout.png`) });
 }
-await Promise.all(drawn);
 
-const compare = await browser.newPage({ viewport: { width, height: 100 } });
+const compare = await browser.newPage({ viewport: { width: 800, height: 100 } });
 const data = (file, type) => `data:image/${type};base64,${readFileSync(join(out, file)).toString("base64")}`;
 for (const state of states) {
+  const [width, height] = sizes[state];
   const [figures, pictures] = await compare.evaluate(
     async ({ sources, width, height, parts }) => {
       const load = async (src) => {
@@ -93,10 +108,10 @@ for (const state of states) {
       });
       return [figures, { both, differs }];
     },
-    { sources: [data(`${state}-layout.png`, "png"), data(`${state}-window.bmp`, "bmp")], width, height, parts },
+    { sources: [data(`${state}-layout.png`, "png"), data(`${state}-window.bmp`, "bmp")], width, height, parts: partsOf(width, height) },
   );
   for (const [name, picture] of Object.entries(pictures)) writeFileSync(join(out, `${state}-${name}.png`), Buffer.from(picture, "base64"));
-  console.log(state.padEnd(14), Object.entries(figures).map(([k, v]) => `${k} ${v}`).join(", "));
+  console.log(state.padEnd(14), `${width}x${height}`, Object.entries(figures).map(([k, v]) => `${k} ${v}`).join(", "));
 }
 await browser.close();
 console.log(`The pictures are in ${out}`);

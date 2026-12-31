@@ -185,6 +185,13 @@ pub fn layout() -> Vec<Sample> {
     ] {
         all.push(one(name, Exploration, Some(upgrade), Working, ""));
     }
+    // The same at any time of day, or a picture taken just after midnight has a line with the date.
+    let today = chrono::Local::now().date_naive().and_hms_opt(14, 20, 0);
+    let end = today.and_then(|t| t.and_local_timezone(chrono::Local).earliest());
+    let end = end.map_or(0, |t| t.timestamp().unsigned_abs());
+    for s in &mut all {
+        s.items = dated(std::mem::take(&mut s.items), end);
+    }
     all
 }
 
@@ -296,11 +303,10 @@ fn bug_batch() -> Vec<Item> {
     v
 }
 
-/// Make the conversation end a while ago. The person came back to it the day after they began.
-fn dated(mut items: Vec<Item>) -> Vec<Item> {
+/// Make the conversation end at this time. The person came back to it the day after they began.
+fn dated(mut items: Vec<Item>, end: u64) -> Vec<Item> {
     const DAY: u64 = 24 * 3600;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let mut at = now.map_or(0, |d| d.as_secs()).saturating_sub(300);
+    let mut at = end;
     let mut nights = 1;
     for (n, i) in items.iter_mut().enumerate().rev() {
         i.at = at;
@@ -319,7 +325,8 @@ fn dated(mut items: Vec<Item>) -> Vec<Item> {
 }
 
 fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec<Item>) -> Sample {
-    let items = dated(items);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let items = dated(items, now.map_or(0, |d| d.as_secs()).saturating_sub(300));
     let session = Session {
         // The name does as id here.
         id: name.into(),
