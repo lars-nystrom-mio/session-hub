@@ -97,6 +97,8 @@ impl Window {
                     | Update::Commands { .. }
                     | Update::Account { .. }
                     | Update::Settings { .. }
+                    | Update::Removed { .. }
+                    | Update::Archived { .. }
                     | Update::Slack { .. }
                     | Update::Ending,
                 ) => {}

@@ -23,7 +23,7 @@ use hub_core::conversation::{Item, Kind};
 use hub_core::notes::Note;
 use hub_core::pull::Pull;
 use hub_core::search::Found;
-use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update, is_finished};
+use hub_core::session::{Archived, Mode, Need, Role, Session, Setup, State, Update, is_finished};
 use hub_core::settings::{ForNew, Settings, Told};
 use hub_core::slack::{Going, How, Keys, NEW_APP};
 use hub_core::steps::{now, progress};
@@ -45,6 +45,8 @@ thread_local! {
 
 /// Stands for all orchestrators that are put away.
 const PUT_AWAY: &str = "put away";
+/// And for those in zip files.
+const ARCHIVED: &str = "archived";
 
 /// Stands for an orchestrator's sessions that are done.
 fn done_under(orchestrator: &str) -> String {
@@ -56,6 +58,7 @@ pub struct Window {
     ask: Rc<Ask>,
     /// In the hub's order, which is the oldest first.
     entries: Vec<Entry>,
+    archived: Vec<Archived>,
     /// The id of the session whose conversation is shown.
     selected: String,
     /// The sessions that were shown last, the newest first.
@@ -72,8 +75,8 @@ pub struct Window {
     to_save: slint::Timer,
     /// Runs while something waits for the person, to show for how long.
     waits: slint::Timer,
-    /// What the person has folded or opened in the list. Orchestrators are open from the start, while `PUT_AWAY` and
-    /// `done_under` are folded.
+    /// What the person has folded or opened in the list. Orchestrators are open from the start, while `PUT_AWAY`,
+    /// `ARCHIVED` and `done_under` are folded.
     turned: HashSet<String>,
     list: Rc<VecModel<SessionRow>>,
     account: Account,
@@ -143,6 +146,7 @@ impl Window {
             app: app.as_weak(),
             ask: Rc::new(ask),
             entries: vec![],
+            archived: vec![],
             selected: String::new(),
             recent: vec![],
             drafts: kept.drafts.clone(),
@@ -257,6 +261,14 @@ impl Window {
                 w.request(Request::PutAway { session, away }, Window::done);
             });
         });
+        app.on_archive(|id| {
+            let session = id.into();
+            with(|w| w.request(Request::Archive { session }, Window::done));
+        });
+        app.on_bring_back(|file| {
+            let file = file.into();
+            with(|w| w.request(Request::BringBack { file }, Window::done));
+        });
         let pasting = app.global::<Pasting>();
         pasting.on_paste(|place| with(|w| w.paste(&place)));
         pasting.on_remove(|place, n| with(|w| w.remove_picture(&place, n as usize)));
@@ -361,6 +373,7 @@ impl Window {
                 app.set_hub_build(if other { hub } else { String::new() }.into());
                 // What is shown stays until the hub has sent it again.
                 self.entries.clear();
+                self.archived.clear();
                 self.show_list();
                 // It takes the hub no time to send them all, and an older one doesn't say when it has.
                 slint::Timer::single_shot(Duration::from_millis(300), || {
@@ -402,6 +415,11 @@ impl Window {
             Update::Conversation { id, items, live } => self.take(&id, items, &live),
             // Only modules need to know. See `modules.rs`.
             Update::All => {}
+            Update::Removed { ids } => self.remove(&ids),
+            Update::Archived { all } => {
+                self.archived = all;
+                self.show_list();
+            }
             Update::Changed { session } => {
                 let id = session.id.clone();
                 let Some(at) = self.find(&id) else { return };
@@ -465,6 +483,21 @@ impl Window {
                 self.show_menu();
             }
         }
+    }
+
+    /// Sessions are gone. What was written to them is kept, since they can come back.
+    fn remove(&mut self, ids: &[String]) {
+        self.entries.retain(|e| !ids.contains(&e.session.id));
+        self.recent.retain(|r| !ids.contains(r));
+        if ids.contains(&self.selected) {
+            let tops = self.entries.iter().filter(|e| e.session.parent.is_none());
+            let next = tops.min_by_key(|e| e.session.put_away);
+            match next.map(|e| e.session.id.clone()) {
+                Some(next) => self.choose(&next),
+                None => self.begin_new(),
+            }
+        }
+        self.show_list();
     }
 
     fn show_account(&self) {
@@ -1310,7 +1343,8 @@ impl Window {
 
     /// The list on the left.
     fn show_rows(&self) {
-        let rows = list(&self.entries, &self.turned, &self.selected);
+        let mut rows = list(&self.entries, &self.turned, &self.selected);
+        rows.extend(list_archived(&self.archived, &self.turned, seconds()));
         // Only what differs, so that the list isn't drawn again for every change in some conversation.
         for (at, row) in rows.iter().enumerate() {
             match self.list.row_data(at) {
@@ -1771,6 +1805,39 @@ fn list(entries: &[Entry], turned: &HashSet<String>, selected: &str) -> Vec<Sess
     rows
 }
 
+/// Those in zip files, below all others.
+fn list_archived(all: &[Archived], turned: &HashSet<String>, now: u64) -> Vec<SessionRow> {
+    if all.is_empty() {
+        return vec![];
+    }
+    let is_folded = !turned.contains(ARCHIVED);
+    let mut rows = vec![SessionRow {
+        id: ARCHIVED.into(),
+        name: format!("Archived ({})", all.len()).into(),
+        heading: true,
+        can_fold: true,
+        folded: is_folded,
+        ..Default::default()
+    }];
+    let row = |a: &Archived| SessionRow {
+        id: a.file.as_str().into(),
+        name: a.name.as_str().into(),
+        about: words::of_archived(a, now).into(),
+        light: if a.problem.is_empty() {
+            Light::Off
+        } else {
+            Light::Failed
+        },
+        archived: true,
+        busy: a.busy,
+        ..Default::default()
+    };
+    if !is_folded {
+        rows.extend(all.iter().map(row));
+    }
+    rows
+}
+
 fn part_of_list(
     entries: &[Entry],
     turned: &HashSet<String>,
@@ -2128,6 +2195,36 @@ mod tests {
             format!("{at} · c3f822c, changed")
         );
         assert_eq!(build_in_words("0.1.0"), "version 0.1.0");
+    }
+
+    #[test]
+    fn what_is_archived_is_folded_and_says_how_it_is() {
+        let mut turned = HashSet::new();
+        assert!(list_archived(&[], &turned, 0).is_empty());
+        let mut a = Archived {
+            file: "Kassan 1.zip".into(),
+            name: "Kassan".into(),
+            at: 1_798_709_063,
+            sessions: 3,
+            bytes: 2_600_000,
+            busy: false,
+            problem: String::new(),
+        };
+        let rows = list_archived(std::slice::from_ref(&a), &turned, a.at);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Archived (1)");
+        turned.insert(ARCHIVED.to_string());
+        let mut about = |change: fn(&mut Archived)| {
+            change(&mut a);
+            let rows = list_archived(std::slice::from_ref(&a), &turned, a.at);
+            assert_eq!(rows[1].id, "Kassan 1.zip");
+            rows[1].about.to_string()
+        };
+        assert_eq!(about(|_| ()), "31 December, 2.6 MB");
+        assert_eq!(about(|a| a.busy = true), "Is brought back");
+        assert_eq!(about(|a| a.bytes = 0), "Is being archived");
+        let failed = |a: &mut Archived| (a.busy, a.problem) = (false, "The disk is full".into());
+        assert_eq!(about(failed), "Not brought back: The disk is full");
     }
 
     #[test]

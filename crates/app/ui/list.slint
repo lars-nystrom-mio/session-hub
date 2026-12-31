@@ -17,6 +17,10 @@ export struct SessionRow {
     heading: bool,
     // An orchestrator that is put away.
     away: bool,
+    // One in a zip file. Its id is the file's name.
+    archived: bool,
+    // It is being packed or brought back.
+    busy: bool,
     can-fold: bool,
     folded: bool,
 }
@@ -66,11 +70,13 @@ component Row inherits Rectangle {
     callback choose();
     callback fold();
     callback set-put-away(bool);
-    property <bool> has-menu: !s.child && !s.heading;
+    callback archive();
+    callback bring-back();
+    property <bool> has-menu: !s.child && !s.heading && !s.busy;
     height: s.child && s.heading ? 37px : s.child ? 52px : 65px;
     accessible-role: button;
     accessible-label: s.name + ", " + s.about;
-    accessible-action-default => { if (s.heading) { root.fold(); } else { root.choose(); } }
+    accessible-action-default => { if (s.heading) { root.fold(); } else if (!s.archived) { root.choose(); } }
 
     if !s.child && s.can-fold: Rectangle {
         x: 9px;
@@ -91,8 +97,8 @@ component Row inherits Rectangle {
         width: parent.width - self.x - 9px;
         height: parent.height - self.y;
         border-radius: 6.6px;
-        background: root.selected ? Look.selected : touch.has-hover ? Look.hover : transparent;
-        touch := TouchArea { mouse-cursor: pointer; clicked => { if (s.heading) { root.fold(); } else { root.choose(); } } }
+        background: root.selected ? Look.selected : touch.has-hover && !s.archived ? Look.hover : transparent;
+        touch := TouchArea { mouse-cursor: s.archived ? default : pointer; clicked => { if (s.heading) { root.fold(); } else if (!s.archived) { root.choose(); } } }
         if s.child && s.heading: Chevron { x: 37px; open: !s.folded; }
         if s.child && !s.heading && !Slots.marks: Dot { x: 37px; y: 13px; light: s.light; }
         if s.child && !s.heading && Slots.marks: Rectangle {
@@ -108,7 +114,7 @@ component Row inherits Rectangle {
             spacing: 2px;
             Text {
                 text: s.name;
-                color: s.heading ? Look.dim : Look.text;
+                color: s.heading || s.archived ? Look.dim : Look.text;
                 font-size: Look.size;
                 font-weight: s.child ? 400 : 600;
                 overflow: elide;
@@ -123,9 +129,17 @@ component Row inherits Rectangle {
         }
         if root.has-menu: menu := ContextMenuArea {
             Menu {
-                MenuItem {
+                if s.archived: MenuItem {
+                    title: "Bring back";
+                    activated => { root.bring-back(); }
+                }
+                if !s.archived: MenuItem {
                     title: s.away ? "Take back" : "Put away and end its sessions";
                     activated => { root.set-put-away(!s.away); }
+                }
+                if s.away: MenuItem {
+                    title: "Archive in a zip file";
+                    activated => { root.archive(); }
                 }
             }
             more := More {
@@ -177,6 +191,8 @@ export component SessionList inherits Rectangle {
     callback choose(id: string);
     callback fold(id: string);
     callback set-put-away(id: string, away: bool);
+    callback archive(id: string);
+    callback bring-back(file: string);
     callback new();
     in property <string> account;
     in property <string> signed-in-as;
@@ -221,6 +237,8 @@ export component SessionList inherits Rectangle {
                 choose => { root.choose(s.id); }
                 fold => { root.fold(s.id); }
                 set-put-away(away) => { root.set-put-away(s.id, away); }
+                archive => { root.archive(s.id); }
+                bring-back => { root.bring-back(s.id); }
             }
         }
         Rectangle {

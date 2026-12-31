@@ -97,6 +97,12 @@ pub enum Request {
     /// End an orchestrator with its sessions and set it aside, or take it back.
     #[serde(rename = "put away")]
     PutAway { session: String, away: bool },
+    /// Move an orchestrator that is put away into a zip file, with its sessions. The reply only means that it has
+    /// begun, since it can take a while.
+    Archive { session: String },
+    /// Take an orchestrator out of its file again. The same goes for the reply.
+    #[serde(rename = "bring back")]
+    BringBack { file: String },
     /// Stop what a session is doing, but keep it running.
     Interrupt { session: String },
     /// End a session's process. The next message starts it again.
@@ -185,6 +191,12 @@ mod tests {
             Request::Earlier {
                 session: "s".into(),
                 which: 1,
+            },
+            Request::Archive {
+                session: "s".into(),
+            },
+            Request::BringBack {
+                file: "å.zip".into(),
             },
             Request::Search {
                 session: "s".into(),

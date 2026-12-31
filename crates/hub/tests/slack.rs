@@ -336,6 +336,38 @@ fn what_is_wrong_is_told_and_a_restart_repeats_nothing() {
     second.wait();
 }
 
+#[test]
+fn what_is_archived_no_longer_waits() {
+    let (folder, slack) = (Folder::new(), stand_in());
+    let hub = hub(&folder, &slack);
+    give_keys(&hub, "xoxb-good", "").unwrap();
+    choose(&hub, How::Notify);
+    let review = json!({"kind":"IN_REVIEW","summary":"Ready"});
+    let start = json!({"name":"x","role":"exploration","brief":format!("call report {review}")});
+    session(&hub, &folder, &format!("call start_session {start}"));
+    slack.next("chat.postMessage");
+    let session = first_session(&hub).id;
+    let away = Request::PutAway {
+        session: session.clone(),
+        away: true,
+    };
+    hub.ask(away).unwrap();
+    // Its sessions take a moment to end.
+    let archive = || {
+        let session = session.clone();
+        hub.ask(Request::Archive { session }).is_ok()
+    };
+    assert!((0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        archive()
+    }));
+    let changed = slack.next("chat.update");
+    assert!(changed["text"].as_str().unwrap().contains("no longer"));
+    slack.is_quiet();
+    hub.ask(Request::Quit).unwrap();
+    hub.wait();
+}
+
 /// Whether Claude has been given this, within a while.
 fn comes_in_a_transcript(folder: &std::path::Path, text: &str) -> bool {
     fn is_in(folder: &std::path::Path, text: &str) -> bool {

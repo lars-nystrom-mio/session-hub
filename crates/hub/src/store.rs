@@ -257,6 +257,10 @@ impl Store {
         self.folder_of(id).join("commands.json")
     }
 
+    pub fn record(&self, id: &str) -> Result<Record, String> {
+        read(&self.folder_of(id).join("session.json"), id)
+    }
+
     /// Every session, oldest first, and what couldn't be read.
     pub fn load(&self) -> (Vec<Record>, Vec<String>) {
         let (mut found, mut problems) = (vec![], vec![]);
@@ -286,7 +290,7 @@ fn replace(path: &Path, what: &impl Serialize) -> io::Result<()> {
     std::fs::rename(new, path)
 }
 
-fn read(path: &Path, id: &str) -> Result<Record, String> {
+pub fn read(path: &Path, id: &str) -> Result<Record, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     // The place in the file is enough. The value could be the person's words.
     let bad = |e: serde_json::Error| format!("not readable at line {}", e.line());

@@ -2,6 +2,7 @@
 //!
 //! Requests from windows, lines from Claude Code and the ends of processes all arrive in the same queue, so nothing
 //! is shared and nothing polls. Whatever takes time, such as waiting for a process to end, happens on other threads.
+use crate::archive::Archive;
 use crate::launch::Launch;
 use crate::log::Log;
 use crate::process::{Output, Process};
@@ -25,7 +26,9 @@ use hub_core::plan::{self, Plan, Start};
 use hub_core::pull::{self, Pull, PullState};
 use hub_core::question::{self, Question};
 use hub_core::search::{Most, before_compact, search};
-use hub_core::session::{self, Earlier, Mode, Need, Reported, Role, Session, Setup, State, Update};
+use hub_core::session::{
+    self, Archived, Earlier, Mode, Need, Reported, Role, Session, Setup, State, Update,
+};
 use hub_core::settings::Settings;
 use hub_core::slack::Going;
 pub use hub_core::steps;
@@ -121,6 +124,10 @@ enum Message {
     Made(String, Answer<Option<Worktree>>),
     /// Whether this session's worktree was removed.
     Removed(String, Answer<bool>),
+    /// The orchestrator with this id is in a file, or could not be put in this one.
+    Packed(String, String, Answer<Archived>),
+    /// These sessions have come out of this file.
+    Unpacked(String, Answer<Vec<String>>),
     /// What has become of these sessions' pull requests.
     Pulls(Vec<(String, String, Answer<PullState>)>),
     /// Whether this session is still open in a terminal, for the window that wants it back.
@@ -175,6 +182,9 @@ impl Hub {
         let mut inner = Inner {
             log: Log::open(&config.data),
             store: Store::new(&config.data),
+            archive: Archive::new(&config.data),
+            archived: vec![],
+            packing: vec![],
             settings: Settings::default(),
             config,
             queue: queue.clone(),
@@ -237,6 +247,11 @@ struct Inner {
     going: Going,
     log: Log,
     store: Store,
+    archive: Archive,
+    /// What is told of it. The files themselves are only opened when the hub starts and when one is brought back.
+    archived: Vec<Archived>,
+    /// Sessions that are being archived. Nobody can reach them meanwhile, so nothing changes behind its back.
+    packing: Vec<Run>,
     config: Config,
     settings: Settings,
     queue: Sender<Message>,
@@ -637,6 +652,7 @@ impl Inner {
                         going: self.going.clone(),
                     })
                     && self.sessions.iter().all(|r| window(&r.whole()))
+                    && (self.archived.is_empty() || window(&self.told_archived()))
                     && window(&Update::All)
                     && commands.all(|c| window(&c))
                     && (!self.quitting || window(&Update::Ending))
@@ -670,6 +686,8 @@ impl Inner {
                     }
                 }
             }
+            Message::Packed(id, file, packed) => self.packed(&id, &file, packed),
+            Message::Unpacked(file, ids) => self.unpacked(&file, ids),
             Message::Pulls(all) => {
                 self.asks_pulls = false;
                 for (id, url, state) in all {
@@ -818,6 +836,11 @@ impl Inner {
                 let at = self.find(&session)?;
                 self.put_away(at, away)?;
             }
+            Request::Archive { session } => {
+                let at = self.find(&session)?;
+                self.pack(at)?;
+            }
+            Request::BringBack { file } => self.bring_back(&file)?,
             Request::Interrupt { session } => {
                 let at = self.find(&session)?;
                 self.interrupt(at);
@@ -889,32 +912,44 @@ impl Inner {
                 .log
                 .note("settings.json can't be used, so the usual ones are"),
         }
-        let (found, problems) = self.store.load();
+        let mut problems = self.archive.recover();
+        let (archived, unread) = self.archive.list();
+        self.archived = archived;
+        if unread > 0 {
+            problems.push(format!("archives that could not be read: {unread}"));
+        }
+        let (found, more) = self.store.load();
+        problems.extend(more);
         for p in problems {
             self.log.note(&p);
         }
-        for mut record in found {
-            record.session.needs.clear();
-            if record.session.state != State::Terminal {
-                record.session.state = State::Stopped;
-            }
-            bring_up_to_date(&mut record);
-            // An earlier hub didn't write it down.
-            record.gate_from = record.gate_from.max(record.transcript_length);
-            let id = &record.session.id;
-            let commands = self.store.commands(id);
-            let last = self.store.last_of(id, 1).first().map(|i| i.kind);
-            self.sessions.push(Run {
-                commands,
-                last,
-                ..Run::new(record)
-            });
+        for record in found {
+            self.take_in(record);
         }
         let n = self.sessions.len();
         self.log.note(&format!("sessions found: {n}"));
         for at in 0..n {
             self.follow_plan(at);
         }
+    }
+
+    /// Have a session that is on disk among the others.
+    fn take_in(&mut self, mut record: Record) {
+        record.session.needs.clear();
+        if record.session.state != State::Terminal {
+            record.session.state = State::Stopped;
+        }
+        bring_up_to_date(&mut record);
+        // An earlier hub didn't write it down.
+        record.gate_from = record.gate_from.max(record.transcript_length);
+        let id = &record.session.id;
+        let commands = self.store.commands(id);
+        let last = self.store.last_of(id, 1).first().map(|i| i.kind);
+        self.sessions.push(Run {
+            commands,
+            last,
+            ..Run::new(record)
+        });
     }
 
     /// Go on with what the last hub's end cut off, so that nobody has to notice and ask.
@@ -1575,6 +1610,150 @@ impl Inner {
             }
         }
         Ok(())
+    }
+
+    /// Move an orchestrator with its sessions into a file.
+    fn pack(&mut self, at: usize) -> Answer<()> {
+        let Session { id, name, .. } = self.sessions[at].record.session.clone();
+        if !self.sessions[at].record.session.put_away {
+            return Err("Only an orchestrator that is put away can be archived.".into());
+        }
+        let mine = |r: &Run| {
+            let s = &r.record.session;
+            s.id == id || s.parent.as_ref() == Some(&id)
+        };
+        let all = self.sessions.iter().filter(|r| mine(r));
+        for r in all {
+            if r.record.session.state == State::Terminal {
+                let name = &r.record.session.name;
+                return Err(format!("{name} is open in a terminal. Take it back first."));
+            }
+            if r.record.session.state != State::Stopped || r.process.is_some() || r.git {
+                return Err("Its sessions are still ending. Try again in a moment.".into());
+            }
+        }
+        self.note(at, "is being archived");
+        let all = std::mem::take(&mut self.sessions);
+        let (mut packing, rest): (Vec<Run>, Vec<Run>) = all.into_iter().partition(mine);
+        self.sessions = rest;
+        packing.sort_by_key(|r| r.record.session.id != id);
+        let ids: Vec<_> = packing
+            .iter()
+            .map(|r| r.record.session.id.clone())
+            .collect();
+        self.packing.extend(packing);
+        self.tell(&Update::Removed { ids: ids.clone() });
+        let (file, when) = (self.archive.name_for(&name, &id), now() / 1_000_000);
+        self.archived.insert(
+            0,
+            Archived {
+                file: file.clone(),
+                name: name.clone(),
+                at: when,
+                sessions: ids.len() - 1,
+                bytes: 0,
+                busy: true,
+                problem: String::new(),
+            },
+        );
+        self.tell(&self.told_archived());
+        let (archive, queue) = (self.archive.clone(), self.queue.clone());
+        std::thread::spawn(move || {
+            let packed = archive.pack(&file, &name, when, &ids);
+            let _ = queue.send(Message::Packed(id, file, packed));
+        });
+        Ok(())
+    }
+
+    fn packed(&mut self, id: &str, file: &str, packed: Answer<Archived>) {
+        let mine = |r: &Run| {
+            let s = &r.record.session;
+            s.id == id || s.parent.as_deref() == Some(id)
+        };
+        let (own, others) = std::mem::take(&mut self.packing)
+            .into_iter()
+            .partition(mine);
+        self.packing = others;
+        match packed {
+            Ok(a) => {
+                self.log.note("an orchestrator is archived");
+                let place = self.archived.iter_mut().find(|a| a.file == file);
+                place.into_iter().for_each(|p| *p = a.clone());
+            }
+            Err(e) => {
+                self.archived.retain(|a| a.file != file);
+                self.come_back(own);
+                if let Ok(at) = self.find(id) {
+                    self.note(at, &format!("could not be archived: {e}"));
+                    let title = "The orchestrator could not be archived";
+                    self.add(at, vec![Item::new(Kind::Error, title, e)]);
+                }
+            }
+        }
+        self.tell(&self.told_archived());
+    }
+
+    /// Have these among the others again.
+    fn come_back(&mut self, runs: Vec<Run>) {
+        let both = |r: &Run| [r.whole(), r.told_commands()];
+        let whole: Vec<_> = runs.iter().flat_map(both).collect();
+        self.sessions.extend(runs);
+        self.sessions.sort_by_key(|r| r.record.created);
+        whole.iter().for_each(|w| self.tell(w));
+    }
+
+    fn bring_back(&mut self, file: &str) -> Answer<()> {
+        let found = self.archived.iter_mut().find(|a| a.file == file);
+        let found = found.ok_or("It isn't in the archive any more.")?;
+        if found.busy {
+            return Ok(()); // asked for twice
+        }
+        (found.busy, found.problem) = (true, String::new());
+        self.tell(&self.told_archived());
+        let (archive, queue, file) = (self.archive.clone(), self.queue.clone(), file.to_string());
+        std::thread::spawn(move || {
+            let ids = archive.unpack(&file);
+            let _ = queue.send(Message::Unpacked(file, ids));
+        });
+        Ok(())
+    }
+
+    fn unpacked(&mut self, file: &str, ids: Answer<Vec<String>>) {
+        match ids {
+            Ok(ids) => {
+                self.archived.retain(|a| a.file != file);
+                let others = self.sessions.len();
+                for id in &ids {
+                    match self.store.record(id) {
+                        Ok(record) => self.take_in(record),
+                        Err(e) => self.log.note(&format!("session {id} was left out: {e}")),
+                    }
+                }
+                let mut back = self.sessions.split_off(others);
+                back.iter_mut()
+                    .for_each(|r| r.record.session.put_away = false);
+                self.come_back(back);
+                if let Some(at) = ids.first().and_then(|id| self.find(id).ok()) {
+                    self.save(at);
+                    self.note(at, "is back from the archive");
+                    self.follow_plan(at);
+                }
+            }
+            Err(e) => {
+                self.log
+                    .note(&format!("an archive could not be brought back: {e}"));
+                let place = self.archived.iter_mut().find(|a| a.file == file);
+                place
+                    .into_iter()
+                    .for_each(|p| (p.busy, p.problem) = (false, e.clone()));
+            }
+        }
+        self.tell(&self.told_archived());
+    }
+
+    fn told_archived(&self) -> Update {
+        let all = self.archived.clone();
+        Update::Archived { all }
     }
 
     fn configure(&mut self, at: usize, setup: Setup, for_sessions: Option<Setup>) -> Answer<()> {

@@ -1,6 +1,7 @@
 //! Tool calls and messages between sessions, said in a few words for the line they fold to.
 use hub_core::conversation::{CUT_OFF, LOST};
 use hub_core::passed;
+use hub_core::session::Archived;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -216,6 +217,19 @@ pub fn of_passed(after: &str) -> String {
     match part.map(|p| first_line(p.trim_start())) {
         Some(quote) => format!("Passed on by the orchestrator, about \"{quote}\""),
         None => "Passed on by the orchestrator".into(),
+    }
+}
+
+/// What stands under the name of an orchestrator in a zip file.
+pub fn of_archived(a: &Archived, now: u64) -> String {
+    match a {
+        a if !a.problem.is_empty() => format!("Not brought back: {}", a.problem),
+        a if a.busy && a.bytes == 0 => "Is being archived".into(),
+        a if a.busy => "Is brought back".into(),
+        a => {
+            let size = a.bytes.max(100_000) as f64 / 1e6;
+            format!("{}, {size:.1} MB", crate::clock::day(a.at, now))
+        }
     }
 }
 

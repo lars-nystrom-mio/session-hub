@@ -98,6 +98,7 @@ pub fn follower(news: &Sender<News>) -> impl FnMut(&Update) -> bool + Send + 'st
     move |update| match update {
         Update::Whole { .. }
         | Update::Changed { .. }
+        | Update::Removed { .. }
         | Update::All
         | Update::Settings { .. }
         | Update::Ending => news.send(News::Hub(Box::new(update.clone()))).is_ok(),
@@ -163,6 +164,7 @@ impl Worker {
                 Update::Whole { session, .. } | Update::Changed { session } => {
                     self.sessions.insert(session.id.clone(), session);
                 }
+                Update::Removed { ids } => self.sessions.retain(|id, _| !ids.contains(id)),
                 Update::All => self.all = true,
                 Update::Settings { settings, .. } if settings.slack != self.slack => {
                     self.slack = settings.slack;

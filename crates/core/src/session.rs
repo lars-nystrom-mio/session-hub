@@ -228,6 +228,24 @@ pub fn is_finished<'a>(sessions: impl Iterator<Item = &'a Session>, item: &str) 
     tell.any(|s| s.is_finished())
 }
 
+/// An orchestrator in a zip file, with its sessions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Archived {
+    /// The file's name, which tells them apart.
+    pub file: String,
+    pub name: String,
+    /// When, in seconds since 1970.
+    pub at: u64,
+    /// How many it had.
+    pub sessions: usize,
+    /// How large the file is.
+    pub bytes: u64,
+    /// It is being packed or brought back.
+    pub busy: bool,
+    /// Why it couldn't be brought back, in words for the person.
+    pub problem: String,
+}
+
 /// What the hub tells a window. Applied in order they give the hub's own view.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "update", rename_all = "lowercase")]
@@ -248,6 +266,10 @@ pub enum Update {
     },
     /// That was every session. A window hears it once each time it connects, and any that comes later is new.
     All,
+    /// These sessions aren't in the app any more. An orchestrator has been archived with its own.
+    Removed { ids: Vec<String> },
+    /// Every orchestrator that is archived, the newest first.
+    Archived { all: Vec<Archived> },
     /// Something other than the conversation changed.
     Changed { session: Session },
     /// More of a conversation. The live text is part of it now, so it starts over from nothing.

@@ -10,7 +10,7 @@ use hub_core::conversation::{Item, Kind, LOST};
 use hub_core::notes::{About, Note};
 use hub_core::pull::PullState;
 use hub_core::search::Found;
-use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
+use hub_core::session::{Archived, Mode, Need, Role, Session, Setup, State, Update};
 use hub_core::settings::{ForNew, Settings};
 use hub_core::slack::{How, Slack};
 use hub_core::wire::{Answer, NewSession, Request};
@@ -171,6 +171,7 @@ impl<'a> Window<'a> {
             | Update::Items { id, .. }
             | Update::Live { id, .. }
             | Update::Commands { id, .. } => self.ids.contains(id),
+            Update::Removed { .. } | Update::Archived { .. } => false,
         }
     }
 
@@ -207,6 +208,8 @@ impl<'a> Window<'a> {
                 | Update::Commands { .. }
                 | Update::Account { .. }
                 | Update::Settings { .. }
+                | Update::Removed { .. }
+                | Update::Archived { .. }
                 | Update::Slack { .. }
                 | Update::Ending => {}
             }
@@ -1819,7 +1822,12 @@ fn four_orchestrators_share_one_limit_without_mixing() {
             | Update::Live { .. }
             | Update::Commands { .. }
             | Update::Account { .. } => {}
-            Update::All | Update::Settings { .. } | Update::Slack { .. } | Update::Ending => {}
+            Update::All
+            | Update::Removed { .. }
+            | Update::Archived { .. }
+            | Update::Settings { .. }
+            | Update::Slack { .. }
+            | Update::Ending => {}
         }
     }
     assert!(waited);
@@ -2036,6 +2044,82 @@ fn an_orchestrator_is_put_away_and_comes_back() {
     assert!(session(&hub, "Beställningar").put_away);
     send(&hub, &id, "hello").unwrap();
     assert!(!session(&hub, "Beställningar").put_away);
+    quit(&hub);
+}
+
+/// The archive once nothing is under way in it.
+fn archived(updates: &Receiver<Update>) -> Vec<Archived> {
+    loop {
+        let u = updates.recv_timeout(Duration::from_secs(20)).unwrap();
+        if let Update::Archived { all } = u
+            && all.iter().all(|a| !a.busy)
+        {
+            return all;
+        }
+    }
+}
+
+#[test]
+fn an_orchestrator_is_archived_and_brought_back() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut child = Window::on_only(&hub, "x");
+    send(&hub, &id, &start("x", "exploration", "remember me")).unwrap();
+    child.until("briefed", |w| {
+        w.items
+            .iter()
+            .any(|i| i.kind == Kind::Assistant && i.text.ends_with("remember me"))
+    });
+    let elsewhere = NewSession {
+        name: "another".into(),
+        ..session_in(&folder)
+    };
+    create(&hub, elsewhere).unwrap();
+    let archive = |id: &String| {
+        let session = id.clone();
+        hub.ask(Request::Archive { session })
+    };
+    // Not while it is in use.
+    assert!(archive(&id).is_err());
+    let session_id = id.clone();
+    hub.ask(Request::PutAway {
+        session: session_id,
+        away: true,
+    })
+    .unwrap();
+    let seen = updates(&hub);
+    let end = Instant::now() + Duration::from_secs(20);
+    // Its sessions may take a moment to end.
+    while let Err(e) = archive(&id) {
+        assert!(e.contains("still ending") && Instant::now() < end, "{e}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // It can't be reached from the first moment.
+    assert!(send(&hub, &id, "hello").is_err());
+    let all = archived(&seen);
+    assert_eq!((all.len(), all[0].sessions), (1, 1));
+    assert_eq!(all[0].name, "Beställningar");
+    let sessions = || std::fs::read_dir(folder.0.join("data/sessions")).unwrap();
+    assert_eq!(sessions().count(), 1);
+    quit(&hub);
+
+    // The next hub knows of it too.
+    let hub = hub_in(&folder);
+    let seen = updates(&hub);
+    let file = archived(&seen).remove(0).file;
+    let bring_back = |file: &str| hub.ask(Request::BringBack { file: file.into() });
+    assert!(bring_back("../settings.json").is_err());
+    bring_back(&file).unwrap();
+    assert!(archived(&seen).is_empty());
+    assert_eq!(sessions().count(), 3);
+    assert!(!session(&hub, "Beställningar").put_away);
+    let mut child = Window::on_only(&hub, "x");
+    child.until("there", |w| !w.items.is_empty());
+    let x = session(&hub, "x").id;
+    send(&hub, &x, "count").unwrap();
+    // Claude knows the conversation too.
+    child.until_said("You have sent 2 messages.");
     quit(&hub);
 }
 

@@ -1,4 +1,5 @@
 //! The hub owns the Claude Code sessions: it starts them, reads what they say and ends them.
+mod archive;
 pub mod client;
 mod command;
 pub mod hub;
