@@ -1,5 +1,6 @@
 //! What the person has chosen for the app as a whole. The hub keeps it.
 use crate::session::{Role, Setup};
+use crate::slack::Slack;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -11,6 +12,8 @@ pub struct Settings {
     pub sessions: usize,
     /// What the form for a new orchestrator begins with. Without it, that is what the last one was started with.
     pub for_new: Option<ForNew>,
+    /// Whether the person hears in Slack of what needs them.
+    pub slack: Slack,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -26,6 +29,7 @@ impl Default for Settings {
             idle_minutes: 10,
             sessions: 4,
             for_new: None,
+            slack: Slack::default(),
         }
     }
 }

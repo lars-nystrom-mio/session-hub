@@ -1,6 +1,6 @@
 //! An orchestrator's plan as the panel shows it: each item with what it waits for and how far it is.
 use crate::{Light, PlanRow, RailPart};
-use hub_core::plan::{Item, Plan, Start};
+use hub_core::plan::{Item, Plan, Start, in_several_repos, number, short};
 use slint::{ModelRc, VecModel};
 
 /// The session that works on an item.
@@ -161,37 +161,6 @@ pub fn tally(rows: &[Row]) -> String {
     parts.join(", ")
 }
 
-fn in_several_repos(plan: &Plan) -> bool {
-    let repo = plan.items.first().map(|i| &i.repo);
-    plan.items.iter().any(|i| Some(&i.repo) != repo)
-}
-
-/// `#12`. An orchestrator makes up a short name for what has no issue, and nobody else knows it.
-fn number(i: &Item) -> Option<String> {
-    let is_number = i.id.bytes().all(|b| b.is_ascii_digit());
-    is_number.then(|| format!("#{}", i.id))
-}
-
-/// An item where others are said to wait for it: its number, with the repository if there are several, or its title.
-pub fn short(plan: &Plan, key: &str) -> String {
-    let Some(i) = plan.item(key) else {
-        return key.into();
-    };
-    match number(i) {
-        Some(_) if in_several_repos(plan) => key.into(),
-        Some(number) => number,
-        None => i.title.clone(),
-    }
-}
-
-/// An item's number as in `short`, and its title. Only the title if it has no number.
-pub fn full_title(plan: &Plan, i: &Item) -> String {
-    match number(i) {
-        Some(_) => format!("{} {}", short(plan, &i.key()), i.title),
-        None => i.title.clone(),
-    }
-}
-
 pub fn model(rows: &[Row]) -> ModelRc<PlanRow> {
     let one = |r: &Row| PlanRow {
         number: r.number.as_str().into(),
@@ -211,6 +180,7 @@ pub fn model(rows: &[Row]) -> ModelRc<PlanRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_core::plan::full_title;
     use serde_json::{Value, json};
 
     fn plan(items: Value, questions: Value) -> Plan {

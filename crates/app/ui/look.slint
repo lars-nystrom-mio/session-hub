@@ -161,6 +161,8 @@ export component Field inherits Rectangle {
     in property <string> placeholder;
     in property <bool> enabled: true;
     in property <bool> single-line: true;
+    // Shows dots instead of what is written.
+    in property <bool> secret;
     // The height that all of the text takes.
     out property <length> wanted: input.preferred-height + 24px;
     callback edited(string);
@@ -214,6 +216,7 @@ export component Field inherits Rectangle {
                 font-size: Look.size;
                 enabled: root.enabled;
                 single-line: root.single-line;
+                input-type: root.secret ? InputType.password : InputType.text;
                 wrap: root.single-line ? no-wrap : word-wrap;
                 selection-background-color: Look.selection;
                 accessible-role: none;

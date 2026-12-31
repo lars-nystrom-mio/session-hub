@@ -5,7 +5,7 @@
 use crate::kept::Kept;
 use crate::memory;
 use crate::menu::Menu;
-use crate::needs::{Ask as Asked, Questions, asked_by};
+use crate::needs::{InWindow, Questions};
 use crate::pictures;
 use crate::plan::{self, Row, Worker};
 use crate::rows::Conversation;
@@ -18,12 +18,14 @@ use crate::{
 use hub::client::Event;
 use hub::terminal::InTerminal;
 use hub_core::account::{Account, Window as Period};
+use hub_core::asked::{Ask as Asked, asked_by};
 use hub_core::conversation::{Item, Kind};
 use hub_core::notes::Note;
 use hub_core::pull::Pull;
 use hub_core::search::Found;
 use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update, is_finished};
 use hub_core::settings::{ForNew, Settings, Told};
+use hub_core::slack::{Going, How, Keys, NEW_APP};
 use hub_core::steps::{now, progress};
 use hub_core::wire::{Answer, NewSession, Outcome, Request};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, TimerMode, VecModel, Weak};
@@ -77,6 +79,8 @@ pub struct Window {
     account: Account,
     /// The app's, and what each kind of session is told. `None` until the hub has said.
     settings: Option<(Settings, Vec<Told>)>,
+    /// How it goes with messages to Slack.
+    slack: Going,
     /// What the person has picked in questions that aren't answered yet, by the need's id.
     questions: HashMap<String, Questions>,
     /// What all sessions ask.
@@ -151,6 +155,7 @@ impl Window {
             list,
             account: Account::default(),
             settings: None,
+            slack: Going::default(),
             questions: HashMap::new(),
             needs,
             needs_moved: None,
@@ -206,6 +211,36 @@ impl Window {
             with(|w| w.change_settings(|s| s.for_new = Some(chosen)));
         });
         app.on_follow_last(|| with(|w| w.change_settings(|s| s.for_new = None)));
+        app.on_set_slack(|n| {
+            let how = match n {
+                1 => How::Notify,
+                2 => How::Answer,
+                _ => How::Off,
+            };
+            with(|w| {
+                w.say_of_slack("", false);
+                w.change_settings(|s| s.slack.how = how);
+            });
+        });
+        app.on_new_slack_app(|| link::open(NEW_APP));
+        app.on_save_slack(|| with(Window::save_slack));
+        app.on_try_slack(|| {
+            with(|w| {
+                w.say_of_slack("Sending.", false);
+                w.request(Request::TrySlack, |w, outcome| match outcome {
+                    Ok(_) => w.say_of_slack("Sent. It should be in Slack now.", false),
+                    Err(e) => w.say_of_slack(&e, true),
+                });
+            });
+        });
+        app.on_forget_slack(|| {
+            let none = Some(String::new());
+            let keys = Keys {
+                bot: none.clone(),
+                app: none,
+            };
+            with(|w| w.give_keys(keys, "The tokens are removed from this computer."));
+        });
         app.on_show_told(|role| {
             with(|w| {
                 w.app.unwrap().set_told_role(role);
@@ -417,6 +452,10 @@ impl Window {
                 self.settings = Some((settings, told));
                 self.show_settings();
                 self.show_told();
+            }
+            Update::Slack { going } => {
+                self.slack = going;
+                self.show_settings();
             }
             Update::Commands { id, all } => {
                 self.menu.learn(id, all);
@@ -769,6 +808,11 @@ impl Window {
         let app = self.app.unwrap();
         app.set_app_settings_problem("".into());
         app.set_app_settings_open(true);
+        let user = self.settings.iter().map(|(s, _)| s.slack.user.as_str());
+        app.set_slack_user(user.collect::<String>().into());
+        app.set_slack_bot("".into());
+        app.set_slack_app("".into());
+        self.say_of_slack("", false);
         self.show_settings();
     }
 
@@ -787,6 +831,52 @@ impl Window {
             own: setup_view(&new.own),
             for_sessions: setup_view(&new.for_sessions),
             chosen: s.for_new.is_some(),
+            slack: match s.slack.how {
+                How::Off => 0,
+                How::Notify => 1,
+                How::Answer => 2,
+            },
+            slack_bot: self.slack.bot,
+            slack_app: self.slack.app,
+            slack_going: self.slack.text.as_str().into(),
+            slack_bad: self.slack.bad,
+        });
+    }
+
+    fn say_of_slack(&self, text: &str, failed: bool) {
+        let app = self.app.unwrap();
+        app.set_slack_said(text.into());
+        app.set_slack_failed(failed);
+    }
+
+    /// Save the fields for Slack. An empty one for a token keeps the token there is.
+    fn save_slack(&mut self) {
+        let app = self.app.unwrap();
+        let written = |s: slint::SharedString| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+        let keys = Keys {
+            bot: written(app.get_slack_bot()),
+            app: written(app.get_slack_app()),
+        };
+        let user = app.get_slack_user().trim().to_string();
+        let Some((mut settings, _)) = self.settings.clone() else {
+            return;
+        };
+        settings.slack.user = user;
+        self.request(Request::Settings { settings }, |w, outcome| match outcome {
+            Ok(_) => w.give_keys(keys, "Saved."),
+            Err(e) => w.say_of_slack(&e, true),
+        });
+    }
+
+    fn give_keys(&mut self, keys: Keys, done: &'static str) {
+        self.request(Request::Slack { keys }, move |w, outcome| match outcome {
+            Ok(_) => {
+                let app = w.app.unwrap();
+                app.set_slack_bot("".into());
+                app.set_slack_app("".into());
+                w.say_of_slack(done, false);
+            }
+            Err(e) => w.say_of_slack(&e, true),
         });
     }
 
@@ -1844,7 +1934,7 @@ fn title(entries: &[Entry], e: &Entry) -> String {
         let parent = entries.iter().find(|p| p.session.id == *parent)?;
         let (plan, key) = (parent.session.plan.as_ref()?, e.session.item.as_ref()?);
         let item = plan.item(key)?;
-        Some(plan::full_title(plan, item))
+        Some(hub_core::plan::full_title(plan, item))
     };
     of_plan().unwrap_or_else(|| e.session.name.clone())
 }

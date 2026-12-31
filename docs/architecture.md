@@ -62,6 +62,18 @@ Pictures that the person pastes are files in the folder `pictures`, written by t
 
 `hub.log` names sessions by the start of their id. Their names are the person's words, and error output may quote the conversation.
 
+## Slack
+
+Off until the person turns it on in the settings. The hub then writes to them in Slack when something has waited for half a minute, either only that it does, or what it is with buttons to answer. The text above the buttons, which a phone shows when it is locked, never says what it is about.
+
+`slack.rs` in the hub follows the hub as a window does, on a thread of its own, and answers with a window's requests. So it can't do more than a window, and the hub never waits for Slack. Nothing listens on this computer: what is pressed comes over a connection that the hub opens (Slack's Socket Mode). Only the person whose member ID is in the settings counts.
+
+- A command can be allowed there only when all of it is shown. Otherwise the message says to answer in the app, and can only refuse. Text of the person's own can't be written there.
+- A message is changed when it no longer waits, wherever it was answered.
+- `slack-sent.json` has the ids of what was sent, so that a restart repeats nothing.
+- The tokens are in `slack-keys`, encrypted for the Windows account. They go from a window to the hub and never back, and not into the log.
+- When Slack can't be reached it tries again after half a minute, and then less and less often, down to every half hour. The settings say what is wrong.
+
 ## What the trial taught us
 
 These cost time to find. Keep them in mind when writing the real version.
