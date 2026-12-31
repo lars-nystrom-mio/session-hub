@@ -17,11 +17,13 @@ doc = false
 
 [dependencies]
 base64.workspace = true
+flate2.workspace = true
 hub-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tiny_http.workspace = true
 uuid.workspace = true
+zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
