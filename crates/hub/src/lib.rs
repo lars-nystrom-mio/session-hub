@@ -9,5 +9,6 @@ pub mod roles;
 pub mod server;
 pub mod store;
 pub mod terminal;
+mod timers;
 mod tools;
 pub mod worktree;
