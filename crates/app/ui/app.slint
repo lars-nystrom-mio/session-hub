@@ -10,6 +10,10 @@ import { CommandMenu, Hit } from "menu.slint";
 import { Pictures } from "pictures.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
 export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView, HitView }
+export { Slots } from "list.slint";
+
+// What Rust reaches in the modules, from the folder that build.rs has chosen.
+export * from "@modules/globals.slint";
 
 // The layout is in docs/design.
 export component App inherits Window {

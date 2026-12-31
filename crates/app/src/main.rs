@@ -16,6 +16,7 @@ mod link;
 mod markdown;
 mod memory;
 mod menu;
+mod modules;
 mod needs;
 mod picture;
 mod pictures;
@@ -43,6 +44,8 @@ use std::time::Duration;
 use window::{Window, later, with};
 
 slint::include_modules!();
+// `mod built_in`, from the folder with modules that build.rs has chosen.
+include!(concat!(env!("OUT_DIR"), "/built_in.rs"));
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
@@ -133,11 +136,19 @@ fn first_font(names: &[&'static str]) -> slint::SharedString {
 
 fn show_window() -> Result<(), Box<dyn Error>> {
     let app = new_app()?;
-    let on_event = |e| later(|w| w.event(e));
+    modules::open(&app, &data_dir());
+    let on_event = |e| {
+        // It only fails when the window is closing.
+        let _ = slint::invoke_from_event_loop(|| event(e));
+    };
     let client = Client::new(&data_dir(), Timing::default(), start_hub_process, on_event);
     Window::open(
         &app,
-        Box::new(move |request, done| client.ask(request, done)),
+        Box::new(move |request, done| {
+            let news = modules::news_in(&request);
+            client.ask(request, done);
+            modules::tell_later(news);
+        }),
         Some(data_dir().join("window.json")),
     );
     app.run()?;
@@ -145,8 +156,17 @@ fn show_window() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// The window comes first, so that it has shown what needs the person before a module hears of it.
+fn event(e: Event) {
+    let news = modules::news_of(&e);
+    with(|w| w.event(e));
+    modules::tell(news);
+}
+
 fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box<dyn Error>> {
     let app = new_app()?;
+    // Not the real data. The folder may be missing.
+    modules::open(&app, &std::env::temp_dir().join("session-hub-samples"));
     let nobody = |_, done: window::Done| done(Err("There is no hub behind the samples.".into()));
     Window::open(&app, Box::new(nobody), None);
     let name = name.unwrap_or_else(|| "checkout".into());
@@ -154,12 +174,12 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
     if let Some(file) = picture {
         picture::take(&app, file.into());
     }
-    later(move |w| {
-        w.event(Event::Connected);
-        w.event(Event::Update(Update::Account {
+    slint::invoke_from_event_loop(move || {
+        event(Event::Connected);
+        event(Event::Update(Update::Account {
             account: samples::account(),
         }));
-        w.event(Event::Update(Update::Settings {
+        event(Event::Update(Update::Settings {
             settings: Settings::default(),
             told: for_the_person(),
         }));
@@ -171,21 +191,22 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
             if !s.writing.is_empty() {
                 write_slowly(s.session.id.clone(), s.writing);
             }
-            w.event(Event::Update(Update::Commands {
+            event(Event::Update(Update::Commands {
                 id: s.session.id.clone(),
                 all: samples::commands(),
             }));
-            w.event(Event::Update(Update::Whole {
+            event(Event::Update(Update::Whole {
                 session: s.session,
                 items: s.items,
                 live: String::new(),
             }));
         }
-        match state {
+        event(Event::Update(Update::All));
+        with(|w| match state {
             Some(state) => w.show_layout(&state),
             None => w.choose(&name),
-        }
-    });
+        });
+    })?;
     Ok(app.run()?)
 }
 

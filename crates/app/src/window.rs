@@ -285,7 +285,7 @@ impl Window {
                 // What is shown stays until the hub has sent it again.
                 self.entries.clear();
                 self.show_list();
-                // The hub doesn't say when it has sent them all, but it takes no time.
+                // It takes the hub no time to send them all, and an older one doesn't say when it has.
                 slint::Timer::single_shot(Duration::from_millis(300), || {
                     with(|w| {
                         if w.entries.is_empty() && !w.app.unwrap().get_claude_missing() {
@@ -325,6 +325,8 @@ impl Window {
                     self.choose(&id);
                 }
             }
+            // Only modules need to know. See `modules.rs`.
+            Update::All => {}
             Update::Changed { session } => {
                 let id = session.id.clone();
                 let Some(at) = self.find(&id) else { return };

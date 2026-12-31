@@ -86,7 +86,8 @@ impl Window {
                 }
                 Event::Update(Update::Live { more, .. }) => self.live += more,
                 Event::Update(
-                    Update::Commands { .. }
+                    Update::All
+                    | Update::Commands { .. }
                     | Update::Account { .. }
                     | Update::Settings { .. }
                     | Update::Ending,

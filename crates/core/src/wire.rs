@@ -1,7 +1,10 @@
 //! What the window and the hub say to each other: one JSON object per line, over a local socket.
 //!
-//! The window's first line is the token from `hub.json`. The hub answers `Hello`, then sends every session whole and
-//! every change after that. Each request gets a reply with its number.
+//! The window's first line is the token from `hub.json`. The hub answers `Hello`, then sends every session whole, says
+//! that it was `All`, and sends every change after that. Each request gets a reply with its number.
+//!
+//! The two may be of different versions for a while. Each leaves out what it doesn't understand, so something new must
+//! not be needed by the other end.
 use crate::notes::Note;
 use crate::session::{Role, Setup, Update};
 use crate::settings::Settings;
@@ -187,6 +190,7 @@ mod tests {
         }
         for reply in [
             FromHub::Hello("0.1.0".into()),
+            FromHub::Update(Update::All),
             FromHub::Reply(1, Ok(None)),
             FromHub::Reply(2, Err("no".into())),
         ] {

@@ -12,6 +12,8 @@ window (Slint)  <-- local socket -->  hub  <-- stdin/stdout, stream-json -->  cl
 
 **The window** shows what the hub has and sends what the person does. It holds nothing that matters, so closing it stops nothing.
 
+**Modules** can be built into the window, for things that are only for show. They hear what the window hears, after it, and get no connection to the hub. When a window connects, the hub sends every session and then says that it was all, so that a module can tell a new session from an old one. [How to write one](../crates/app/modules/README.md).
+
 **A session** is an ordinary Claude Code session run with `claude -p`. Its conversation can be opened in a terminal with `claude --resume` and brought back. The hub ends its own process first, and the window opens the terminal. Afterwards what was said there is read from Claude Code's transcript, from where it ended before. A command that the person ran there with `!`, and what it printed, is shown as a step and isn't the person's words.
 
 **The tools** are how sessions reach each other. An orchestrator can start a session with a brief, read it and message it. A session can report back. The hub knows who is calling from a token of the session's own. A report is saved before it is passed on, so one that can't be delivered waits until the hub starts again, the orchestrator is back from a terminal, or someone writes to it. The same goes for the news that a session has stopped.
