@@ -8,8 +8,9 @@
 //! | `tool` | reads a file and says so |
 //! | `permission`, `/ask` | asks to run a command |
 //! | `question` | asks the person to choose |
-//! | `background` | starts a command that runs on for a second after the turn |
+//! | `background` | starts a command that runs on after the turn, for a second or as many as the next word says |
 //! | `wakeup` | sets itself a timer, which begins a turn with `woke up` most of a second later |
+//! | `job` | sets a timer that repeats every hour. Resumed, it comes back and goes off like `wakeup` |
 //! | `slow` | writes 200 words, 20 ms apart |
 //! | `fail` | a turn that the API refused |
 //! | `beyond` | the plan is used up, and it goes on at extra cost |
@@ -113,6 +114,8 @@ fn main() {
             }
         }
     });
+    let before = std::fs::read_to_string(&transcript).unwrap_or_default();
+    let job = before.contains("Scheduled recurring job");
     let mut claude = Claude {
         session,
         model: value("--model").unwrap_or("sonnet".into()),
@@ -123,7 +126,7 @@ fn main() {
         hook: None,
         given: String::new(),
         queued: vec![],
-        wakes: None,
+        wakes: job.then(|| Instant::now() + Duration::from_millis(900)),
     };
     while let Some(content) = claude.next_message() {
         claude.turn(&content);
@@ -250,8 +253,9 @@ impl Claude {
             "permission" | "/ask" => self.ask_permission(),
             "question" => self.ask_a_question(),
             "call" => self.use_the_hub(body),
-            "background" => self.leave_running(),
+            "background" => self.leave_running(body),
             "wakeup" => self.set_a_timer(),
+            "job" => self.set_a_job(),
             "slow" => self.say(&"word ".repeat(200), Duration::from_millis(20)),
             "fail" => {
                 let why = "API Error: 400 This is what a refused request looks like";
@@ -339,7 +343,8 @@ impl Claude {
         self.say_all("It says **Hello**.")
     }
 
-    fn leave_running(&mut self) -> Result<(), Cut> {
+    fn leave_running(&mut self, text: &str) -> Result<(), Cut> {
+        let seconds = text.split_whitespace().nth(1).and_then(|s| s.parse().ok());
         let input = json!({"command":"sleep 1","run_in_background":true});
         let id = self.call("Bash", input);
         let changed =
@@ -347,7 +352,7 @@ impl Claude {
         self.out(changed(json!([{"task_id":"b1","task_type":"local_bash"}])));
         let end = changed(json!([])).to_string();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(Duration::from_secs(seconds.unwrap_or(1)));
             println!("{end}");
         });
         self.returned(&id, "Command running in background with ID: b1.", false);
@@ -367,6 +372,18 @@ impl Claude {
         returned["tool_use_result"] = json!({"scheduledFor":at.as_millis() as u64});
         self.both(returned);
         self.say_all("I'll look again.")
+    }
+
+    fn set_a_job(&mut self) -> Result<(), Cut> {
+        let input = json!({"cron":"7 * * * *","prompt":"woke up","recurring":true});
+        let id = self.call("CronCreate", input);
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + Duration::from_secs(3600);
+        let mut returned = json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":"Scheduled recurring job c1."}]},"parent_tool_use_id":null});
+        returned["tool_use_result"] = json!({"id":"c1","recurring":true,"durable":false,
+            "nextFireAt":at.as_millis() as f64 + 0.5,"maxAgeMs":2_592_000_000u64});
+        self.both(returned);
+        self.say_all("I'll look every hour.")
     }
 
     fn use_the_hub(&mut self, text: &str) -> Result<(), Cut> {

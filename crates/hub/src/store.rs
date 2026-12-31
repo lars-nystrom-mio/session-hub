@@ -1,6 +1,7 @@
 //! What the hub keeps on disk: a folder per session, with its record and its conversation as shown.
 //!
 //! A session that can't be read is left alone and doesn't take the others with it.
+use crate::timers::Running;
 use crate::worktree::Worktree;
 use hub_core::commands::Command;
 use hub_core::conversation::{Item, Kind, is_claude_codes};
@@ -107,6 +108,9 @@ pub struct Record {
     /// For an orchestrator: what became of its sessions when it couldn't be told.
     #[serde(default)]
     pub unheard: Vec<String>,
+    /// What it has under way between turns.
+    #[serde(default)]
+    pub running: Running,
 }
 
 impl Record {
@@ -385,6 +389,7 @@ mod tests {
             transcript_length: 0,
             gate_from: 0,
             unheard: vec![],
+            running: Running::default(),
         }
     }
 

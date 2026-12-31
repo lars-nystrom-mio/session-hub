@@ -2,7 +2,7 @@
 //! conversation is cheap to keep. `rows.rs` makes what the window draws, for the rows in view.
 use crate::markdown::{Block, with_quotes};
 use crate::words;
-use hub_core::conversation::{CUT_OFF, Item, Kind};
+use hub_core::conversation::{CUT_OFF, Item, Kind, LOST};
 use hub_core::passed;
 use std::collections::HashMap;
 
@@ -363,7 +363,7 @@ impl Feed {
                 self.rows.push(row(Part::Note));
             }
             // Said to the person in a few words.
-            Kind::Report if i.text == CUT_OFF => {
+            Kind::Report if i.text == CUT_OFF || i.text == LOST => {
                 self.steps = None;
                 self.rows.push(row(Part::Note));
             }
@@ -715,8 +715,11 @@ mod tests {
 
     #[test]
     fn a_restart_is_a_note() {
-        let f = Followed::with(vec![Item::new(Kind::Report, "", CUT_OFF)]);
-        assert_eq!(f.parts(), [&Part::Note]);
+        for text in [CUT_OFF, LOST] {
+            let f = Followed::with(vec![Item::new(Kind::Report, "", text)]);
+            assert_eq!(f.parts(), [&Part::Note]);
+            assert_ne!(crate::words::of_note(text), text);
+        }
     }
 
     #[test]

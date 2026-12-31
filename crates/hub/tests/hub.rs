@@ -6,7 +6,7 @@ use hub::hub::{Config, Hub, StartError};
 use hub::terminal::InTerminal;
 use hub_core::account::Account;
 use hub_core::claude::transcript_in;
-use hub_core::conversation::{Item, Kind};
+use hub_core::conversation::{Item, Kind, LOST};
 use hub_core::notes::{About, Note};
 use hub_core::pull::PullState;
 use hub_core::search::Found;
@@ -1064,7 +1064,7 @@ fn a_report_waits_for_an_orchestrator_that_cannot_be_reached() {
                 && i.text
                     .starts_with("[hub] Automated report from session child: DONE: Found it")
                 && i.text
-                    .contains("the person has written this to it directly:\n\ncall report")
+                    .contains("\n\n[hub] End of the report. Since you last heard from it, the person has written this to it directly:\n\ncall report")
         })
     });
     quit(&hub);
@@ -1417,6 +1417,70 @@ fn a_command_that_claude_never_got_is_sent_after_a_restart() {
     window.until_said("You said: /src/app is broken");
     // The one that it got hasn't run again.
     assert!(window.needs.is_empty());
+    quit(&hub);
+}
+
+#[test]
+fn a_session_hears_that_what_it_waited_for_has_ended() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    send(&hub, &id, "background 60").unwrap();
+    window.until("waiting", |w| w.state == State::Idle);
+    quit(&hub);
+
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until_said(&format!("You said: {LOST}"));
+    quit(&hub);
+
+    // Only once. After that it waits for nothing.
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
+    assert_eq!(window.state, State::Stopped);
+    // Nor when the person has stopped it themselves.
+    send(&hub, &id, "background 60").unwrap();
+    window.until("waiting", |w| w.state == State::Idle);
+    stop(&hub, &id);
+    window.until("stopped", |w| w.state == State::Stopped);
+    quit(&hub);
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
+    assert_eq!(window.state, State::Stopped);
+    let told = window.items.iter().filter(|i| i.kind == Kind::Report);
+    assert_eq!(told.count(), 1);
+    quit(&hub);
+}
+
+#[test]
+fn a_session_with_a_timer_that_comes_back_is_started_without_a_word() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    send(&hub, &id, "job").unwrap();
+    window.until("waiting", |w| w.state == State::Idle);
+    quit(&hub);
+
+    // It isn't put to sleep before the timer has gone off, nor after, since this one repeats.
+    let idle = Some(Duration::from_millis(100));
+    let hub = Hub::start(Config {
+        idle,
+        ..config(&folder)
+    })
+    .unwrap();
+    let mut window = Window::on(&hub);
+    window.until_said("You said: woke up");
+    window.until("idle", |w| w.state == State::Idle);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(window.items.iter().all(|i| i.kind != Kind::Report));
+    let Update::Whole { session, .. } = all(&hub, 1).remove(0) else {
+        panic!("a window gets whole sessions first");
+    };
+    assert_eq!(session.state, State::Idle);
     quit(&hub);
 }
 

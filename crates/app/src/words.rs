@@ -1,5 +1,5 @@
 //! Tool calls and messages between sessions, said in a few words for the line they fold to.
-use hub_core::conversation::CUT_OFF;
+use hub_core::conversation::{CUT_OFF, LOST};
 use hub_core::passed;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -241,6 +241,9 @@ pub fn of_passed(after: &str) -> String {
 pub fn of_note(text: &str) -> &str {
     match text {
         CUT_OFF => "The app was restarted, and the session continued",
+        LOST => {
+            "The app was restarted, and the session was told that its background work has ended"
+        }
         _ => text,
     }
 }

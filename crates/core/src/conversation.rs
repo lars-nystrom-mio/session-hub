@@ -26,6 +26,11 @@ question that was open then was cut off. That was not an answer or a refusal fro
 already done, then continue the same work from there, and ask again for what you still need. If the work was in \
 fact finished, just say so.";
 
+/// The same for a session that had ended its turn and waited for something of its own.
+pub const LOST: &str = "[hub] The hub was restarted while you waited for something in the background. Commands, \
+monitors and timers that you had started have ended with it, and will not report back. Check how far they came, start \
+again what you still need, and continue from there. If the work was in fact finished, just say so.";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub kind: Kind,
