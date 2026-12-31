@@ -3,6 +3,9 @@
 export global Slots {
     // A module draws the mark beside each session, instead of the dot.
     in property <bool> marks;
+    // A module draws over the list, and on its rows.
+    in property <bool> over;
+    in property <bool> on-rows;
 
     // The window is active and not minimized. What moves should only run while it is.
     out property <bool> in-front: root.ask-in-front();

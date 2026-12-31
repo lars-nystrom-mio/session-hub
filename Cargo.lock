@@ -3930,6 +3930,7 @@ dependencies = [
  "chrono",
  "hub",
  "hub-core",
+ "i-slint-compiler",
  "image",
  "pulldown-cmark",
  "rfd",

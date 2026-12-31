@@ -47,6 +47,16 @@ pub trait Module {
     fn draws_marks(&self) -> bool {
         false
     }
+
+    /// Its `Over` is drawn over the list. Asked when `draws_marks` is.
+    fn draws_over(&self) -> bool {
+        false
+    }
+
+    /// Its `OnRow` is drawn on each row of the list. Asked when `draws_marks` is.
+    fn draws_on_rows(&self) -> bool {
+        false
+    }
 }
 
 /// What the session waits for the person with, the oldest first: an id for each, and when it was asked, in seconds since 1970.
@@ -94,7 +104,7 @@ pub fn open(app: &App, data: &Path) {
     HOST.with_borrow_mut(|h| {
         h.app = app.as_weak();
         h.modules = all.unwrap_or_default();
-        h.show_marks();
+        h.show_parts();
     });
 }
 
@@ -240,15 +250,18 @@ impl Host {
             }
         }
         if self.modules.len() < before {
-            self.show_marks();
+            self.show_parts();
         }
     }
 
-    /// The dots are back when the module that drew something else is gone.
-    fn show_marks(&self) {
+    /// The dots are back when the module that drew something else is gone, and what it drew over the list is gone too.
+    fn show_parts(&self) {
         if let Some(app) = self.app.upgrade() {
-            let marks = self.modules.iter().any(|m| m.draws_marks());
-            app.global::<Slots>().set_marks(marks);
+            let slots = app.global::<Slots>();
+            let any = |draws: fn(&dyn Module) -> bool| self.modules.iter().any(|m| draws(&**m));
+            slots.set_marks(any(|m| m.draws_marks()));
+            slots.set_over(any(|m| m.draws_over()));
+            slots.set_on_rows(any(|m| m.draws_on_rows()));
         }
     }
 }
@@ -286,6 +299,32 @@ pub fn without_screen() -> (App, impl Fn(u64)) {
         }
     };
     (app, pass)
+}
+
+/// The modules that there are panic at the next thing that they hear, which is now.
+#[cfg(test)]
+#[allow(dead_code)] // for modules with a test of what is left of them
+pub fn all_panic() {
+    struct Panics(Box<dyn Module>);
+    impl Module for Panics {
+        fn hear(&mut self, _: &Happening) {
+            panic!("as the test wants");
+        }
+        fn draws_marks(&self) -> bool {
+            self.0.draws_marks()
+        }
+        fn draws_over(&self) -> bool {
+            self.0.draws_over()
+        }
+        fn draws_on_rows(&self) -> bool {
+            self.0.draws_on_rows()
+        }
+    }
+    HOST.with_borrow_mut(|h| {
+        let all = std::mem::take(&mut h.modules).into_iter();
+        h.modules = all.map(|m| Box::new(Panics(m)) as _).collect();
+        h.take(News::Wrote);
+    });
 }
 
 #[cfg(test)]
@@ -528,6 +567,36 @@ mod tests {
         hear(&mut host, Event::Connected("".into()));
         assert_eq!(heard(&other), ["connected"]);
         assert_eq!(host.modules.len(), 1);
+    }
+
+    #[test]
+    fn what_a_module_draws_goes_when_it_panics() {
+        struct Draws(fn(&Happening));
+        impl Module for Draws {
+            fn hear(&mut self, what: &Happening) {
+                (self.0)(what);
+            }
+            fn draws_over(&self) -> bool {
+                true
+            }
+            fn draws_on_rows(&self) -> bool {
+                true
+            }
+        }
+        let (app, _) = without_screen();
+        let slots = app.global::<Slots>();
+        let drawn = || (slots.get_over(), slots.get_on_rows());
+        let mut host = Host {
+            app: app.as_weak(),
+            ..Host::default()
+        };
+        host.show_parts();
+        assert_eq!(drawn(), (false, false));
+        host.modules.push(Box::new(Draws(|_| panic!())));
+        host.show_parts();
+        assert_eq!(drawn(), (true, true));
+        host.take(News::Wrote);
+        assert_eq!(drawn(), (false, false));
     }
 
     #[test]

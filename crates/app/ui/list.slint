@@ -3,6 +3,9 @@ import { ListView } from "std-widgets.slint";
 import { Look, Button, Chevron, Field } from "look.slint";
 import { Slots } from "modules.slint";
 import { Mark, Side } from "@modules/slots.slint";
+// The same file, or an empty one when it has none. build.rs chooses, and checks that they take no input.
+import { Over } from "@over";
+import { OnRow } from "@on-row";
 
 export enum Light { off, ready, done, working, waiting, failed }
 export struct SessionRow {
@@ -197,6 +200,15 @@ component Row inherits Rectangle {
                 clicked => { menu.show({ x: more.x, y: more.y + more.height }); }
             }
         }
+        // Last, so that it is on top.
+        if Slots.on-rows: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            clip: true;
+            OnRow { x: 0px; y: 0px; width: 100%; height: 100%; session: s.heading || s.archived ? "" : s.id; }
+        }
     }
 }
 
@@ -266,7 +278,7 @@ export component SessionList inherits Rectangle {
             padding: 13px;
             Button { text: "+ New orchestrator"; clicked => { root.new(); } }
         }
-        Place {
+        needs-you := Place {
             text: "Needs you";
             says: "Needs you, " + root.needs;
             shown: root.needs-shown;
@@ -320,5 +332,14 @@ export component SessionList inherits Rectangle {
             clicked => { root.show-settings(); }
         }
         Rectangle { height: 9px; }
+    }
+    // Below "Needs you", which nothing may cover.
+    if Slots.over: Rectangle {
+        x: 0px;
+        y: needs-you.y + needs-you.height;
+        width: parent.width - 1px;
+        height: parent.height - self.y;
+        clip: true;
+        Over { x: 0px; y: 0px; width: 100%; height: 100%; }
     }
 }

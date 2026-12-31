@@ -1,8 +1,13 @@
-// What the list draws without modules: nothing.
+// What the list draws without modules: nothing. Over and OnRow are also for modules that have none of their own.
 export component Mark {
     in property <string> session;
     in property <color> light;
 }
 export component Side {
     height: 0px;
+}
+export component Over {
+}
+export component OnRow {
+    in property <string> session;
 }

@@ -1,3 +1,5 @@
+mod drawn;
+
 use std::collections::HashMap;
 use std::env::var;
 use std::path::{Path, PathBuf};
@@ -8,9 +10,26 @@ fn main() {
     let out = PathBuf::from(var("OUT_DIR").unwrap());
     std::fs::write(out.join("built_in.rs"), built_in).unwrap();
 
+    // What a module draws over the list is optional, and it must leave the mouse and the keys to the app.
+    println!("cargo:rerun-if-changed=drawn.rs");
+    let slots = modules.join("slots.slint");
+    let (drawn, wrong) = drawn::look_into(&slots, ["Over", "OnRow"]);
+    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
+    let drawn_by = |name| {
+        if drawn.contains(&name) {
+            slots.clone()
+        } else {
+            modules.with_file_name("none").join("slots.slint")
+        }
+    };
+
     let c = slint_build::CompilerConfiguration::new()
         .with_style("fluent-dark".into())
-        .with_library_paths(HashMap::from([("modules".into(), modules)]));
+        .with_library_paths(HashMap::from([
+            ("over".into(), drawn_by("Over")),
+            ("on-row".into(), drawn_by("OnRow")),
+            ("modules".into(), modules),
+        ]));
     slint_build::compile_with_config("ui/app.slint", c).unwrap();
 
     println!("cargo:rerun-if-changed=icon/session-hub.ico");

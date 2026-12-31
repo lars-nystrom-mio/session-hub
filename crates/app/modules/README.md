@@ -20,6 +20,8 @@ The app needs three files in the folder. The rest is up to you.
   - `Mark`, with `in property <string> session` and `in property <color> light`, is what stands beside a session. Its place is 46 by 52 pixels. It is used when a module's `draws_marks` returns true.
   - `Side` is at the bottom of the list. It must set its `height`, 0 when it has nothing to show. More than 120 pixels is cut off.
 
+  It can also export two that are drawn on top of the list. See [Draw over the list](#draw-over-the-list).
+
 A module implements `Module` in [`src/modules.rs`](../src/modules.rs), and `hear` gets a `Happening`:
 
 | Happening | When |
@@ -48,6 +50,33 @@ Timer { interval: 1s; running: Slots.in-front; triggered => { … } }
 
 Let what stands still rest in a pose that is still true, whatever step it stopped at: the example's light is lit, and an animal that sleeps still looks asleep. What happens to the sessions should show at once also then. The app tells of a change as it comes, so nothing has to look for it. Don't ask Slint yourself, since that takes its private API, which may change in any version.
 
+## Draw over the list
+
+Two more components in `slots.slint` are for what falls over the list or lies on its rows. Both are optional, also one without the other.
+
+- **`Over`** covers the list from below "Needs you" to the bottom of the window, on top of everything there. It is used when a module's `draws_over` returns true.
+- **`OnRow`**, with `in property <string> session`, is on top of each row, and there is one for each row that is in view. It is used when a module's `draws_on_rows` returns true. `session` is empty on a row that isn't a session: a heading, or an orchestrator in a zip file.
+
+The app gives both their size, and cuts off what is outside. `OnRow` has the place that is lit when the mouse is over the row, so `y: 0px` is its top edge. It is a part of the row, so it follows when the list scrolls or folds, and its height is the row's own, also while the row is being renamed. It is over the field then too, so keep to the edge. The list makes and removes rows as they scroll in and out of view, and with them what `OnRow` has in its own properties. Keep what must last in a global.
+
+```
+import { Slots } from "../../ui/modules.slint";
+
+export component Over {
+    property <int> step;
+    Timer { interval: 1s; running: Slots.in-front; triggered => { root.step = mod(root.step + 1, 50); } }
+    Rectangle { x: 150px; y: root.step * 10px; width: 6px; height: 6px; background: white; }
+}
+export component OnRow {
+    in property <string> session;
+    if root.session != "": Rectangle { y: 0px; height: 3px; background: white; }
+}
+```
+
+They take nothing from the app: clicks, scrolling, hovering, keys and the screen reader go to what is below. Slint can't make a part of the window ignore those while it runs, so the build sees to it, in [`drawn.rs`](../drawn.rs). It stops with an error if one of the two has something else in it, however deep, than `Rectangle`, `Image`, `Text`, `Path`, `Timer` and layouts. `Text` and `Image` need `accessible-role: none`, since a screen reader comes to them otherwise. What isn't checked is what their code does: a timer in `Over` can still set a global or call a callback that the module has made.
+
+They cost nothing when they aren't used, and nothing while what they draw stands still. What moves costs more than its size. The window is drawn without the graphics card, and what has changed is gathered in at most three rectangles, with all that is in them drawn again. So a few small things that are spread out can draw most of the list at every step. Twelve of 6 by 6 pixels, moved four times a second, had about half of the list drawn each time. That took about 3% of one processor core on a fast laptop with a sharp screen, about 1% when they moved once a second, and nothing when they stood still. Kept together in a band 100 pixels high, a step was three times as cheap to draw. Move few things, in slow steps, all in the same step, and only while `Slots.in-front` is true. Remove with `if` what isn't shown.
+
 ## What it can use
 
 | What | From | What it is |
@@ -71,7 +100,7 @@ To look at it without the hub: `cargo run -- --samples`. The samples have their 
 ## What a module can't do
 
 - Change what sessions do or are told. It gets no connection to the hub.
-- Hide, delay, draw or answer permission requests and questions. Its two places are clipped and away from them, and it hears of something only when the window has been told, and of an answer only when it has been sent.
-- Take the app with it when it panics in `hear` or while it starts. One that panics in `hear` is dropped, also if it panics again in `Drop`, and the dots come back if it drew the marks. If one panics while it starts, all of them are left out.
+- Hide, delay, draw or answer permission requests and questions. All its places are clipped and in the list, away from them, and it hears of something only when the window has been told, and of an answer only when it has been sent.
+- Take the app with it when it panics in `hear` or while it starts. One that panics in `hear` is dropped, also if it panics again in `Drop`, the dots come back if it drew the marks, and `Over` and `OnRow` are gone unless another module draws them. If one panics while it starts, all of them are left out.
 
 This is a boundary and not a lock. Modules are compiled in and run with the app's rights, so one that goes around `hear` can do what the app can, and one that is slow or panics in a timer or a callback of its own disturbs the window. Only build in code that you trust.

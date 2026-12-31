@@ -40,3 +40,28 @@ export component Side {
         background: root.dark && Slots.in-front ? Look.side : #9cc3ff;
     }
 }
+
+// Over the list, on top of everything there. The app gives it its size, and lets the mouse through.
+export component Over {
+    // A square falls in steps while the window is in front, and otherwise it hangs where it is.
+    property <int> step;
+    Timer {
+        interval: 1s;
+        running: Slots.in-front && Example.line != "";
+        triggered => { root.step = mod(root.step + 1, 20); }
+    }
+    if Example.line != "": Rectangle {
+        x: 150px;
+        y: root.step * 10px;
+        width: 14px;
+        height: 14px;
+        background: #c38fff;
+    }
+}
+
+// On each row, in the place that is lit when the mouse is over it.
+export component OnRow {
+    // Empty on a row that isn't a session.
+    in property <string> session;
+    if Example.line != "" && root.session != "": Rectangle { y: 0px; height: 3px; background: #8fffc3; }
+}

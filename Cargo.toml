@@ -19,6 +19,8 @@ hub = { path = "crates/hub" }
 hub-core = { path = "crates/core" }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 pulldown-cmark = { version = "0.13", default-features = false }
+# The same that slint-build brings along, to look into what the modules draw. See crates/app/drawn.rs.
+i-slint-compiler = "1.19"
 rfd = { version = "0.18", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
