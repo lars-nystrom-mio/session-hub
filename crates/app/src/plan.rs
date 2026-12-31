@@ -14,6 +14,7 @@ pub struct Worker {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
+    /// `#12`, or nothing for an item that has a short name instead of a number.
     pub number: String,
     pub title: String,
     pub about: String,
@@ -35,15 +36,20 @@ pub fn rows(plan: &Plan, worker: impl Fn(&str) -> Option<Worker>) -> Vec<Row> {
     };
     let place = |key: &str| plan.items.iter().position(|i| i.key() == key);
     let one = |(at, i): (usize, &Item)| {
+        // The column with the numbers has no room for it.
+        let repo = |about: &str| match in_several_repos(plan) {
+            true => format!("{}: {about}", i.repo),
+            false => about.into(),
+        };
         let row = Row {
-            number: short(plan, &i.key()),
+            number: number(i).unwrap_or_default(),
             title: i.title.clone(),
             skipped: i.start == Start::Skip,
             ..Row::default()
         };
         if let Some(w) = &workers[at] {
             return Row {
-                about: w.about.clone(),
+                about: repo(&w.about),
                 light: w.light,
                 session: w.id.clone(),
                 skipped: false,
@@ -80,7 +86,11 @@ pub fn rows(plan: &Plan, worker: impl Fn(&str) -> Option<Worker>) -> Vec<Row> {
         } else if !i.reason.is_empty() {
             about += &format!(": {}", i.reason);
         }
-        Row { about, held, ..row }
+        Row {
+            about: repo(&about),
+            held,
+            ..row
+        }
     };
     let mut rows: Vec<_> = plan.items.iter().enumerate().map(one).collect();
 
@@ -143,13 +153,34 @@ pub fn tally(rows: &[Row]) -> String {
     parts.join(", ")
 }
 
-/// The number alone, when all items are in one repository.
-pub fn short(plan: &Plan, key: &str) -> String {
+fn in_several_repos(plan: &Plan) -> bool {
     let repo = plan.items.first().map(|i| &i.repo);
-    let several = plan.items.iter().any(|i| Some(&i.repo) != repo);
-    match key.split_once('#') {
-        Some((_, id)) if !several => format!("#{id}"),
-        _ => key.into(),
+    plan.items.iter().any(|i| Some(&i.repo) != repo)
+}
+
+/// `#12`. An orchestrator makes up a short name for what has no issue, and nobody else knows it.
+fn number(i: &Item) -> Option<String> {
+    let is_number = i.id.bytes().all(|b| b.is_ascii_digit());
+    is_number.then(|| format!("#{}", i.id))
+}
+
+/// An item where others are said to wait for it: its number, with the repository if there are several, or its title.
+pub fn short(plan: &Plan, key: &str) -> String {
+    let Some(i) = plan.item(key) else {
+        return key.into();
+    };
+    match number(i) {
+        Some(_) if in_several_repos(plan) => key.into(),
+        Some(number) => number,
+        None => i.title.clone(),
+    }
+}
+
+/// An item's number as in `short`, and its title. Only the title if it has no number.
+pub fn full_title(plan: &Plan, i: &Item) -> String {
+    match number(i) {
+        Some(_) => format!("{} {}", short(plan, &i.key()), i.title),
+        None => i.title.clone(),
     }
 }
 
@@ -221,6 +252,36 @@ mod tests {
         let rows = rows(&going, done);
         assert_eq!(rows[0].session, "s1");
         assert_eq!(tally(&rows), "1 of 4 done");
+    }
+
+    #[test]
+    fn a_made_up_name_is_not_shown() {
+        let named = |repo: &str, id: &str, title: &str, after: &[&str]| json!({"repo":repo,"id":id,"title":title,"start":"later","after":after});
+        let one = plan(
+            json!([
+                named("a", "remove-checks", "Remove the checks", &[]),
+                named("a", "pets", "Pets", &["remove-checks", "7"]),
+                named("a", "7", "Seven", &[])
+            ]),
+            json!([]),
+        );
+        let got = rows(&one, |_| None);
+        assert_eq!(got[0].number, "");
+        assert_eq!(got[2].number, "#7");
+        assert_eq!(got[1].about, "After Remove the checks, #7");
+        assert_eq!(full_title(&one, &one.items[0]), "Remove the checks");
+        assert_eq!(full_title(&one, &one.items[2]), "#7 Seven");
+
+        // The same number may be in both, so the repository is said.
+        let two = plan(
+            json!([
+                named("a", "7", "Seven", &[]),
+                named("b", "7", "Other", &["a#7"])
+            ]),
+            json!([]),
+        );
+        let got = rows(&two, |_| None);
+        assert_eq!((&*got[1].number, &*got[1].about), ("#7", "b: After a#7"));
     }
 
     fn lanes(rows: &[Row]) -> i32 {

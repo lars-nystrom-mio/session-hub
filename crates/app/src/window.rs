@@ -327,6 +327,7 @@ impl Window {
         self.choose(match state {
             "plan-waits" => "Checkout bug batch",
             "session" => "97",
+            "names" => "Framework upgrade",
             _ => "Remote runs cleanup",
         });
         match state {
@@ -616,6 +617,7 @@ impl Window {
                 true => "Explorations".into(),
                 false => "Outside the plan".into(),
             });
+            app.set_plan_numbered(new.0.iter().any(|r| !r.number.is_empty()));
             app.set_plan_items(plan::model(&new.0));
             app.set_plan_others(plan::model(&new.1));
             self.plan = new;
@@ -1128,7 +1130,7 @@ fn title(entries: &[Entry], e: &Entry) -> String {
         let parent = entries.iter().find(|p| p.session.id == *parent)?;
         let (plan, key) = (parent.session.plan.as_ref()?, e.session.item.as_ref()?);
         let item = plan.item(key)?;
-        Some(format!("{} {}", plan::short(plan, key), item.title))
+        Some(plan::full_title(plan, item))
     };
     of_plan().unwrap_or_else(|| e.session.name.clone())
 }

@@ -24,7 +24,7 @@ component Item inherits Rectangle {
     property <bool> opens: r.session != "";
     // Where the dot is, and the lines meet it.
     property <length> middle: root.height / 2;
-    property <length> text-x: r.number == "" ? 42px : 114px;
+    in property <length> text-x: 42px;
     height: 59.4px;
     background: root.opens && touch.has-hover ? Look.hover : transparent;
     accessible-role: button;
@@ -119,6 +119,8 @@ export component PlanPanel inherits Rectangle {
     in property <string> title;
     in property <string> tally;
     in property <[PlanRow]> items;
+    // Some item has a number, so there is a column for them. Without it the titles begin where the numbers would.
+    in property <bool> numbered;
     // Sessions that work on something outside the plan, and what to call them.
     in property <[PlanRow]> others;
     in property <string> others-are;
@@ -172,7 +174,7 @@ export component PlanPanel inherits Rectangle {
                     }
                 }
                 if root.items.length > 0: Rectangle { height: 6.6px; }
-                for r in root.items: Item { r: r; open => { root.open(r.session); } }
+                for r in root.items: Item { r: r; text-x: root.numbered ? 114px : 59.4px; open => { root.open(r.session); } }
                 if root.items.length > 0: Rectangle { height: 6.6px; }
                 if root.others.length > 0: Rectangle { height: 1px; background: Look.line; }
                 if root.others.length > 0: VerticalLayout {

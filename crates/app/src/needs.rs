@@ -137,7 +137,7 @@ fn items(plan: &Plan) -> Vec<Line> {
             when += &format!(", {}", i.reason);
         }
         Line {
-            text: format!("{} {}: {when}", short(&i.key()), i.title).into(),
+            text: format!("{}: {when}", crate::plan::full_title(plan, i)).into(),
             sign: 0,
         }
     };

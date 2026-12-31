@@ -98,6 +98,7 @@ export component App inherits Window {
     in property <string> plan-title;
     in property <string> plan-tally;
     in property <[PlanRow]> plan-items;
+    in property <bool> plan-numbered;
     in property <[PlanRow]> plan-others;
     in property <string> plan-others-are;
     in property <NeedView> go;
@@ -410,6 +411,7 @@ export component App inherits Window {
                             title: root.plan-title;
                             tally: root.plan-tally;
                             items: root.plan-items;
+                            numbered: root.plan-numbered;
                             others: root.plan-others;
                             others-are: root.plan-others-are;
                             go: root.go;

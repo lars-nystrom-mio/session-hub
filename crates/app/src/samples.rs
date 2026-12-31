@@ -231,7 +231,8 @@ pub fn layout() -> Vec<Sample> {
             Idle,
             "Two explorations compare upgrade paths.",
         )
-        .in_repo("shared-libs"),
+        .in_repo("shared-libs")
+        .planning(upgrade_plan()),
     ];
     for name in [
         "Which breaking changes affect us?",
@@ -258,6 +259,14 @@ fn runs_plan() -> Plan {
         {"repo":"session-board","id":"101","title":"Document the run file format","start":"later","after":["98","99"]},
         {"repo":"session-board","id":"94","title":"Runs vanish after a restart","start":"skip","reason":"in #97's pull request"}]});
     going(&plan)
+}
+
+/// What has no issue gets a short name from the orchestrator instead of a number.
+fn upgrade_plan() -> Plan {
+    going(&json!({"title":"Move to the new framework","items":[
+        {"repo":"shared-libs","id":"shared-base","title":"Upgrade the base library","start":"now"},
+        {"repo":"shared-libs","id":"move-logging-to-new-api","title":"Move logging to the new interface, with the old one kept for a while","start":"later","after":["shared-base"]},
+        {"repo":"shared-libs","id":"remove-shim","title":"Remove the shim","start":"later","after":["shared-base"]}]}))
 }
 
 fn import_plan() -> Plan {
