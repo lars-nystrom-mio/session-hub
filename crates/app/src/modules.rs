@@ -6,6 +6,7 @@ use crate::{App, Slots, built_in};
 use hub::client::Event;
 use hub_core::session::{Reported, Session, Update};
 use hub_core::wire::{Answer, Request};
+use slint::private_unstable_api::re_exports::WindowInner;
 use slint::{ComponentHandle, Weak};
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -76,11 +77,28 @@ thread_local! {
 pub fn open(app: &App, data: &Path) {
     let off = switched_off(data);
     let is_on = |name: &str| !off.iter().any(|o| o == name);
+    answer_in_front(app);
     let all = catch_unwind(AssertUnwindSafe(|| built_in::all(app, data, &is_on)));
     HOST.with_borrow_mut(|h| {
         h.app = app.as_weak();
         h.modules = all.unwrap_or_default();
         h.show_marks();
+    });
+}
+
+/// For `Slots.in-front`. Call it before a module starts, since an answer that comes later isn't noticed.
+///
+/// What it reads are properties in Slint, so Slint asks again when one of them has changed, and only if something uses the
+/// answer. Slint 1.19 has no public way to ask whether a window is active, so `WindowInner` is from its private API, which
+/// may change in any version. If this stops building, look for a public way first, and then for where `active` has gone.
+/// Keep it here: modules use `Slots.in-front`, so that a new version of Slint breaks our build and not theirs.
+fn answer_in_front(app: &App) {
+    let weak = app.as_weak();
+    app.global::<Slots>().on_ask_in_front(move || {
+        weak.upgrade().is_some_and(|app| {
+            let window = app.window();
+            WindowInner::from_pub(window).active() && !window.is_minimized()
+        })
     });
 }
 
@@ -207,10 +225,46 @@ impl Host {
     }
 }
 
+/// The app with its modules in a window that needs no screen, and what lets that many milliseconds go by. One for each test,
+/// since a thread can only have one.
+#[cfg(test)]
+pub fn without_screen() -> (App, impl Fn(u64)) {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Platform, WindowAdapter, update_timers_and_animations};
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    struct NoScreen(Rc<MinimalSoftwareWindow>, Rc<Cell<Duration>>);
+    impl Platform for NoScreen {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+        fn duration_since_start(&self) -> Duration {
+            self.1.get()
+        }
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let time = Rc::<Cell<Duration>>::default();
+    slint::platform::set_platform(Box::new(NoScreen(window, time.clone()))).unwrap();
+    let app = App::new().unwrap();
+    // A folder that isn't there, so all modules are on.
+    let data = std::env::temp_dir().join("session-hub-no-modules-json");
+    open(&app, &data);
+    app.show().unwrap();
+    // In small steps, so that every timer has its turn.
+    let pass = move |ms: u64| {
+        for _ in 0..ms.div_ceil(10) {
+            time.set(time.get() + Duration::from_millis(10));
+            update_timers_and_animations();
+        }
+    };
+    (app, pass)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hub_core::session::{Need, State};
+    use slint::platform::WindowEvent::WindowActiveChanged;
     use std::rc::Rc;
 
     type Heard = Rc<RefCell<Vec<String>>>;
@@ -463,5 +517,21 @@ mod tests {
             assert_eq!(switched_off(&data), off, "{text}");
         }
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn in_front_is_active_and_not_minimized() {
+        let (app, _) = without_screen();
+        let in_front = || app.global::<Slots>().get_in_front();
+        let window = app.window();
+        assert!(!in_front());
+        window.dispatch_event(WindowActiveChanged(true));
+        assert!(in_front());
+        window.set_minimized(true);
+        assert!(!in_front());
+        window.set_minimized(false);
+        assert!(in_front());
+        window.dispatch_event(WindowActiveChanged(false));
+        assert!(!in_front());
     }
 }

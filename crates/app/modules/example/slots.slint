@@ -1,4 +1,5 @@
 import { Example } from "globals.slint";
+import { Slots } from "../../ui/modules.slint";
 
 // Beside each session, in a place of 46 by 52 pixels.
 export component Mark {
@@ -12,4 +13,18 @@ export component Mark {
 export component Side {
     height: Example.line == "" ? 0px : 40px;
     Text { x: 20px; text: Example.line; color: #9cc3ff; }
+
+    // It blinks while the window is in front, and otherwise it is lit.
+    property <bool> dark;
+    Timer {
+        interval: 1s;
+        running: Slots.in-front && Example.line != "";
+        triggered => { root.dark = !root.dark; }
+    }
+    if Example.line != "": Rectangle {
+        x: 8px;
+        width: 6px;
+        height: 6px;
+        background: root.dark && Slots.in-front ? transparent : #9cc3ff;
+    }
 }

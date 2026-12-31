@@ -38,6 +38,16 @@ A module implements `Module` in [`src/modules.rs`](../src/modules.rs), and `hear
 
 Keep it light. The window's thread runs it, so the window stands still while `hear` works. Move things with a `Timer` in steps instead of `animate`, which draws the window again and again, and let nothing move when nothing happens. Undo in `Drop` what the module has put in the window. Use only the crates that the app has, since a new one changes files that git follows.
 
+A module that moves should stand still when the window isn't in front, since the window may be open all day behind others. `Slots.in-front` is true while the window is active and not minimized. Put it in the `running` of every timer that moves something:
+
+```
+import { Slots } from "../../ui/modules.slint";
+
+Timer { interval: 1s; running: Slots.in-front; triggered => { … } }
+```
+
+Let what stands still rest in a pose that is still true, whatever step it stopped at: the example's light is lit, and an animal that sleeps still looks asleep. What happens to the sessions should show at once also then. The app tells of a change as it comes, so nothing has to look for it. Don't ask Slint yourself, since that takes its private API, which may change in any version.
+
 To look at it without the hub: `cargo run -- --samples`. The samples have their own data folder, `session-hub-samples` in the temporary folder, which may be missing.
 
 ## Switch one off
