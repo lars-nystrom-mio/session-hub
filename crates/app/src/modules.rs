@@ -4,7 +4,7 @@
 //! Everything here runs on the window's own thread.
 use crate::{App, Slots, built_in};
 use hub::client::Event;
-use hub_core::session::{Session, Update};
+use hub_core::session::{Reported, Session, Update};
 use hub_core::wire::{Answer, Request};
 use slint::{ComponentHandle, Weak};
 use std::cell::RefCell;
@@ -167,7 +167,12 @@ impl Host {
             return;
         };
         let before = std::mem::replace(&mut self.sessions[at], now.clone());
-        if now.reported.is_some() && before.reported != now.reported {
+        // That the person has seen a report makes it no new one.
+        let report = |s: &Session| {
+            let r = s.reported.clone()?;
+            Some(Reported { seen: false, ..r })
+        };
+        if now.reported.is_some() && report(&before) != report(&now) {
             self.tell(&Happening::Reported(&now));
         }
         if before != now {
@@ -197,7 +202,7 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_core::session::{Need, Reported, State};
+    use hub_core::session::{Need, State};
     use std::rc::Rc;
 
     type Heard = Rc<RefCell<Vec<String>>>;
@@ -322,6 +327,7 @@ mod tests {
         a.reported = Some(Reported {
             kind: "STARTED".into(),
             summary: "On it.".into(),
+            ..Reported::default()
         });
         hear(&mut host, changed(&a));
         // What was reported before the window opened is no news.
@@ -335,6 +341,14 @@ mod tests {
         assert_eq!(heard(&all), ["a Idle to Working"]);
 
         a.reported.as_mut().unwrap().kind = "DONE".into();
+        hear(&mut host, changed(&a));
+        assert_eq!(heard(&all), ["a reported DONE", "a Working to Working"]);
+
+        a.reported.as_mut().unwrap().seen = true;
+        hear(&mut host, changed(&a));
+        assert_eq!(heard(&all), ["a Working to Working"]);
+
+        a.reported.as_mut().unwrap().at = 1;
         hear(&mut host, changed(&a));
         assert_eq!(heard(&all), ["a reported DONE", "a Working to Working"]);
 
