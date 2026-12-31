@@ -3,9 +3,11 @@
 //! They are where Claude Code's own are, in `.claude/worktrees` of the repository. Everything here can take
 //! seconds, so it runs on a thread of its own.
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// A fetch from a server that doesn't answer has to end some time.
@@ -66,6 +68,8 @@ pub fn make(folder: &Path, name: &str) -> Result<Option<Worktree>, String> {
         folder: path.join(inside.trim_end_matches('/')),
         path,
     };
+    let turn = turn_in(repo);
+    let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
     let start = newest(repo)?;
     if made.path.is_dir() {
         // Left by a hub that ended before it could write this down.
@@ -85,6 +89,8 @@ pub fn remove_if_merged(w: &Worktree) -> Result<bool, String> {
     if !w.path.is_dir() {
         return Ok(true);
     }
+    let turn = turn_in(&w.repo);
+    let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
     if !git(&w.path, &["status", "--porcelain"])?.is_empty() {
         return Ok(false);
     }
@@ -106,12 +112,25 @@ pub fn remove_if_merged(w: &Worktree) -> Result<bool, String> {
     Ok(true)
 }
 
+/// To hold while working in a repository. Two fetches of the same news at once make one of them fail.
+fn turn_in(repo: &Path) -> Arc<Mutex<()>> {
+    static ALL: Mutex<Option<HashMap<PathBuf, Arc<Mutex<()>>>>> = Mutex::new(None);
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    let all = all.get_or_insert_default();
+    all.entry(repo.into()).or_default().clone()
+}
+
 /// Fetch, and give the commit that the default branch is at.
 fn newest(repo: &Path) -> Result<String, String> {
     if git(repo, &["remote", "get-url", "origin"]).is_err() {
         return git(repo, &["rev-parse", "HEAD"]);
     }
-    git(repo, &["fetch", "--quiet", "origin"])?;
+    let fetch = || git(repo, &["fetch", "--quiet", "origin"]);
+    fetch().or_else(|e| {
+        // A session or the person may be fetching too, and then the news is here a moment later.
+        let taken = e.contains("cannot lock ref");
+        if taken { fetch() } else { Err(e) }
+    })?;
     let named = git(
         repo,
         &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
@@ -293,6 +312,26 @@ mod tests {
         assert!(!w.path.exists());
         // The session may be woken again.
         assert_eq!(make(&r.clone_folder(), "work").unwrap(), Some(w));
+    }
+
+    #[test]
+    fn several_can_be_made_at_once() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        for round in 0..5 {
+            commit(&r.server(), "new.txt", &format!("{round}\n"));
+            let made: Vec<_> = (0..6)
+                .map(|n| {
+                    let mine = mine.clone();
+                    std::thread::spawn(move || make(&mine, &format!("w{round}-{n}")))
+                })
+                .collect();
+            for m in made {
+                let w = m.join().unwrap().unwrap().unwrap();
+                let text = std::fs::read_to_string(w.path.join("new.txt")).unwrap();
+                assert_eq!(text.trim(), round.to_string());
+            }
+        }
     }
 
     #[test]
