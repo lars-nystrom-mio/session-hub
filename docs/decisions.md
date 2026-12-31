@@ -4,6 +4,7 @@ Newest first. Add a line when something is settled that a later reader would oth
 
 | Date | Decision | Why |
 | --- | --- | --- |
+| 2026-12-31 | `/clear` is the app's own. An orchestrator goes through its notes, the person sees them, and a new conversation begins with them. The old one can still be read. | The owner wants to clear an orchestrator without losing what matters. Claude Code's own `/clear` keeps nothing. |
 | 2026-12-31 | The app has a page with its settings, and with what it tells its sessions, which can be read there and not changed. | The owner wants to see what the app does by itself. The text is changed in `roles.rs`, with the owner's yes. |
 | 2026-12-31 | What is in the middle, such as the conversation, is centered in the room that it has. | The owner likes it better than along the list, and is used to it from similar apps. |
 | 2026-12-31 | Two or more sessions of an orchestrator that are done fold into one line in the list, such as "4 done". One that asks, works or failed never does, nor the one that is shown. | They stayed in the list as long as their orchestrator. |

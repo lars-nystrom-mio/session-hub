@@ -5,7 +5,7 @@
 use crate::launch::Launch;
 use crate::log::Log;
 use crate::process::{Output, Process};
-use crate::roles::{MARK, for_the_person, instructions};
+use crate::roles::{MARK, TIDY, after_compact, for_the_person, instructions};
 use crate::store::{KINDS, Message as Said, Record, Report, Store, VERSION};
 use crate::terminal::is_open;
 use crate::tools::{Call, Desk, Tools, settings};
@@ -13,12 +13,13 @@ use crate::worktree::{Worktree, make, name_for, remove_if_merged};
 use base64::prelude::*;
 use hub_core::account::{Account, api_key};
 use hub_core::claude::{claude_path, messages_given, projects_dir, transcript_in};
-use hub_core::commands::{Command, commands_of};
+use hub_core::commands::{Command, commands_of, is_clear};
 use hub_core::conversation::{Item, Kind, items_of, read_transcript};
+use hub_core::notes::{self, as_text};
 use hub_core::passed;
 use hub_core::pictures;
 use hub_core::plan::{Plan, Start};
-use hub_core::session::{Mode, Need, Reported, Role, Session, Setup, State, Update};
+use hub_core::session::{Earlier, Mode, Need, Reported, Role, Session, Setup, State, Update};
 use hub_core::settings::Settings;
 pub use hub_core::steps;
 use hub_core::wire::NewSession;
@@ -83,6 +84,8 @@ fact finished, just say so.";
 
 /// The id of the request that every process begins with.
 const INIT: &str = "init";
+/// The id of the hook that Claude Code calls when it has shortened a conversation.
+const COMPACTED: &str = "compacted";
 /// The id of a request for how much of the subscription is used.
 const USAGE: &str = "usage";
 /// How often to ask for that. It only happens when a session has done something.
@@ -500,6 +503,15 @@ impl Inner {
                 pictures,
             } => {
                 let at = self.find(&session)?;
+                if is_clear(&text, &self.sessions[at].commands) {
+                    if !pictures.is_empty() {
+                        return Err(
+                            "Remove the pictures first, or send them without /clear.".into()
+                        );
+                    }
+                    self.clear(at)?;
+                    return Ok(None);
+                }
                 let folder = pictures::folder_in(&self.config.data);
                 let there = |p: &String| pictures::type_of(p).is_some() && folder.join(p).is_file();
                 if !pictures.iter().all(there) {
@@ -540,6 +552,35 @@ impl Inner {
             Request::Go { session, answers } => {
                 let at = self.find(&session)?;
                 self.go(at, &answers)?;
+            }
+            Request::Note { session, note } => {
+                let at = self.find(&session)?;
+                let note = notes::Note {
+                    at: now() / 1_000_000,
+                    ..note
+                };
+                notes::write(&mut self.sessions[at].record.session.notes, note)?;
+                // The next process starts with them.
+                self.sessions[at].outdated = self.sessions[at].process.is_some();
+                self.changed(at);
+            }
+            Request::Afresh { session, go } => {
+                let at = self.find(&session)?;
+                let session = &mut self.sessions[at].record.session;
+                if !go {
+                    session.fresh = false;
+                    self.changed(at);
+                } else if session.can_start_afresh() {
+                    self.start_afresh(at)?;
+                } else {
+                    return Err("Wait until the orchestrator has gone through its notes.".into());
+                }
+            }
+            Request::Earlier { session, which } => {
+                let items = self.store.earlier(&session, which);
+                let items = items.map_err(|e| format!("It could not be read: {e}"))?;
+                let items = serde_json::to_string(&items).map_err(|e| e.to_string())?;
+                return Ok(Some(items));
             }
             Request::PutAway { session, away } => {
                 let at = self.find(&session)?;
@@ -671,7 +712,7 @@ impl Inner {
             r.record.resumed += 1;
             if known == Some(true) {
                 let transcript =
-                    transcript_in(&self.projects(), &self.sessions[at].record.session.id);
+                    transcript_in(&self.projects(), self.sessions[at].record.conversation());
                 let mut given = transcript
                     .and_then(|t| messages_given(&t).ok())
                     .unwrap_or_default();
@@ -815,6 +856,9 @@ impl Inner {
                 plan: None,
                 item: None,
                 steps: vec![],
+                notes: vec![],
+                fresh: false,
+                earlier: vec![],
                 put_away: false,
                 needs: vec![],
             },
@@ -827,6 +871,7 @@ impl Inner {
             in_turn: false,
             unanswered: vec![],
             resumed: 0,
+            conversation: None,
             transcript_length: 0,
         };
         let saved = self.store.save(&record);
@@ -882,6 +927,64 @@ impl Inner {
         } else {
             self.set_state(at, State::Queued);
         }
+        Ok(())
+    }
+
+    /// The person wants to start afresh. An orchestrator goes through its notes first.
+    fn clear(&mut self, at: usize) -> Answer<()> {
+        let r = &self.sessions[at];
+        let resting = matches!(r.record.session.state, State::Idle | State::Stopped);
+        if !resting || !r.waiting.is_empty() || r.git {
+            return Err("Wait until the turn has ended, and clear it then.".into());
+        }
+        if r.items.is_empty() {
+            return Err("There is nothing to clear yet.".into());
+        }
+        if r.is_child() {
+            return self.start_afresh(at);
+        }
+        self.sessions[at].record.session.fresh = true;
+        let sent = self.send(at, Kind::Report, TIDY);
+        if sent.is_err() {
+            self.sessions[at].record.session.fresh = false;
+        }
+        sent
+    }
+
+    /// Put the conversation aside and begin a new one. The next message starts it, and a session that an orchestrator
+    /// started gets its brief again with it.
+    fn start_afresh(&mut self, at: usize) -> Answer<()> {
+        let id = self.sessions[at].record.session.id.clone();
+        let n = self.store.put_aside(&id);
+        let n = n.map_err(|e| format!("The conversation could not be put aside: {e}"))?;
+        self.sleep(at, "starts afresh, so its process ends");
+        let r = &mut self.sessions[at];
+        let times = r.items.iter().map(|i| i.at);
+        let from = times.filter(|t| *t > 0).min().unwrap_or(0);
+        r.items.clear();
+        r.live.clear();
+        (r.background, r.timer) = (0, false);
+        r.record.conversation = Some(Uuid::new_v4().to_string());
+        r.record.in_turn = false;
+        r.record.unanswered.clear();
+        let to = now() / 1_000_000;
+        let session = &mut r.record.session;
+        session.earlier.push(Earlier { n, from, to });
+        session.steps.clear();
+        session.fresh = false;
+        self.save(at);
+        let whole = self.sessions[at].whole();
+        self.tell(&whole);
+        let session = &self.sessions[at].record.session;
+        let said = match (session.role, session.notes.len()) {
+            (Role::Orchestrator, 0) => {
+                "Started afresh. The orchestrator has no notes from before.".into()
+            }
+            (Role::Orchestrator, 1) => "Started afresh with 1 note from before.".into(),
+            (Role::Orchestrator, n) => format!("Started afresh with {n} notes from before."),
+            _ => "Started afresh. It gets its brief again with the next message.".to_string(),
+        };
+        self.add(at, vec![Item::new(Kind::Note, "", said)]);
         Ok(())
     }
 
@@ -1210,7 +1313,7 @@ impl Inner {
         if self.quitting {
             return Err("The hub is ending.".into());
         }
-        if transcript_in(&self.projects(), &r.record.session.id).is_none() {
+        if transcript_in(&self.projects(), r.record.conversation()).is_none() {
             return Err("There is no conversation to open yet. Write something first.".into());
         }
         let mut run = self.with_launch(at, |l| l.in_terminal())?;
@@ -1235,14 +1338,14 @@ impl Inner {
     }
 
     fn transcript_length(&self, at: usize) -> u64 {
-        let transcript = transcript_in(&self.projects(), &self.sessions[at].record.session.id);
+        let transcript = transcript_in(&self.projects(), self.sessions[at].record.conversation());
         let about = transcript.and_then(|t| t.metadata().ok());
         about.map_or(0, |m| m.len())
     }
 
     /// What Claude Code has written down since the transcript had this length.
     fn said_since(&self, at: usize, length: u64) -> Vec<Item> {
-        let transcript = transcript_in(&self.projects(), &self.sessions[at].record.session.id);
+        let transcript = transcript_in(&self.projects(), self.sessions[at].record.conversation());
         let new = transcript.and_then(|t| {
             let mut file = File::open(t).ok()?;
             file.seek(SeekFrom::Start(length)).ok()?;
@@ -1266,9 +1369,10 @@ impl Inner {
         }
         let claude = self.claude()?;
         let config = self.config.claude_config.clone();
+        let conversation = self.sessions[at].record.conversation().to_string();
         let (id, queue, reply) = (session.to_string(), self.queue.clone(), reply.clone());
         std::thread::spawn(move || {
-            let open = is_open(&claude, config.as_deref(), &id, TIME_TO_LOOK);
+            let open = is_open(&claude, config.as_deref(), &conversation, TIME_TO_LOOK);
             let _ = queue.send(Message::Looked(id, open, reply));
         });
         Ok(())
@@ -1315,7 +1419,7 @@ impl Inner {
             ));
         }
         let claude = self.claude()?;
-        let id = &r.record.session.id;
+        let (id, conversation) = (&r.record.session.id, r.record.conversation());
         let settings = settings(self.tools.port, &r.token);
         let own = self.store.folder_of(id);
         let (role_file, mcp_file) = (own.join("role.txt"), own.join("mcp.json"));
@@ -1328,8 +1432,8 @@ impl Inner {
 
         Ok(then(Launch {
             claude: &claude,
-            session: id.parse().expect("made from a Uuid"),
-            resume: transcript_in(&self.projects(), id).is_some(),
+            session: conversation.parse().map_err(|_| "Its record is damaged.")?,
+            resume: transcript_in(&self.projects(), conversation).is_some(),
             name: &r.record.session.name,
             folder: &r.record.session.folder,
             more_folders: &r.record.session.repos,
@@ -1364,9 +1468,12 @@ impl Inner {
         r.process = Some(process);
         (r.background, r.timer, r.outdated) = (0, false, false);
         r.unsettled.clear();
-        r.write(
-            &json!({"type":"control_request","request_id":INIT,"request":{"subtype":"initialize"}}),
-        );
+        let mut request = json!({"subtype":"initialize"});
+        if !r.is_child() {
+            request["hooks"] =
+                json!({"SessionStart":[{"matcher":"compact","hookCallbackIds":[COMPACTED]}]});
+        }
+        r.write(&json!({"type":"control_request","request_id":INIT,"request":request}));
         Ok(resume)
     }
 
@@ -1470,6 +1577,14 @@ impl Inner {
     fn request(&mut self, at: usize, v: &Value) {
         let (id, q) = (v["request_id"].as_str().unwrap_or(""), &v["request"]);
         let r = &mut self.sessions[at];
+        if q["subtype"] == "hook_callback" && q["callback_id"] == COMPACTED {
+            let notes = after_compact(&r.record.session.notes);
+            let output = json!({"hookSpecificOutput":
+                {"hookEventName":"SessionStart","additionalContext":notes}});
+            r.write(&json!({"type":"control_response","response":
+                {"subtype":"success","request_id":id,"response":output}}));
+            return;
+        }
         if q["subtype"] != "can_use_tool" {
             r.write(&json!({"type":"control_response","response":
                 {"subtype":"error","request_id":id,"error":"not supported by this host"}}));
@@ -1580,6 +1695,14 @@ impl Inner {
                     _ => return Err("The role is delivery or exploration.".into()),
                 };
                 self.start_child(me, role, &call.input)
+            }
+            (Role::Orchestrator, "remember") => {
+                let at = now() / 1_000_000;
+                let session = &mut self.sessions[me].record.session;
+                session.notes = notes::change(&session.notes, &call.input, at)?;
+                let all = as_text(&session.notes);
+                self.changed(me);
+                Ok(format!("Your notes are now:\n{all}"))
             }
             (Role::Orchestrator, "plan") => self.set_plan(me, &call.input),
             (Role::Orchestrator, "list_sessions") => Ok(self.list_children(me)),

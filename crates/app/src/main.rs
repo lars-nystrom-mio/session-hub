@@ -14,6 +14,7 @@ mod icon;
 mod kept;
 mod link;
 mod markdown;
+mod memory;
 mod menu;
 mod needs;
 mod picture;

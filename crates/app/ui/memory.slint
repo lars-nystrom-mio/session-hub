@@ -1,0 +1,206 @@
+// What an orchestrator remembers from one conversation to the next, and its earlier conversations. Rust makes what is
+// shown (memory.rs).
+import { ScrollView } from "std-widgets.slint";
+import { Look, Button, Field } from "look.slint";
+import { Heading, Label } from "setup.slint";
+
+export struct NoteView { n: int, text: string, when: string }
+export struct NoteGroup { title: string, about: string, notes: [NoteView] }
+export struct EarlierView { n: int, when: string }
+
+component Act inherits Text {
+    callback clicked();
+    color: touch.has-hover ? Look.text : Look.accent;
+    font-size: Look.small;
+    accessible-role: button;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Asks whether to start afresh, once the orchestrator has gone through its notes.
+export component FreshCard inherits Rectangle {
+    // In the conversation, where the notes aren't in sight.
+    in property <bool> can-look;
+    in property <int> notes;
+    callback go();
+    callback look();
+    callback keep();
+    vertical-stretch: 0;
+    background: Look.warn-bg;
+    border-radius: 8.8px;
+    border-width: 1px;
+    border-color: Look.warn;
+    VerticalLayout {
+        padding: 13px;
+        padding-left: 15.4px;
+        padding-right: 15.4px;
+        spacing: 11px;
+        Text { text: "Start afresh?"; color: Look.text; font-size: Look.size; font-weight: 600; }
+        Text {
+            text: (!root.can-look ? "The new conversation begins with only the notes below."
+                : root.notes == 0 ? "The orchestrator has no notes, so the new conversation begins with nothing from this one."
+                : root.notes == 1 ? "The new conversation begins with only the note that the orchestrator has."
+                : "The new conversation begins with only the " + root.notes + " notes that the orchestrator has.")
+                + " The plan and the sessions stay, and you can still read the old conversation.";
+            color: Look.dim;
+            font-size: Look.size;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Button { text: "Start afresh"; primary: true; clicked => { root.go(); } }
+            if root.can-look: Button { text: root.notes == 0 ? "Write a note" : "Look at the notes"; clicked => { root.look(); } }
+            Button { text: "Keep going"; clicked => { root.keep(); } }
+        }
+    }
+}
+
+component Writing inherits VerticalLayout {
+    in-out property <string> text <=> field.text;
+    callback save();
+    callback cancel();
+    init => { field.focus(); field.set-cursor-at-end(); }
+    spacing: 8px;
+    field := Field {
+        single-line: false;
+        height: max(self.wanted, 45px);
+        placeholder: "One thing, in a sentence or two";
+        key-pressed(e) => {
+            if (e.text == Key.Return && !e.modifiers.shift) {
+                root.save();
+                return accept;
+            }
+            if (e.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            reject
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        Button { text: "Save"; primary: true; clicked => { root.save(); } }
+        Button { text: "Cancel"; clicked => { root.cancel(); } }
+    }
+}
+
+export component MemoryPage inherits Rectangle {
+    in property <string> name;
+    in property <[NoteGroup]> groups;
+    in property <[EarlierView]> earlier;
+    in property <string> problem;
+    // The person can start afresh now.
+    in property <bool> fresh;
+    // They have asked to, and the orchestrator goes through its notes.
+    in property <bool> tidying;
+    callback close();
+    callback write(n: int, about: string, text: string);
+    callback clear();
+    callback afresh(go: bool);
+    callback read(n: int);
+
+    // The note that is being written: its number, or 0 and what it is about for a new one. -1 when there is none.
+    property <int> writing: -1;
+    property <string> writing-about;
+    property <string> draft;
+    function save(about: string) {
+        root.write(root.writing, about, root.draft);
+        root.writing = -1;
+    }
+
+    scroll := ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.visible-width;
+        content-height: max(all.preferred-height, self.visible-height);
+        all := VerticalLayout {
+            width: min(744px, scroll.visible-width);
+            x: (scroll.visible-width - self.width) / 2;
+            y: 0;
+            padding: 31px;
+            padding-top: 26px;
+            spacing: 8px;
+            alignment: start;
+            HorizontalLayout {
+                alignment: start;
+                Act { text: "Back to " + root.name; clicked => { root.close(); } }
+            }
+            Text { text: "What it remembers"; color: Look.text; font-size: 22px; font-weight: 700; }
+            Label { text: "The orchestrator writes these notes as you work, and begins every new conversation with them. Change or remove what isn't right."; }
+            if root.problem != "": Text { text: root.problem; color: Look.bad; font-size: Look.size; wrap: word-wrap; }
+            if root.fresh: Rectangle { height: 4px; }
+            if root.fresh: FreshCard {
+                go => { root.afresh(true); }
+                keep => { root.afresh(false); }
+            }
+            for g in root.groups: VerticalLayout {
+                spacing: 8px;
+                padding-top: 12px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Heading { text: g.title; horizontal-stretch: 0; }
+                    VerticalLayout {
+                        alignment: center;
+                        Act { text: "Add"; clicked => { root.draft = ""; root.writing-about = g.about; root.writing = 0; } }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if g.notes.length == 0 && !(root.writing == 0 && root.writing-about == g.about): Label { text: "None"; }
+                for note in g.notes: Rectangle {
+                    background: Look.card;
+                    border-radius: 6.6px;
+                    VerticalLayout {
+                        padding: 11px;
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        if root.writing == note.n: Writing {
+                            text <=> root.draft;
+                            save => { root.save(g.about); }
+                            cancel => { root.writing = -1; }
+                        }
+                        if root.writing != note.n: VerticalLayout {
+                            spacing: 5px;
+                            Text { text: note.text; color: Look.text; font-size: Look.size; wrap: word-wrap; }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 14px;
+                                Text { text: note.when; color: Look.dim; font-size: Look.small; }
+                                Act { text: "Change"; clicked => { root.draft = note.text; root.writing = note.n; } }
+                                Act { text: "Remove"; clicked => { root.write(note.n, g.about, ""); } }
+                            }
+                        }
+                    }
+                }
+                if root.writing == 0 && root.writing-about == g.about: Writing {
+                    text <=> root.draft;
+                    save => { root.save(g.about); }
+                    cancel => { root.writing = -1; }
+                }
+            }
+            if !root.fresh: VerticalLayout {
+                padding-top: 20px;
+                spacing: 8px;
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        text: root.tidying ? "Going through its notes" : "Start afresh";
+                        enabled: !root.tidying;
+                        clicked => { root.clear(); }
+                    }
+                }
+                Label { text: "The same as writing /clear. The orchestrator goes through its notes first, and you have the last word."; }
+            }
+            if root.earlier.length > 0: VerticalLayout {
+                padding-top: 12px;
+                spacing: 8px;
+                Heading { text: "Earlier conversations"; }
+                for e in root.earlier: HorizontalLayout {
+                    alignment: start;
+                    Act { text: e.when; font-size: Look.size; clicked => { root.read(e.n); } }
+                }
+            }
+        }
+    }
+}

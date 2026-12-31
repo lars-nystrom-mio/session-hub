@@ -43,7 +43,7 @@ pub fn is_step(name: &str) -> bool {
 pub fn of_steps<'a>(steps: impl Iterator<Item = (&'a str, &'a str)>) -> String {
     let (mut read, mut changed) = (HashSet::new(), HashSet::new());
     let (mut searched, mut ran, mut agents, mut other) = (0, 0, 0, 0);
-    let (mut looked, mut planned, mut listed) = (false, false, false);
+    let (mut looked, mut planned, mut listed, mut noted) = (false, false, false, false);
     let mut skills = vec![];
     for (name, text) in steps {
         match name {
@@ -55,6 +55,7 @@ pub fn of_steps<'a>(steps: impl Iterator<Item = (&'a str, &'a str)>) -> String {
             "Skill" => skills.push(of_call(name, text)),
             "mcp__hub__list_sessions" | "mcp__hub__read_session" => looked = true,
             "mcp__hub__plan" => planned = true,
+            "mcp__hub__remember" => noted = true,
             // The list itself stands above the conversation.
             "mcp__hub__steps" => listed = true,
             _ => other += 1,
@@ -74,6 +75,7 @@ pub fn of_steps<'a>(steps: impl Iterator<Item = (&'a str, &'a str)>) -> String {
     parts.extend(count(agents, "Used", "a helper", "helpers"));
     parts.extend(count(other, "Used", "a tool", "tools"));
     parts.extend(planned.then(|| "Updated its plan".into()));
+    parts.extend(noted.then(|| "Updated its notes".into()));
     if parts.is_empty() && listed {
         parts.push("Updated its steps".into());
     }
@@ -134,6 +136,7 @@ fn of_hub_call(tool: &str, input: &Value) -> String {
         "plan" if input["clear"] == true => "Cleared its plan".into(),
         "plan" => "Updated its plan".into(),
         "steps" => "Updated its steps".into(),
+        "remember" => "Updated its notes".into(),
         "read_session" => format!("Read what {} has done", s("name")),
         "list_sessions" => "Looked at its sessions".into(),
         "report" => {
@@ -236,6 +239,9 @@ pub fn of_letter(text: &str) -> (String, &str) {
     let text = passed::unwrap(text).map_or(text, |(_, after)| own_part(after));
     let (head, body) = text.split_once("\n\n").unwrap_or((text, ""));
     let head = head.trim_start_matches("[hub] ");
+    if head.starts_with("The person wants to start this conversation afresh.") {
+        return ("Asked it to go through its notes first".into(), head);
+    }
     if let Some(report) = head.strip_prefix("Automated report from session ") {
         let mut parts = report.splitn(3, ": ");
         let mut next = || parts.next().unwrap_or("");
