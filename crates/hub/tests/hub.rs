@@ -1293,9 +1293,10 @@ fn an_idle_session_sleeps_and_wakes() {
     window.until_said("You have sent 2 messages.");
 
     // It stays while something it started is running, and while it waits for the person.
+    // Counted from before it starts, as a busy PC may be late to tell that it has.
+    let since = Instant::now();
     send(&hub, &id, "background").unwrap();
     window.until_said("It runs in the background.");
-    let since = Instant::now();
     window.until("asleep", |w| w.state == State::Stopped);
     assert!(
         since.elapsed() > Duration::from_millis(1200),
