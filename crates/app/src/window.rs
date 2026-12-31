@@ -12,14 +12,16 @@ use crate::rows::Conversation;
 use crate::samples;
 use crate::steps::{self, Shown};
 use crate::{
-    App, Light, NeedView, SessionRow, SettingsView, Setup as SetupView, link, needs, settings,
-    words,
+    App, Light, NeedView, SessionRow, SettingsView, Setup as SetupView, clock, link, needs,
+    settings, words,
 };
 use hub::client::Event;
 use hub::terminal::InTerminal;
 use hub_core::account::{Account, Window as Period};
 use hub_core::conversation::{Item, Kind};
 use hub_core::notes::Note;
+use hub_core::pull::Pull;
+use hub_core::search::Found;
 use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
 use hub_core::settings::{ForNew, Settings, Told};
 use hub_core::steps::{now, progress};
@@ -62,6 +64,8 @@ pub struct Window {
     send_when_pasted: Option<String>,
     /// Runs out when nothing has been written for a while.
     to_save: slint::Timer,
+    /// Runs while something waits for the person, to show for how long.
+    waits: slint::Timer,
     /// What the person has folded or opened in the list. Orchestrators are open from the start, while `PUT_AWAY` and
     /// `done_under` are folded.
     turned: HashSet<String>,
@@ -115,6 +119,7 @@ impl Window {
             pasting: HashMap::new(),
             send_when_pasted: None,
             to_save: slint::Timer::default(),
+            waits: slint::Timer::default(),
             turned: HashSet::new(),
             list,
             account: Account::default(),
@@ -219,7 +224,9 @@ impl Window {
                 w.request(Request::Afresh { session, go }, Window::done);
             });
         });
-        app.on_read_earlier(|n| with(|w| w.read_earlier(n as u32)));
+        app.on_read_earlier(|n| with(|w| w.read_earlier(n as u32, None)));
+        app.on_search_earlier(|words| with(|w| w.search_earlier(&words)));
+        app.on_read_hit(|n, item| with(|w| w.read_hit(n as u32, item as usize)));
         app.on_leave_earlier(|| {
             with(|w| {
                 let id = w.selected.clone();
@@ -251,6 +258,15 @@ impl Window {
         app.on_write(|id, q, text| {
             with(|w| w.fill_in(&id, |all| needs::write(all, q as usize, &text)));
         });
+        app.on_seen(|session| {
+            with(|w| {
+                if w.is_settled() {
+                    let session = session.into();
+                    w.request(Request::Seen { session }, Window::done);
+                }
+            });
+        });
+        app.on_look_at_needs(|| with(|w| w.request(Request::Look, |_, _| {})));
         app.on_toggle(|row| {
             // The list asks for rows meanwhile, but never for the window.
             with(|w| w.shown().toggle(row as usize));
@@ -418,6 +434,9 @@ impl Window {
             self.drafts.insert(left, app.get_draft().into());
             app.set_draft(self.drafts.remove(&id).unwrap_or_default().into());
             app.set_problem("".into());
+            app.set_hits(ModelRc::default());
+            app.set_searched("".into());
+            app.set_search_words("".into());
             self.send_when_pasted = None;
             self.show_pictures();
         }
@@ -445,6 +464,13 @@ impl Window {
             "needs" => app.set_needs_open(true),
             "new" => self.begin_new(),
             "settings" => self.open_settings(),
+            "found" => {
+                let found = crate::samples::found();
+                app.set_search_words("end time".into());
+                app.set_searched(memory::searched(&found).into());
+                app.set_hits(memory::hits(&found, seconds()));
+                app.set_memory_open(true);
+            }
             "pictures" => {
                 let all = samples::pictures();
                 let said = |text: &str, pictures: &[String]| Item {
@@ -502,8 +528,7 @@ impl Window {
         app.set_for_sessions(setup_view(s.for_sessions.as_ref().unwrap_or(&s.setup)));
         let repos: Vec<SharedString> = all_repos(s).iter().map(|f| path_text(f)).collect();
         app.set_repos(ModelRc::new(VecModel::from(repos)));
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.map_or(0, |d| d.as_secs());
+        let now = seconds();
         app.set_notes(memory::groups(&s.notes, now));
         app.set_notes_count(s.notes.len() as i32);
         app.set_earlier(memory::earlier(&s.earlier, now));
@@ -526,20 +551,50 @@ impl Window {
         self.request(Request::Note { session, note }, Window::done);
     }
 
-    fn read_earlier(&self, n: u32) {
+    fn search_earlier(&self, words: &str) {
+        let app = self.app.unwrap();
+        let (session, words) = (self.selected.clone(), words.trim().to_string());
+        app.set_hits(ModelRc::default());
+        app.set_searched("".into());
+        if words.is_empty() {
+            return;
+        }
+        let id = session.clone();
+        let request = Request::Search {
+            session,
+            words: words.clone(),
+        };
+        self.request(request, move |w, outcome| {
+            let found = outcome.as_ref().ok().and_then(|o| o.as_deref());
+            let found: Option<Found> = found.and_then(|f| serde_json::from_str(f).ok());
+            if let Some(found) = found.filter(|_| w.selected == id) {
+                let app = w.app.unwrap();
+                app.set_searched(memory::searched(&found).into());
+                app.set_hits(memory::hits(&found, seconds()));
+            }
+            w.done(outcome);
+        });
+    }
+
+    fn read_hit(&self, n: u32, item: usize) {
+        self.read_earlier(n, Some(item));
+    }
+
+    /// Show an earlier conversation from this item on, or its end.
+    fn read_earlier(&self, n: u32, item: Option<usize>) {
         let session = self.selected.clone();
         let id = session.clone();
         self.request(Request::Earlier { session, which: n }, move |w, outcome| {
             let items = outcome.as_ref().ok().and_then(|o| o.as_deref());
             let items = items.and_then(|i| serde_json::from_str(i).ok());
             if let Some(items) = items.filter(|_| w.selected == id) {
-                w.show_earlier(items, n);
+                w.show_earlier(items, n, item);
             }
             w.done(outcome);
         });
     }
 
-    fn show_earlier(&mut self, items: Vec<Item>, n: u32) {
+    fn show_earlier(&mut self, items: Vec<Item>, n: u32, item: Option<usize>) {
         let app = self.app.unwrap();
         let conversation = Rc::new(Conversation::default());
         conversation.replace(items, "");
@@ -547,8 +602,11 @@ impl Window {
         app.set_earlier_shown(when.map(|e| e.when).unwrap_or_default());
         app.set_memory_open(false);
         app.set_rows(conversation.clone().into());
+        match item {
+            Some(item) => app.invoke_show_row(conversation.row_of(item) as i32),
+            None => app.invoke_show_end(),
+        }
         self.earlier = Some(conversation);
-        app.invoke_show_end();
     }
 
     fn show_steps(&self) {
@@ -896,13 +954,30 @@ impl Window {
         }
         for (at, (session, ask)) in waiting.into_iter().enumerate() {
             let id = ask.id(session);
-            if self.needs.row_data(at).is_some_and(|n| n.id == id) {
+            if let Some(n) = self.needs.row_data(at).filter(|n| n.id == id) {
+                let (waited, long) = clock::waited(ask.since(), clock::now());
+                if n.waited != waited.as_str() {
+                    let waited = waited.into();
+                    self.needs.set_row_data(at, NeedView { waited, long, ..n });
+                }
                 continue;
             }
             let questions = self.questions.entry(id).or_insert_with(|| ask.questions());
             let from = from(&self.entries, session).into();
             let view = ask.view(session, questions, 0);
             self.needs.insert(at, NeedView { from, ..view });
+        }
+        let waits = self.needs.row_count() > 0;
+        if waits && !self.waits.running() {
+            let minute = Duration::from_secs(60);
+            self.waits.start(TimerMode::Repeated, minute, || {
+                with(|w| {
+                    w.show_needs();
+                    w.show_need();
+                });
+            });
+        } else if !waits {
+            self.waits.stop();
         }
     }
 
@@ -1228,6 +1303,12 @@ pub fn with<R: Default>(f: impl FnOnce(&mut Window) -> R) -> R {
         .unwrap_or_default()
 }
 
+/// Since 1970.
+fn seconds() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs())
+}
+
 fn ends_in_error(items: &[Item]) -> bool {
     items.last().is_some_and(|i| i.kind == Kind::Error)
 }
@@ -1330,13 +1411,21 @@ fn runs_with(s: &Session) -> String {
     format!("{}, {mode}", model.trim_start_matches("claude-"))
 }
 
-/// Everything that waits for the person, the oldest first.
+/// Everything that waits for the person, the oldest first. Not what sessions of an orchestrator that is put away wait
+/// for.
 fn waiting(entries: &[Entry]) -> Vec<(&Session, Asked<'_>)> {
+    let away = |id: &String| {
+        let mut all = entries.iter().map(|e| &e.session);
+        all.any(|s| s.put_away && s.id == *id)
+    };
     let of = |e| {
         let Entry { session, .. }: &Entry = e;
         asked_by(session).into_iter().map(move |a| (session, a))
     };
-    let mut all: Vec<_> = entries.iter().flat_map(of).collect();
+    let here = entries
+        .iter()
+        .filter(|e| !e.session.parent.as_ref().is_some_and(away));
+    let mut all: Vec<_> = here.flat_map(of).collect();
     all.sort_by_key(|(_, a)| a.since());
     all
 }
@@ -1442,19 +1531,27 @@ fn waits_for_go(e: &Entry) -> bool {
     all.iter().any(|a| matches!(a, Asked::Go(..)))
 }
 
+/// Its pull request is merged, also if it hasn't heard of that itself.
+fn is_merged(e: &Entry) -> bool {
+    let kind = e.session.reported.as_ref().map(|r| r.kind.as_str());
+    let merged = e.session.pull.as_ref().is_some_and(Pull::is_merged);
+    merged && is_resting(e) && matches!(kind, Some("PR" | "IN_REVIEW"))
+}
+
 /// Whether nothing more is expected from it, so that it needn't take room in the list.
 fn is_done(e: &Entry) -> bool {
     light(e) == Light::Done && is_resting(e) && asked_by(&e.session).is_empty()
 }
 
 fn light(e: &Entry) -> Light {
-    if waits_for_go(e) || e.session.can_start_afresh() {
+    if waits_for_go(e) || e.session.review().is_some() || e.session.can_start_afresh() {
         return Light::Waiting;
     }
     match e.session.state {
         State::Waiting => Light::Waiting,
         State::Working => Light::Working,
         _ if e.failed => Light::Failed,
+        _ if is_merged(e) => Light::Done,
         _ if e
             .session
             .reported
@@ -1471,7 +1568,10 @@ fn light(e: &Entry) -> Light {
 /// How it is with an orchestrator and its sessions: what matters most to the person.
 fn together(top: &Entry, own: &[&Entry]) -> (Light, String) {
     let asked = |e: &Entry| asked_by(&e.session).len();
-    let from_sessions: usize = own.iter().map(|e| asked(e)).sum();
+    let from_sessions: usize = match top.session.put_away {
+        true => 0,
+        false => own.iter().map(|e| asked(e)).sum(),
+    };
     let lit = |l: Light| own.iter().filter(|e| light(e) == l).count();
     match (asked(top) + from_sessions, light(top)) {
         (n, _) if from_sessions > 0 => {
@@ -1516,6 +1616,7 @@ fn title(entries: &[Entry], e: &Entry) -> String {
 /// Its state in a few words, and what came of its work if it has said so.
 fn result_in_words(e: &Entry) -> String {
     match &e.session.reported {
+        Some(r) if is_merged(e) => words::of_report("merged", &r.summary),
         Some(r) if is_resting(e) && e.session.role != Role::Exploration => {
             words::of_report(&r.kind, &r.summary)
         }
@@ -1555,6 +1656,8 @@ fn state_in_words(e: &Entry) -> String {
         State::Idle | State::Stopped => match reported {
             Some("DONE") if e.session.role == Role::Exploration => "Reported back",
             Some("QUESTION") => "Asked the orchestrator",
+            _ if is_merged(e) => "Merged",
+            _ if e.session.review().is_some() => "Waits for your decision",
             Some(kind) => return words::of_kind(kind),
             None if e.session.state == State::Idle => "Ready",
             None => "Asleep",
@@ -1641,11 +1744,21 @@ mod tests {
         assert_eq!(state_in_words(e), "2 of 2: Watch CI");
         e.session.reported = Some(Reported {
             kind: "IN_REVIEW".into(),
-            summary: String::new(),
+            ..Reported::default()
         });
         assert_eq!(state_in_words(e), "In review, 2 of 2");
         e.session.state = State::Idle;
+        assert_eq!(state_in_words(e), "Waits for your decision");
+        assert_eq!(light(e), Light::Waiting);
+        e.session.reported.as_mut().unwrap().seen = true;
         assert_eq!(state_in_words(e), "In review");
+        // Merged outside the app, and nobody has told the session.
+        e.session.pull = Some(Pull {
+            url: String::new(),
+            state: Some(hub_core::pull::PullState::Merged),
+        });
+        assert_eq!(state_in_words(e), "Merged");
+        assert!(is_done(e));
     }
 
     #[test]
@@ -1692,7 +1805,7 @@ mod tests {
         let mut all = entries();
         let done = Some(Reported {
             kind: "DONE".into(),
-            summary: String::new(),
+            ..Reported::default()
         });
         // Under "checkout": one that asks, one that works, and one that is done and has its own line.
         let names = |all: &[Entry], turned: &HashSet<String>, selected: &str| -> Vec<String> {
@@ -1736,9 +1849,14 @@ mod tests {
 
     #[test]
     fn what_waits_is_oldest_first_over_all_sessions() {
-        let all = entries();
-        let ids: Vec<_> = waiting(&all).iter().map(|(s, a)| a.id(s)).collect();
-        assert_eq!(ids[..3], ["p1", "q1", "p2"]);
-        assert!(ids[3].starts_with("go stock-service"));
+        let mut all = entries();
+        let ids = |all: &[Entry]| -> Vec<_> { waiting(all).iter().map(|(s, a)| a.id(s)).collect() };
+        let now = ids(&all);
+        assert!(now[0].starts_with("review 91-many-articles"));
+        assert_eq!(now[1..4], ["p1", "q1", "p2"]);
+        assert!(now[4].starts_with("go stock-service"));
+        let away = all.iter_mut().find(|e| e.session.name == "stock-service");
+        away.unwrap().session.put_away = true;
+        assert_eq!(ids(&all), ["p1", "q1", "p2"]);
     }
 }

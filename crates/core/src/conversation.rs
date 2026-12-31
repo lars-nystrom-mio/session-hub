@@ -101,6 +101,11 @@ pub fn items_of(line: &Value) -> Vec<Item> {
     blocks.filter_map(|b| item_of_block(kind, b)).collect()
 }
 
+/// Whether Claude had a summary from here on.
+pub fn is_compact(item: &Item) -> bool {
+    item.kind == Kind::Note && item.text.starts_with("Compacted: ")
+}
+
 /// Claude Code has replaced what was said with a summary.
 fn compacted(line: &Value) -> Item {
     // The stream and the transcript spell it differently.

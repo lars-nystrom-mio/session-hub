@@ -4,6 +4,7 @@ use crate::commands::Command;
 use crate::conversation::Item;
 use crate::notes::Note;
 use crate::plan::Plan;
+use crate::pull::Pull;
 use crate::settings::{Settings, Told};
 use crate::steps::Step;
 use serde::{Deserialize, Serialize};
@@ -105,6 +106,9 @@ pub struct Session {
     /// The last thing it reported to its orchestrator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<Reported>,
+    /// The last pull request that it reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<Pull>,
     /// An orchestrator's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<Plan>,
@@ -148,11 +152,20 @@ pub struct Earlier {
     pub to: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Reported {
     /// `DONE`, `QUESTION` and so on.
     pub kind: String,
     pub summary: String,
+    /// The beginning of what it said besides that, when the person has to decide on it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub details: String,
+    /// Seconds since 1970. 0 for what an earlier hub kept.
+    #[serde(default)]
+    pub at: u64,
+    /// The person has taken it off the list of what needs them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seen: bool,
 }
 
 /// A permission request, or a question when the tool is `AskUserQuestion`.
@@ -170,6 +183,16 @@ pub struct Need {
 impl Need {
     pub fn is_question(&self) -> bool {
         self.tool == "AskUserQuestion"
+    }
+}
+
+impl Session {
+    /// The report with which it waits for the person's decision, such as to merge its pull request.
+    pub fn review(&self) -> Option<&Reported> {
+        let resting = matches!(self.state, State::Idle | State::Stopped);
+        let over = self.pull.as_ref().is_some_and(Pull::is_over);
+        let waits = |r: &&Reported| r.kind == "IN_REVIEW" && !r.seen && resting && !over;
+        self.reported.as_ref().filter(waits)
     }
 }
 

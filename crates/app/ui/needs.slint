@@ -18,6 +18,12 @@ export struct NeedView {
     rows: int,
     // The go for a plan. `lines` are its items.
     plan: bool,
+    // Something to decide on, which `link` leads to if it is a pull request.
+    review: bool,
+    link: string,
+    // Such as "Waited 2 h". Empty at first.
+    waited: string,
+    long: bool,
     // None for a permission request.
     questions: [Question],
     // Every question has an answer.
@@ -79,6 +85,8 @@ export component NeedCard inherits Rectangle {
     callback submit();
     callback pick(question: int, option: int);
     callback write(question: int, text: string);
+    callback seen();
+    callback link(string);
     property <bool> asks: need.questions.length > 0;
     vertical-stretch: 0;
     background: Look.warn-bg;
@@ -107,6 +115,12 @@ export component NeedCard inherits Rectangle {
                 }
             }
             if need.more > 0: Text { text: need.more + " more after this"; color: Look.dim; font-size: Look.small; }
+            if need.waited != "": Text {
+                text: need.waited;
+                color: need.long ? Look.warn : Look.dim;
+                font-size: Look.small;
+                font-weight: need.long ? 600 : 400;
+            }
         }
         if need.title != "": HorizontalLayout {
             Text {
@@ -186,8 +200,10 @@ export component NeedCard inherits Rectangle {
                 vertical-alignment: center;
             }
             if root.asks && !need.plan: Button { text: "Answer"; primary: true; enabled: need.ready; clicked => { root.submit(); } }
-            if !root.asks && !need.plan: Button { text: "Allow once"; primary: true; clicked => { root.allow(); } }
-            if !need.plan: Button { text: root.asks ? "Don't answer" : "Refuse"; clicked => { root.refuse(); } }
+            if need.link != "": Button { text: "Open the pull request"; primary: true; clicked => { root.link(need.link); } }
+            if need.review: Button { text: "Take it off the list"; clicked => { root.seen(); } }
+            if !root.asks && !need.plan && !need.review: Button { text: "Allow once"; primary: true; clicked => { root.allow(); } }
+            if !need.plan && !need.review: Button { text: root.asks ? "Don't answer" : "Refuse"; clicked => { root.refuse(); } }
             if root.listed: Button { text: need.plan ? "Open the plan" : "Open the conversation"; clicked => { root.open(); } }
         }
     }
@@ -203,6 +219,8 @@ export component NeedsPage inherits Rectangle {
     callback submit(id: string);
     callback pick(id: string, question: int, option: int);
     callback write(id: string, question: int, text: string);
+    callback seen(session: string);
+    callback link(string);
 
     VerticalLayout {
         // In the middle. The scroll bar is at the edge all the same.
@@ -220,7 +238,7 @@ export component NeedsPage inherits Rectangle {
         }
         if root.problem != "": Text { text: root.problem; color: Look.bad; font-size: Look.size; wrap: word-wrap; }
         if needs.length == 0: Text {
-            text: "Questions, permission requests and plans show here when a session waits for you.";
+            text: "Questions, permission requests, plans and pull requests show here when a session waits for you.";
             color: Look.dim;
             font-size: Look.size;
             wrap: word-wrap;
@@ -245,6 +263,8 @@ export component NeedsPage inherits Rectangle {
                     submit => { root.submit(n.id); }
                     pick(q, o) => { root.pick(n.id, q, o); }
                     write(q, text) => { root.write(n.id, q, text); }
+                    seen => { root.seen(n.session); }
+                    link(url) => { root.link(url); }
                 }
             }
         }

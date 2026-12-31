@@ -60,6 +60,7 @@ fn run_hub() -> Result<(), Box<dyn Error>> {
         claude: None,
         claude_config: None,
         idle: None,
+        ask_pull: hub::pulls::ask,
     };
     match Server::start(config) {
         Ok(server) => server.wait(),

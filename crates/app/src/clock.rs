@@ -1,9 +1,15 @@
 //! When something was said or done, in the PC's own time zone. Times are seconds since 1970, and 0 is unknown.
 use chrono::{DateTime, Datelike, Local, NaiveDate};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn local(at: u64) -> Option<DateTime<Local>> {
     let at = i64::try_from(at).ok().filter(|t| *t > 0)?;
     Some(DateTime::from_timestamp(at, 0)?.with_timezone(&Local))
+}
+
+pub fn now() -> u64 {
+    let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH);
+    since_1970.map_or(0, |d| d.as_secs())
 }
 
 /// `14:05`
@@ -39,6 +45,16 @@ fn in_words(day: NaiveDate, today: Option<NaiveDate>) -> String {
         "%A %-d %B %Y"
     };
     day.format(form).to_string()
+}
+
+/// How long something has waited since a moment in microseconds, and whether that is long.
+pub fn waited(since: u64, now: u64) -> (String, bool) {
+    let since = since / 1_000_000;
+    // What a session began to wait for before this app was written has no time.
+    let known = local(since).is_some_and(|t| t.year() > 2000);
+    let time = took(since, now).filter(|_| known && now >= since + 60);
+    let text = time.map_or_else(String::new, |t| format!("Waited {t}"));
+    (text, known && now >= since + 3600)
 }
 
 /// `30 December`, with the year when it is another.
@@ -107,6 +123,17 @@ mod tests {
             "Tuesday 29 December 2026"
         );
         assert_eq!(new_day(at(29, 9, 0), 0, now), "");
+    }
+
+    #[test]
+    fn has_waited() {
+        let now = at(30, 12, 0);
+        let after = |s: u64| waited((now - s) * 1_000_000, now);
+        assert_eq!(after(59), (String::new(), false));
+        assert_eq!(after(300), ("Waited 5 min".into(), false));
+        assert_eq!(after(7200), ("Waited 2 h".into(), true));
+        assert_eq!(waited(0, now), (String::new(), false));
+        assert_eq!(waited(3, now), (String::new(), false));
     }
 
     #[test]

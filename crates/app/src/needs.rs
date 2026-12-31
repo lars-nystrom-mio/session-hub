@@ -1,8 +1,10 @@
-//! What a session asks the person: a permission request, questions with choices, or the go for a plan.
-use crate::{Choice, Line, NeedView, Question, words};
+//! What a session asks the person: a permission request, questions with choices, the go for a plan, or a decision on
+//! what it has done.
+use crate::{Choice, Line, NeedView, Question, clock, words};
 use hub_core::conversation::describe_tool;
 use hub_core::plan::{Gate, Item, Plan, Start};
-use hub_core::session::{Need, Session, State};
+use hub_core::pull::Pull;
+use hub_core::session::{Need, Reported, Session, State};
 use hub_core::wire::Answer;
 use serde_json::Value;
 use slint::{Model, ModelRc, VecModel};
@@ -18,6 +20,7 @@ pub type Questions = Rc<VecModel<Question>>;
 pub enum Ask<'a> {
     Need(&'a Need),
     Go(&'a Plan, &'a Gate),
+    Review(&'a Reported, Option<&'a Pull>),
 }
 
 /// What a session waits for, in the order that it asked.
@@ -35,6 +38,8 @@ pub fn asked_by(session: &Session) -> Vec<Ask<'_>> {
             all.push(Ask::Go(plan, gate));
         }
     }
+    let review = session.review();
+    all.extend(review.map(|r| Ask::Review(r, session.pull.as_ref())));
     all.sort_by_key(Ask::since);
     all
 }
@@ -44,6 +49,7 @@ impl Ask<'_> {
         match self {
             Ask::Need(n) => n.asked,
             Ask::Go(_, gate) => gate.since,
+            Ask::Review(r, _) => r.at * 1_000_000,
         }
     }
 
@@ -56,12 +62,14 @@ impl Ask<'_> {
                 format!("{:?}{:?}", plan.items, gate.questions).hash(&mut hash);
                 format!("go {} {} {:x}", session.id, gate.since, hash.finish())
             }
+            Ask::Review(r, _) => format!("review {} {}", session.id, r.at),
         }
     }
 
     pub fn questions(&self) -> Questions {
         match self {
             Ask::Need(need) => questions(need),
+            Ask::Review(..) => Questions::default(),
             Ask::Go(_, gate) => {
                 let one = |q: &String| Question {
                     text: q.as_str().into(),
@@ -74,7 +82,10 @@ impl Ask<'_> {
 
     /// `more` is how many others wait in the same session.
     pub fn view(&self, session: &Session, questions: &Questions, more: usize) -> NeedView {
+        let (waited, long) = clock::waited(self.since(), clock::now());
         let view = NeedView {
+            waited: waited.into(),
+            long,
             id: self.id(session).into(),
             from: session.name.as_str().into(),
             session: session.id.as_str().into(),
@@ -90,6 +101,13 @@ impl Ask<'_> {
                 about: plan.title.as_str().into(),
                 plan: true,
                 ..with_lines(items(plan), view)
+            },
+            Ask::Review(r, pull) => NeedView {
+                title: r.summary.as_str().into(),
+                about: r.details.as_str().into(),
+                review: true,
+                link: pull.map_or("", |p| &p.url).into(),
+                ..view
             },
         }
     }
@@ -374,6 +392,30 @@ mod tests {
         assert!(waits(&session));
         session.put_away = true;
         assert!(!waits(&session));
+    }
+
+    #[test]
+    fn a_review_waits_until_it_is_decided() {
+        let samples = crate::samples::samples();
+        let mut all = samples.into_iter().map(|s| s.session);
+        let session = all.find(|s| s.review().is_some()).unwrap();
+        let ask = asked_by(&session)[0];
+        let view = ask.view(&session, &ask.questions(), 0);
+        assert!(view.review && view.long && view.waited.contains("2 h 40 min"));
+        assert!(view.link.ends_with("/pull/97"));
+        let waits = |change: fn(&mut Session)| {
+            let mut s = session.clone();
+            change(&mut s);
+            !asked_by(&s).is_empty()
+        };
+        assert!(waits(|s| s.pull = None));
+        assert!(!waits(|s| s.state = State::Working));
+        assert!(!waits(|s| s.reported.as_mut().unwrap().seen = true));
+        assert!(!waits(|s| s.reported.as_mut().unwrap().kind = "DONE".into()));
+        let merged = Some(hub_core::pull::PullState::Merged);
+        let mut over = session.clone();
+        over.pull.as_mut().unwrap().state = merged;
+        assert!(asked_by(&over).is_empty());
     }
 
     #[test]

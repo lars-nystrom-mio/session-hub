@@ -2,14 +2,14 @@ import { Look, Button, Field } from "look.slint";
 import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line, Went } from "conversation.slint";
 import { NeedCard, NeedsPage, NeedView, Question, Choice } from "needs.slint";
 import { NewOrchestrator, Settings, Setup } from "setup.slint";
-import { MemoryPage, FreshCard, NoteGroup, NoteView, EarlierView } from "memory.slint";
+import { MemoryPage, FreshCard, NoteGroup, NoteView, EarlierView, HitView } from "memory.slint";
 import { SettingsPage, SettingsView, Amount, Paragraph } from "settings.slint";
 import { PlanPanel, PlanRow, RailPart } from "plan.slint";
 import { Steps, StepView, StepLight } from "steps.slint";
 import { CommandMenu, Hit } from "menu.slint";
 import { Pictures } from "pictures.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
-export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView }
+export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView, HitView }
 
 // The layout is in docs/design.
 export component App inherits Window {
@@ -89,6 +89,12 @@ export component App inherits Window {
     in property <[NoteGroup]> notes;
     in property <int> notes-count;
     in property <[EarlierView]> earlier;
+    // What the person has searched them for, and what was found.
+    in-out property <string> search-words;
+    in property <string> searched;
+    in property <[HitView]> hits;
+    callback search-earlier(string);
+    callback read-hit(n: int, item: int);
     in property <bool> fresh;
     in property <bool> tidying;
     callback write-note(n: int, about: string, text: string);
@@ -114,6 +120,7 @@ export component App inherits Window {
     callback open-picture(row: int, picture: int);
     callback text-to-copy(int, bool) -> string;
     public function show-end() { conversation.show-end(); }
+    public function show-row(i: int) { conversation.show-row(i); }
     public function grew() { conversation.grew(); }
 
     // What the session that is shown asks, when `need.id` isn't empty.
@@ -126,6 +133,8 @@ export component App inherits Window {
     callback submit(id: string);
     callback pick(id: string, question: int, option: int);
     callback write(id: string, question: int, text: string);
+    callback seen(session: string);
+    callback look-at-needs();
 
     // The plan of the orchestrator that is shown.
     in property <bool> plan-open;
@@ -206,7 +215,7 @@ export component App inherits Window {
                 needs-shown: root.needs-open;
                 settings-shown: root.app-settings-open;
                 show-settings => { root.memory-open = false; root.making = false; root.needs-open = false; root.open-app-settings(); }
-                show-needs => { root.memory-open = false; root.making = false; root.app-settings-open = false; root.needs-open = true; }
+                show-needs => { root.memory-open = false; root.making = false; root.app-settings-open = false; root.needs-open = true; root.look-at-needs(); }
                 choose(id) => { root.memory-open = false; root.making = false; root.needs-open = false; root.app-settings-open = false; root.choose(id); input.focus(); }
                 new => { root.memory-open = false; root.needs-open = false; root.begin-new(); }
                 fold(id) => { root.fold(id); }
@@ -254,11 +263,18 @@ export component App inherits Window {
                     submit(id) => { root.submit(id); }
                     pick(id, q, o) => { root.pick(id, q, o); }
                     write(id, q, text) => { root.write(id, q, text); }
+                    seen(id) => { root.seen(id); }
+                    link(url) => { root.link(url); }
                 }
                 if root.memory-open: MemoryPage {
                     name: root.name;
                     groups: root.notes;
                     earlier: root.earlier;
+                    words <=> root.search-words;
+                    searched: root.searched;
+                    hits: root.hits;
+                    search(words) => { root.search-earlier(words); }
+                    read-hit(n, item) => { root.read-hit(n, item); }
                     problem: root.problem;
                     fresh: root.fresh;
                     tidying: root.tidying;
@@ -435,6 +451,8 @@ export component App inherits Window {
                                         submit => { root.submit(root.need.id); }
                                         pick(q, o) => { root.pick(root.need.id, q, o); }
                                         write(q, text) => { root.write(root.need.id, q, text); }
+                                        seen => { root.seen(root.need.session); }
+                                        link(url) => { root.link(url); }
                                     }
                                 }
                                 if root.problem != "": HorizontalLayout {

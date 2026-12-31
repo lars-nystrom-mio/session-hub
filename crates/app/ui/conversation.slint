@@ -460,9 +460,23 @@ export component Conversation inherits Rectangle {
     // Call this when a conversation is chosen, or when the person has sent something.
     public function show-end() {
         root.follow = true;
+        root.wanted-row = -1;
         list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
         again.running = true;
     }
+    // Show this row at the top.
+    public function show-row(i: int) {
+        root.follow = false;
+        root.wanted-row = i;
+        to-row();
+        again.running = true;
+    }
+    function to-row() {
+        // From below, so that it ends up at the top.
+        list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
+        list.ensure-row-visible(root.wanted-row, ScrollBehavior.instant);
+    }
+    property <int> wanted-row: -1;
     // Call this after the rows have changed.
     public function grew() {
         if (root.follow) {
@@ -520,6 +534,9 @@ export component Conversation inherits Rectangle {
             self.running = false;
             if (root.follow) {
                 list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
+            } else if (root.wanted-row >= 0) {
+                root.to-row();
+                root.wanted-row = -1;
             }
         }
     }
