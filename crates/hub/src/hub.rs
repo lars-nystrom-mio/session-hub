@@ -721,11 +721,12 @@ impl Inner {
                     .and_then(|t| messages_given(&t).ok())
                     .unwrap_or_default();
                 texts.retain(|Said { text, .. }| {
-                    // A command is written down in another form, and must not run twice.
-                    if text.starts_with('/') {
-                        return false;
-                    }
-                    let found = given.iter().rposition(|g| g == text);
+                    // Claude Code writes the parts of a command down without the space around them.
+                    let command = text.starts_with('/');
+                    let same = |g: &String| {
+                        g == text || command && g.split_whitespace().eq(text.split_whitespace())
+                    };
+                    let found = given.iter().rposition(same);
                     found.map(|i| given.swap_remove(i)).is_none()
                 });
                 texts.insert(0, CUT_OFF.into());
@@ -891,7 +892,17 @@ impl Inner {
 
     /// From the person, or passed on by the hub when `kind` is a report.
     fn send(&mut self, at: usize, kind: Kind, said: impl Into<Said>) -> Answer<()> {
-        let said: Said = said.into();
+        self.send_answers(at, kind, said.into(), vec![])
+    }
+
+    /// `asked` are the questions in the text, which are Claude's own.
+    fn send_answers(
+        &mut self,
+        at: usize,
+        kind: Kind,
+        said: Said,
+        asked: Vec<String>,
+    ) -> Answer<()> {
         if self.quitting {
             return Err("The hub is ending.".into());
         }
@@ -924,6 +935,7 @@ impl Inner {
         self.sessions[at].waiting.push(said.clone());
         self.save(at);
         let item = Item {
+            asked,
             pictures: said.pictures,
             ..Item::new(kind, "", said.text)
         };
@@ -1024,7 +1036,8 @@ impl Inner {
         for (question, answer) in gate.questions.iter().zip(answers) {
             text += &format!("\n\n{question}\n{}", answer.trim());
         }
-        self.send(at, Kind::User, text)?;
+        let asked = gate.questions.clone();
+        self.send_answers(at, Kind::User, text.into(), asked)?;
         if let Some(plan) = &mut self.sessions[at].record.session.plan {
             plan.gate = None;
         }
@@ -1631,7 +1644,10 @@ impl Inner {
                 let said: Vec<_> = answers.iter().map(|(q, a)| format!("{q}\n{a}")).collect();
                 (
                     json!({"behavior":"allow","updatedInput":input}),
-                    Item::new(Kind::User, "", said.join("\n\n")),
+                    Item {
+                        asked: answers.keys().cloned().collect(),
+                        ..Item::new(Kind::User, "", said.join("\n\n"))
+                    },
                 )
             }
             Chosen::Refuse if need.is_question() => (
@@ -1749,14 +1765,14 @@ impl Inner {
     fn is_own(&self, me: usize, text: &str) -> Answer<()> {
         let mut theirs = self.sessions[me].items.iter().rev();
         let found = theirs.find_map(|i| match i.kind {
-            Kind::User => passed::copied(text, &i.text),
+            Kind::User => passed::copied(text, &i.own_words()).map(String::from),
             _ => None,
         });
         found.map_or(Ok(()), |words| {
             Err(format!(
                 "Nothing was sent, since a part of it is what the person wrote: \"{}\". Give that as quote and leave \
                  it out of your own text, so that the session gets it as the person's words.",
-                cut(words, 200)
+                cut(&words, 200)
             ))
         })
     }
@@ -1766,14 +1782,15 @@ impl Inner {
         let r = &self.sessions[me];
         let theirs = r.items.iter().rev().filter(|i| i.kind == Kind::User);
         let mut found = theirs.enumerate();
-        let Some((later, item)) = found.find(|(_, i)| passed::has(&i.text, quote)) else {
+        let Some((later, item)) = found.find(|(_, i)| passed::has(&i.own_words(), quote)) else {
             return Err(
                 "The person hasn't written that to you. Copy the quote exactly from one of their messages, or leave \
                  it out and use your own words."
                     .into(),
             );
         };
-        let part = if passed::has(quote, &item.text) {
+        let words = item.own_words();
+        let part = if passed::has(quote, &words) {
             String::new()
         } else {
             let part = passed::unmarked(quote);
@@ -1785,7 +1802,7 @@ impl Inner {
             at => (now() / 1_000_000).saturating_sub(at) / 60,
         };
         Ok(Said {
-            text: passed::wrap(&item.text, name, minutes, later, &part),
+            text: passed::wrap(&words, name, minutes, later, &part),
             pictures: item.pictures.clone(),
         })
     }

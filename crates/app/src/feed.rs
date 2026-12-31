@@ -156,7 +156,7 @@ impl Feed {
         let Some(quote) = words::quote_of(&i.title, &i.text) else {
             return;
         };
-        let quoted = |i: &Item| i.kind == Kind::User && passed::has(&i.text, &quote);
+        let quoted = |i: &Item| i.kind == Kind::User && passed::has(&i.own_words(), &quote);
         if let Some(from) = self.items[..call].iter().rposition(quoted) {
             self.passed_on.entry(from).or_default().push(call);
             self.changes.push(Change::Changed(self.row_of(from)));

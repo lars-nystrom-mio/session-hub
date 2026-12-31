@@ -674,6 +674,28 @@ fn an_orchestrator_passes_on_what_the_person_wrote() {
         w.items.iter().filter(told).count() == 2
     });
     assert!(!old.items.iter().any(|i| i.text.contains(more)));
+
+    // The question that they answered is the orchestrator's own.
+    let question = "Which color should the button have?";
+    let answered = Answer::Choose([(question.to_string(), "Rött som förr".to_string())].into());
+    window.until("idle", |w| w.state == State::Idle);
+    answer(&hub, &mut window, &id, "question", answered);
+    let quote = |quote: &str| call("message_session", json!({"name":"old","quote":quote}));
+    by_itself(&hub, &driver, &quote(question));
+    let own = json!({"name":"old","text":format!("I asked \"{question}\"")});
+    by_itself(&hub, &driver, &call("message_session", own));
+    by_itself(&hub, &driver, &quote("Rött som förr"));
+    old.until("answer passed on", |w| {
+        let passed = |i: &Item| hub_core::passed::unwrap(&i.text).map(|(w, _)| w.to_string());
+        w.items
+            .iter()
+            .filter_map(passed)
+            .any(|w| w == "Rött som förr")
+    });
+    let with_it = old.items.iter().filter(|i| i.text.contains(question));
+    let with_it: Vec<_> = with_it.filter(|i| i.kind == Kind::Report).collect();
+    assert_eq!(with_it.len(), 1);
+    assert!(with_it[0].text.contains("I asked"));
     quit(&hub);
 }
 
@@ -1192,6 +1214,32 @@ fn work_that_was_cut_off_goes_on() {
         panic!("a window gets whole sessions first");
     };
     assert_eq!(session.state, State::Stopped);
+    quit(&hub);
+}
+
+#[test]
+fn a_command_that_claude_never_got_is_sent_after_a_restart() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    send(&hub, &id, "/ask  twice ").unwrap();
+    window.until("asked", |w| w.needs.len() == 1);
+    quit(&hub);
+    // The hub was killed before it could give the others to Claude.
+    let file = folder.0.join(format!("data/sessions/{id}/session.json"));
+    let record = std::fs::read_to_string(&file).unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(&record).unwrap();
+    record["in_turn"] = true.into();
+    record["unanswered"] = json!(["/ask  twice ", "/greet Bo", "/src/app is broken"]);
+    std::fs::write(file, record.to_string()).unwrap();
+
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until_said("You said: /greet Bo");
+    window.until_said("You said: /src/app is broken");
+    // The one that it got hasn't run again.
+    assert!(window.needs.is_empty());
     quit(&hub);
 }
 

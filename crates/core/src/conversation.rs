@@ -1,6 +1,7 @@
 //! What a conversation consists of, read from Claude Code's stream or from a transcript file.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::io::BufRead;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +33,9 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
     pub text: String,
+    /// The questions in `text` that the person answered there. They are Claude's words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<String>,
     /// The person's, by name. See `pictures.rs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<String>,
@@ -53,10 +57,26 @@ impl Item {
             kind,
             title: title.into(),
             text: text.into(),
+            asked: vec![],
             pictures: vec![],
             tool_id: String::new(),
             at: 0,
         }
+    }
+
+    /// The text without the questions that it answers.
+    pub fn own_words(&self) -> Cow<'_, str> {
+        if self.asked.is_empty() {
+            return Cow::Borrowed(&self.text);
+        }
+        let (mut own, mut rest) = (String::new(), self.text.as_str());
+        for question in &self.asked {
+            if let Some((before, after)) = rest.split_once(&format!("{question}\n")) {
+                own += before;
+                rest = after;
+            }
+        }
+        Cow::Owned(own + rest)
     }
 
     fn with_tool(self, id: &Value) -> Self {
@@ -229,6 +249,14 @@ fn result_text(content: &Value) -> String {
     parts.join("\n")
 }
 
+/// A message as the person typed it. A transcript has a command in another form.
+pub fn as_typed(said: String) -> String {
+    match said.starts_with("<command-") {
+        true => text_item(Kind::User, &said).map_or(said, |i| i.text),
+        false => said,
+    }
+}
+
 /// The text of a message to Claude, which is empty when it only has pictures. `None` for what a tool returned.
 pub fn said_in(content: &Value) -> Option<String> {
     if let Some(text) = content.as_str() {
@@ -361,6 +389,15 @@ mod tests {
         let after = json!({"type":"user","message":
             {"content":"<local-command-stdout>Compacted </local-command-stdout>"}});
         assert_eq!(items_of(&after), []);
+    }
+
+    #[test]
+    fn a_question_is_not_the_persons_words() {
+        let item = Item {
+            asked: vec!["Which one?".into(), "Yes or\nno?".into()],
+            ..Item::new(Kind::User, "", "Go.\n\nWhich one?\nA\n\nYes or\nno?\nno")
+        };
+        assert_eq!(item.own_words(), "Go.\n\nA\n\nno");
     }
 
     #[test]

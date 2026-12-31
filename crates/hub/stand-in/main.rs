@@ -6,7 +6,7 @@
 //! | Word | What it does |
 //! | --- | --- |
 //! | `tool` | reads a file and says so |
-//! | `permission` | asks to run a command |
+//! | `permission`, `/ask` | asks to run a command |
 //! | `question` | asks the person to choose |
 //! | `background` | starts a command that runs on for a second after the turn |
 //! | `wakeup` | sets itself a timer, which begins a turn with `woke up` most of a second later |
@@ -221,8 +221,10 @@ impl Claude {
     }
 
     fn turn(&mut self, content: &Value) {
-        self.keep(json!({"type":"user","message":{"role":"user","content":content}}));
         let text = &said_in(content).unwrap_or_default();
+        self.keep(
+            json!({"type":"user","message":{"role":"user","content":written(content, text)}}),
+        );
         let pictures = content.as_array().into_iter().flatten();
         let pictures: Vec<&str> = pictures
             .filter_map(|b| b["source"]["data"].as_str())
@@ -245,7 +247,7 @@ impl Claude {
         };
         let played = match body.split_whitespace().next().unwrap_or("") {
             "tool" => self.read_a_file(),
-            "permission" => self.ask_permission(),
+            "permission" | "/ask" => self.ask_permission(),
             "question" => self.ask_a_question(),
             "call" => self.use_the_hub(body),
             "background" => self.leave_running(),
@@ -549,5 +551,17 @@ impl Claude {
         if let Ok(mut f) = file {
             let _ = writeln!(f, "{v}");
         }
+    }
+}
+
+/// A message as the transcript has it. A command is taken apart, but not something that only begins with a path.
+fn written(content: &Value, text: &str) -> Value {
+    let (name, args) = text.split_once(' ').unwrap_or((text, ""));
+    match name.strip_prefix('/') {
+        Some(n) if content.is_string() && !n.contains('/') => json!(format!(
+            "<command-message>{n}</command-message>\n<command-name>{name}</command-name>\n<command-args>{}</command-args>",
+            args.trim()
+        )),
+        _ => content.clone(),
     }
 }

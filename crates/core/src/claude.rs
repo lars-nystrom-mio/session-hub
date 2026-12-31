@@ -1,5 +1,5 @@
 //! Finding Claude Code and the transcripts it writes.
-use crate::conversation::said_in;
+use crate::conversation::{as_typed, said_in};
 use crate::paths::home;
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
@@ -45,7 +45,7 @@ pub fn transcript_in(projects: &Path, session: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The text of every message that Claude has been given in a transcript, word for word. One that only waited in line isn't there.
+/// The text of every message that Claude has been given in a transcript, as it was sent. One that only waited in line isn't there.
 pub fn messages_given(transcript: &Path) -> std::io::Result<Vec<String>> {
     let lines = BufReader::new(std::fs::File::open(transcript)?).split(b'\n');
     let lines = lines.map_while(Result::ok);
@@ -57,7 +57,7 @@ pub fn messages_given(transcript: &Path) -> std::io::Result<Vec<String>> {
             "attachment" => &v["attachment"]["prompt"],
             _ => return None,
         };
-        said_in(text)
+        said_in(text).map(as_typed)
     });
     Ok(given.collect())
 }
@@ -77,12 +77,13 @@ mod tests {
             r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"in between"}}"#,
             r#"{"type":"user","message":{"role":"user","content":[{"type":"image"},{"type":"text","text":"look"}]}}"#,
             r#"{"type":"user","message":{"role":"user","content":[{"type":"image"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<command-message>greet</command-message>\n<command-name>/greet</command-name>\n<command-args>Bo</command-args>"}}"#,
             r#"{"type":"queue-operation","operation":"enqueue","content":"waited"}"#,
             r#"{"type":"user","mess"#,
         ];
         std::fs::write(&file, lines.join("\n")).unwrap();
         let given = messages_given(&file).unwrap();
-        assert_eq!(given, ["first", "in between", "look", ""]);
+        assert_eq!(given, ["first", "in between", "look", "", "/greet Bo"]);
         std::fs::remove_file(file).unwrap();
     }
 }
