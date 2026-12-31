@@ -54,6 +54,12 @@ pub struct Record {
     /// How long Claude Code's transcript was when the session was opened in a terminal. What comes after is new.
     #[serde(default)]
     pub transcript_length: u64,
+    /// The same when its plan began to wait for a go there.
+    #[serde(default)]
+    pub gate_from: u64,
+    /// For an orchestrator: what became of its sessions when it couldn't be told.
+    #[serde(default)]
+    pub unheard: Vec<String>,
 }
 
 impl Record {
@@ -295,6 +301,8 @@ mod tests {
             resumed: 1,
             conversation: None,
             transcript_length: 0,
+            gate_from: 0,
+            unheard: vec![],
         }
     }
 

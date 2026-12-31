@@ -154,6 +154,17 @@ fn text_item(kind: Kind, t: &str) -> Option<Item> {
         let (name, args) = (part("command-name")?, part("command-args").unwrap_or(""));
         return Some(Item::new(kind, "", format!("{name} {args}").trim_end()));
     }
+    // One that the person ran in a terminal with an exclamation mark, and what it printed. Neither is something they
+    // said to Claude.
+    if kind == Kind::User && t.starts_with("<bash-input>") {
+        return Some(Item::new(Kind::Tool, "Bash", part("bash-input")?));
+    }
+    if kind == Kind::User && t.starts_with("<bash-stdout>") {
+        let printed = [part("bash-stdout"), part("bash-stderr")];
+        let printed = printed.into_iter().flatten().filter(|p| !p.is_empty());
+        let printed: Vec<_> = printed.collect();
+        return Some(Item::new(Kind::Result, "", printed.join("\n")));
+    }
     let hidden = [
         "<system-reminder>",
         "<task-notification>",
@@ -341,6 +352,19 @@ mod tests {
         let said = ["/compact", "/deliver 12 now", "in between"];
         let got = read_transcript(file.join("\n").as_bytes());
         assert_eq!(got, said.map(|t| Item::new(Kind::User, "", t)));
+    }
+
+    #[test]
+    fn what_a_command_printed_in_a_terminal_is_not_the_persons() {
+        // As Claude Code 2.1.358 writes them.
+        let file = [
+            r#"{"type":"user","message":{"content":"<bash-input>cat a; ls /b</bash-input>"}}"#,
+            r#"{"type":"user","message":{"content":"<bash-stdout>go ahead</bash-stdout><bash-stderr>no /b\n</bash-stderr>"}}"#,
+        ];
+        let got = read_transcript(file.join("\n").as_bytes());
+        let ran = Item::new(Kind::Tool, "Bash", "cat a; ls /b");
+        let printed = Item::new(Kind::Result, "", "go ahead\nno /b");
+        assert_eq!(got, [ran, printed]);
     }
 
     #[test]

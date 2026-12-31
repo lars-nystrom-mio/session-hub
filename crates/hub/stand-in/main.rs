@@ -9,6 +9,7 @@
 //! | `permission` | asks to run a command |
 //! | `question` | asks the person to choose |
 //! | `background` | starts a command that runs on for a second after the turn |
+//! | `wakeup` | sets itself a timer, which begins a turn with `woke up` most of a second later |
 //! | `slow` | writes 200 words, 20 ms apart |
 //! | `fail` | a turn that the API refused |
 //! | `beyond` | the plan is used up, and it goes on at extra cost |
@@ -30,7 +31,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 struct Claude {
@@ -46,6 +47,8 @@ struct Claude {
     given: String,
     /// Messages that came during a turn. They get turns of their own afterwards.
     queued: Vec<String>,
+    /// When the timer goes off that it has set itself.
+    wakes: Option<Instant>,
 }
 
 /// Why a turn stopped before its end.
@@ -119,6 +122,7 @@ fn main() {
         hook: None,
         given: String::new(),
         queued: vec![],
+        wakes: None,
     };
     while let Some(text) = claude.next_message() {
         claude.turn(&text);
@@ -133,8 +137,21 @@ fn refuse(why: &str) -> ! {
 impl Claude {
     fn next_message(&mut self) -> Option<String> {
         while self.queued.is_empty() {
-            let v = self.input.recv().ok()?;
-            self.receive(&v);
+            let Some(wakes) = self.wakes else {
+                let v = self.input.recv().ok()?;
+                self.receive(&v);
+                continue;
+            };
+            let left = wakes.saturating_duration_since(Instant::now());
+            match self.input.recv_timeout(left) {
+                Ok(v) => drop(self.receive(&v)),
+                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.wakes = None;
+                    self.out(json!({"type":"command_lifecycle","state":"started","wakeup_source":"loop_wakeup"}));
+                    self.queued.push("woke up".into());
+                }
+            }
         }
         Some(self.queued.remove(0))
     }
@@ -227,6 +244,7 @@ impl Claude {
             "question" => self.ask_a_question(),
             "call" => self.use_the_hub(body),
             "background" => self.leave_running(),
+            "wakeup" => self.set_a_timer(),
             "slow" => self.say(&"word ".repeat(200), Duration::from_millis(20)),
             "fail" => {
                 let why = "API Error: 400 This is what a refused request looks like";
@@ -323,6 +341,21 @@ impl Claude {
         });
         self.returned(&id, "Command running in background with ID: b1.", false);
         self.say_all("It runs in the background.")
+    }
+
+    fn set_a_timer(&mut self) -> Result<(), Cut> {
+        let wait = Duration::from_millis(900);
+        let id = self.call(
+            "ScheduleWakeup",
+            json!({"delaySeconds":60,"prompt":"woke up"}),
+        );
+        self.wakes = Some(Instant::now() + wait);
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + wait;
+        let mut returned = json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":"Next wakeup scheduled."}]},"parent_tool_use_id":null});
+        returned["tool_use_result"] = json!({"scheduledFor":at.as_millis() as u64});
+        self.both(returned);
+        self.say_all("I'll look again.")
     }
 
     fn use_the_hub(&mut self, text: &str) -> Result<(), Cut> {
