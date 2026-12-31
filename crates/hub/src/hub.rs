@@ -6,16 +6,19 @@ use crate::launch::Launch;
 use crate::log::Log;
 use crate::process::{Output, Process};
 use crate::roles::{MARK, TIDY, after_compact, for_the_person, instructions};
-use crate::store::{KINDS, Record, Report, Store, VERSION};
+use crate::store::{KINDS, Message as Said, Record, Report, Store, VERSION};
 use crate::terminal::is_open;
+use crate::timers::Timers;
 use crate::tools::{Call, Desk, Tools, settings};
 use crate::worktree::{Worktree, make, name_for, remove_if_merged};
+use base64::prelude::*;
 use hub_core::account::{Account, api_key};
 use hub_core::claude::{claude_path, messages_given, projects_dir, transcript_in};
 use hub_core::commands::{Command, commands_of, is_clear};
-use hub_core::conversation::{Item, Kind, items_of, read_transcript};
+use hub_core::conversation::{CUT_OFF, Item, Kind, items_of, read_transcript};
 use hub_core::notes::{self, as_text};
 use hub_core::passed;
+use hub_core::pictures;
 use hub_core::plan::{Plan, Start};
 use hub_core::search::{Most, before_compact, search};
 use hub_core::session::{Earlier, Mode, Need, Reported, Role, Session, Setup, State, Update};
@@ -75,11 +78,6 @@ impl std::fmt::Display for StartError {
 }
 
 impl std::error::Error for StartError {}
-
-const CUT_OFF: &str = "[hub] The hub was restarted in the middle of your turn. A tool call, permission request or \
-question that was open then was cut off. That was not an answer or a refusal from the person. Check what was \
-already done, then continue the same work from there, and ask again for what you still need. If the work was in \
-fact finished, just say so.";
 
 /// The id of the request that every process begins with.
 const INIT: &str = "init";
@@ -228,14 +226,14 @@ struct Run {
     quiet_since: Instant,
     /// Commands and the like that run on in the process between turns.
     background: usize,
-    /// It has set itself a timer, which only lives in the process.
-    timer: bool,
+    /// Those that it has set itself, which only live in the process.
+    timers: Timers,
     /// Settings that Claude Code hasn't agreed to yet: the request's id, and what to go back to if it refuses.
     unsettled: Vec<(String, Setup)>,
     /// The number of the last process.
     number: u64,
     /// Messages for the next process. They are the last of the record's `unanswered`.
-    waiting: Vec<String>,
+    waiting: Vec<Said>,
     /// The last hub ended in the middle of a turn, and the next process goes on with it.
     cut_off: bool,
     /// Starts whatever the limit says: the person wrote to it, or it is an orchestrator.
@@ -248,8 +246,6 @@ struct Run {
     outdated: bool,
     /// Goes to a terminal as soon as its process has ended.
     to_terminal: bool,
-    /// How long the transcript was when its plan began to wait for a go, if it is in a terminal.
-    gate_from: u64,
 }
 
 impl Inner {
@@ -496,15 +492,34 @@ impl Inner {
     fn ask(&mut self, request: Request) -> Outcome {
         match request {
             Request::Create(new) => return self.create(new).map(Some),
-            Request::Send { session, text } => {
+            Request::Send {
+                session,
+                text,
+                pictures,
+            } => {
                 let at = self.find(&session)?;
                 if is_clear(&text, &self.sessions[at].commands) {
+                    if !pictures.is_empty() {
+                        return Err(
+                            "Remove the pictures first, or send them without /clear.".into()
+                        );
+                    }
                     self.clear(at)?;
                     return Ok(None);
                 }
-                self.send(at, Kind::User, &text)?;
+                let folder = pictures::folder_in(&self.config.data);
+                let there = |p: &String| pictures::type_of(p).is_some() && folder.join(p).is_file();
+                if !pictures.iter().all(there) {
+                    return Err("A picture is gone. Remove it and paste it again.".into());
+                }
+                let mut direct = text.clone();
+                if !pictures.is_empty() {
+                    let with = pictures::count(pictures.len());
+                    direct = format!("{direct}\n({with})").trim_start().into();
+                }
+                self.send(at, Kind::User, Said { text, pictures })?;
                 if self.sessions[at].is_child() {
-                    self.sessions[at].record.direct.push(text);
+                    self.sessions[at].record.direct.push(direct);
                     self.save(at);
                 }
                 self.pass_on_reports(at);
@@ -546,11 +561,12 @@ impl Inner {
             }
             Request::Afresh { session, go } => {
                 let at = self.find(&session)?;
+                let on_its_way = self.sessions[at].record.in_turn;
                 let session = &mut self.sessions[at].record.session;
                 if !go {
                     session.fresh = false;
                     self.changed(at);
-                } else if session.can_start_afresh() {
+                } else if session.can_start_afresh() && !on_its_way {
                     self.start_afresh(at)?;
                 } else {
                     return Err("Wait until the orchestrator has gone through its notes.".into());
@@ -647,6 +663,8 @@ impl Inner {
             if record.session.state != State::Terminal {
                 record.session.state = State::Stopped;
             }
+            // An earlier hub didn't write it down.
+            record.gate_from = record.gate_from.max(record.transcript_length);
             let commands = self.store.commands(&record.session.id);
             self.sessions.push(Run {
                 commands,
@@ -688,6 +706,13 @@ impl Inner {
             (r.cut_off, r.urgent) = (true, !r.is_child());
             self.set_state(at, State::Queued);
         }
+        // What came for an orchestrator while the last hub was ending, or couldn't reach it.
+        for at in 0..self.sessions.len() {
+            let session = &self.sessions[at].record.session;
+            if session.state != State::Terminal && !session.put_away {
+                self.pass_on_reports(at);
+            }
+        }
     }
 
     /// Give a process everything that waits for it. `known` is for one that was just started, and says whether
@@ -707,7 +732,7 @@ impl Inner {
                 let mut given = transcript
                     .and_then(|t| messages_given(&t).ok())
                     .unwrap_or_default();
-                texts.retain(|text| {
+                texts.retain(|Said { text, .. }| {
                     // A command is written down in another form, and must not run twice.
                     if text.starts_with('/') {
                         return false;
@@ -723,16 +748,19 @@ impl Inner {
         texts.extend(waiting);
         // It may have been stopped before it got its brief.
         let brief = &self.sessions[at].record.brief;
-        if known == Some(false) && !brief.is_empty() && !texts.iter().any(|t| t.ends_with(brief)) {
+        if known == Some(false)
+            && !brief.is_empty()
+            && !texts.iter().any(|t| t.text.ends_with(brief))
+        {
             texts.insert(0, self.brief_for(at));
         }
-        texts.iter().for_each(|t| self.sessions[at].say(t));
+        texts.iter().for_each(|t| self.say(at, t));
         if self.sessions[at].record.session.needs.is_empty() {
             self.set_state(at, State::Working);
         }
     }
 
-    fn brief_for(&self, at: usize) -> String {
+    fn brief_for(&self, at: usize) -> Said {
         let record = &self.sessions[at].record;
         let parent = record
             .session
@@ -740,10 +768,39 @@ impl Inner {
             .as_ref()
             .and_then(|p| self.find(p).ok());
         let from = parent.map_or("", |p| &self.sessions[p].record.session.name);
-        format!(
-            "{}{MARK} Brief from the orchestrator {from}:\n\n{}",
-            record.passed, record.brief
-        )
+        let Said { text, pictures } = &record.passed;
+        Said {
+            text: format!(
+                "{text}{MARK} Brief from the orchestrator {from}:\n\n{}",
+                record.brief
+            ),
+            pictures: pictures.clone(),
+        }
+    }
+
+    /// Give a session's process a message. The files are read here, so that no picture stays in memory.
+    fn say(&mut self, at: usize, said: &Said) {
+        let mut content = vec![];
+        for p in &said.pictures {
+            let file = pictures::folder_in(&self.config.data).join(p);
+            match (pictures::type_of(p), std::fs::read(file)) {
+                (Some(kind), Ok(bytes)) => content.push(json!({"type":"image","source":
+                    {"type":"base64","media_type":kind,"data":BASE64_STANDARD.encode(bytes)}})),
+                _ => self.note(at, "did not get a picture, since its file is gone"),
+            }
+        }
+        let content = match content.is_empty() {
+            true => json!(said.text),
+            false => {
+                // The text comes last, where Claude Code looks for a command.
+                if !said.text.is_empty() {
+                    content.push(json!({"type":"text","text":said.text}));
+                }
+                json!(content)
+            }
+        };
+        self.sessions[at]
+            .write(&json!({"type":"user","message":{"role":"user","content":content}}));
     }
 
     fn projects(&self) -> PathBuf {
@@ -823,7 +880,7 @@ impl Inner {
             },
             worktree: None,
             brief: new.brief,
-            passed: String::new(),
+            passed: Said::default(),
             owes: false,
             direct: vec![],
             reports: vec![],
@@ -832,6 +889,8 @@ impl Inner {
             resumed: 0,
             conversation: None,
             transcript_length: 0,
+            gate_from: 0,
+            unheard: vec![],
         };
         let saved = self.store.save(&record);
         saved.map_err(|e| format!("The session could not be saved: {e}"))?;
@@ -843,11 +902,12 @@ impl Inner {
     }
 
     /// From the person, or passed on by the hub when `kind` is a report.
-    fn send(&mut self, at: usize, kind: Kind, text: &str) -> Answer<()> {
+    fn send(&mut self, at: usize, kind: Kind, said: impl Into<Said>) -> Answer<()> {
+        let said: Said = said.into();
         if self.quitting {
             return Err("The hub is ending.".into());
         }
-        if text.trim().is_empty() {
+        if said.text.trim().is_empty() && said.pictures.is_empty() {
             return Err("There is nothing to send.".into());
         }
         if self.sessions[at].record.session.state == State::Terminal {
@@ -872,10 +932,14 @@ impl Inner {
         {
             gate.heard = true;
         }
-        record.unanswered.push(text.into());
-        self.sessions[at].waiting.push(text.into());
+        record.unanswered.push(said.clone());
+        self.sessions[at].waiting.push(said.clone());
         self.save(at);
-        self.add(at, vec![Item::new(kind, "", text)]);
+        let item = Item {
+            pictures: said.pictures,
+            ..Item::new(kind, "", said.text)
+        };
+        self.add(at, vec![item]);
         if running || known.is_some() {
             self.hand_over(at, known);
         } else {
@@ -888,7 +952,8 @@ impl Inner {
     fn clear(&mut self, at: usize) -> Answer<()> {
         let r = &self.sessions[at];
         let resting = matches!(r.record.session.state, State::Idle | State::Stopped);
-        if !resting || !r.waiting.is_empty() || r.git {
+        // Between two turns a message may be on its way to Claude.
+        if !resting || r.record.in_turn || !r.waiting.is_empty() || r.git {
             return Err("Wait until the turn has ended, and clear it then.".into());
         }
         if r.items.is_empty() {
@@ -917,7 +982,7 @@ impl Inner {
         let from = times.filter(|t| *t > 0).min().unwrap_or(0);
         r.items.clear();
         r.live.clear();
-        (r.background, r.timer) = (0, false);
+        (r.background, r.timers) = (0, Timers::default());
         r.record.conversation = Some(Uuid::new_v4().to_string());
         r.record.in_turn = false;
         r.record.unanswered.clear();
@@ -971,7 +1036,7 @@ impl Inner {
         for (question, answer) in gate.questions.iter().zip(answers) {
             text += &format!("\n\n{question}\n{}", answer.trim());
         }
-        self.send(at, Kind::User, &text)?;
+        self.send(at, Kind::User, text)?;
         if let Some(plan) = &mut self.sessions[at].record.session.plan {
             plan.gate = None;
         }
@@ -1022,7 +1087,7 @@ impl Inner {
         let gone = new.is_none();
         self.sessions[me].record.session.plan = new;
         if first && self.sessions[me].record.session.state == State::Terminal {
-            self.sessions[me].gate_from = self.transcript_length(me);
+            self.sessions[me].record.gate_from = self.transcript_length(me);
         }
         self.changed(me);
         self.follow_plan(me);
@@ -1286,7 +1351,7 @@ impl Inner {
     fn now_in_terminal(&mut self, at: usize) {
         let length = self.transcript_length(at);
         let r = &mut self.sessions[at];
-        (r.record.transcript_length, r.gate_from) = (length, length);
+        (r.record.transcript_length, r.record.gate_from) = (length, length);
         self.note(at, "is left to a terminal");
         self.set_state(at, State::Terminal);
     }
@@ -1312,7 +1377,7 @@ impl Inner {
     fn heard_in_terminal(&self, at: usize) -> bool {
         let r = &self.sessions[at];
         r.record.session.state == State::Terminal
-            && has_the_person(&self.said_since(at, r.gate_from))
+            && has_the_person(&self.said_since(at, r.record.gate_from))
     }
 
     /// Find out on another thread whether a session is still open in a terminal.
@@ -1420,7 +1485,7 @@ impl Inner {
         let r = &mut self.sessions[at];
         r.number = number;
         r.process = Some(process);
-        (r.background, r.timer, r.outdated) = (0, false, false);
+        (r.background, r.timers, r.outdated) = (0, Timers::default(), false);
         r.unsettled.clear();
         let mut request = json!({"subtype":"initialize"});
         if !r.is_child() {
@@ -1463,6 +1528,9 @@ impl Inner {
 
     /// One line from Claude Code.
     fn line(&mut self, at: usize, v: &Value) {
+        if v["parent_tool_use_id"].is_null() {
+            self.sessions[at].timers.hear(v, now() / 1000);
+        }
         match v["type"].as_str().unwrap_or("") {
             // Every turn begins with one, also a turn that Claude Code starts itself.
             "system" if v["subtype"] == "init" => {
@@ -1494,16 +1562,6 @@ impl Inner {
                 }
             }
             "assistant" | "user" => {
-                let blocks = v["message"]["content"].as_array().into_iter().flatten();
-                for b in blocks.filter(|b| b["type"] == "tool_use") {
-                    match b["name"].as_str() {
-                        Some("ScheduleWakeup") => {
-                            self.sessions[at].timer = b["input"]["stop"] != true
-                        }
-                        Some("CronCreate") => self.sessions[at].timer = true,
-                        _ => {}
-                    }
-                }
                 let mut items = items_of(v);
                 // The hub adds the person's messages itself. This is a skill's text and the like.
                 items.retain(|i| i.kind != Kind::User);
@@ -1668,28 +1726,30 @@ impl Inner {
             (Role::Orchestrator, "message_session") => {
                 let at = self.child(me, arg("name"))?;
                 let (own, quote) = (passed::unmarked(arg("text")), arg("quote"));
-                let mut text = String::new();
+                let mut said = Said::default();
                 if !quote.is_empty() {
-                    text = self.quoted(me, quote)?;
+                    said = self.quoted(me, quote)?;
                 } else if own.is_empty() {
                     return Err("There is nothing to send.".into());
                 } else {
                     self.is_own(me, arg("text"))?;
                 }
                 if !own.is_empty() {
-                    text += &format!("{MARK} Message from the orchestrator {name}:\n\n{own}");
+                    said.text += &format!("{MARK} Message from the orchestrator {name}:\n\n{own}");
                 }
-                self.send(at, Kind::Report, text.trim_end())?;
+                said.text.truncate(said.text.trim_end().len());
+                let along = along(&said.pictures);
+                self.send(at, Kind::Report, said)?;
                 self.sessions[at].record.owes = true;
                 self.save(at);
                 self.fill_slots();
                 if self.sessions[at].can_start() {
                     return Ok(format!(
-                        "It waits for its turn, since {} sessions run already. The session gets it by itself.",
+                        "It waits for its turn, since {} sessions run already. The session gets it by itself{along}.",
                         self.settings.sessions
                     ));
                 }
-                Ok("Sent.".into())
+                Ok(format!("Sent{along}."))
             }
             (Role::Delivery | Role::Exploration, "report") => {
                 self.report(me, arg("kind"), arg("summary"), arg("details"))
@@ -1747,7 +1807,7 @@ impl Inner {
     }
 
     /// What the person wrote to orchestrator `me`, as it is passed on. A quote that isn't theirs is refused.
-    fn quoted(&self, me: usize, quote: &str) -> Answer<String> {
+    fn quoted(&self, me: usize, quote: &str) -> Answer<Said> {
         let r = &self.sessions[me];
         let theirs = r.items.iter().rev().filter(|i| i.kind == Kind::User);
         let mut found = theirs.enumerate();
@@ -1769,7 +1829,10 @@ impl Inner {
             0 => 0,
             at => (now() / 1_000_000).saturating_sub(at) / 60,
         };
-        Ok(passed::wrap(&item.text, name, minutes, later, &part))
+        Ok(Said {
+            text: passed::wrap(&item.text, name, minutes, later, &part),
+            pictures: item.pictures.clone(),
+        })
     }
 
     fn start_child(&mut self, me: usize, role: Role, input: &Value) -> Answer<String> {
@@ -1822,10 +1885,11 @@ impl Inner {
         let passed = match arg("quote") {
             "" => {
                 self.is_own(me, brief)?;
-                String::new()
+                Said::default()
             }
             quote => self.quoted(me, quote)?,
         };
+        let along = along(&passed.pictures);
         let folder = match folder {
             "" => mine.folder.clone(),
             f if PathBuf::from(f).is_absolute() => f.into(),
@@ -1866,18 +1930,17 @@ impl Inner {
         let record = &mut self.sessions[at].record;
         record.session.item = item.map(Into::into);
         (record.passed, record.owes) = (passed, true);
-        let text = self.brief_for(at);
-        self.send(at, Kind::Report, &text)?;
+        self.send(at, Kind::Report, self.brief_for(at))?;
         self.fill_slots();
         if self.sessions[at].can_start() {
             return Ok(format!(
-                "{name} waits for its turn, since {} sessions run already. It starts by itself. Its reports will \
+                "{name} waits for its turn, since {} sessions run already. It starts by itself{along}. Its reports will \
                  arrive as messages, so end your turn instead of waiting.",
                 self.settings.sessions
             ));
         }
         Ok(format!(
-            "Started {name}. Its reports will arrive as messages, so end your turn instead of waiting."
+            "Started {name}{along}. Its reports will arrive as messages, so end your turn instead of waiting."
         ))
     }
 
@@ -1942,8 +2005,15 @@ impl Inner {
         })
     }
 
-    /// Give an orchestrator the reports that it hasn't been sent.
+    /// Give an orchestrator the reports that it hasn't been sent, and what else it couldn't be told.
     fn pass_on_reports(&mut self, to: usize) {
+        while let Some(text) = self.sessions[to].record.unheard.first().cloned() {
+            if let Err(e) = self.send(to, Kind::Report, &text) {
+                return self.note(to, &format!("still can't be told: {e}"));
+            }
+            self.sessions[to].record.unheard.remove(0);
+            self.save(to);
+        }
         let id = self.sessions[to].record.session.id.clone();
         for at in 0..self.sessions.len() {
             if self.sessions[at].record.session.parent.as_ref() != Some(&id) {
@@ -2016,7 +2086,7 @@ impl Inner {
     /// A session that stops without saying what came of its work would leave its orchestrator waiting.
     fn tell_if_silent(&mut self, at: usize) {
         let r = &mut self.sessions[at];
-        let waits = r.background > 0 || r.timer || !r.record.session.needs.is_empty();
+        let waits = r.background > 0 || !r.timers.is_empty() || !r.record.session.needs.is_empty();
         if !r.is_child() || !r.record.owes || r.record.in_turn || waits {
             return;
         }
@@ -2051,7 +2121,12 @@ impl Inner {
             return;
         };
         if let Err(e) = self.send(parent, Kind::Report, text) {
-            self.note(parent, &format!("did not hear that a session stopped: {e}"));
+            self.note(
+                parent,
+                &format!("has yet to hear that a session stopped: {e}"),
+            );
+            self.sessions[parent].record.unheard.push(text.into());
+            self.save(parent);
         }
     }
 }
@@ -2067,7 +2142,7 @@ impl Run {
             process: None,
             quiet_since: Instant::now(),
             background: 0,
-            timer: false,
+            timers: Timers::default(),
             unsettled: vec![],
             number: 0,
             waiting: vec![],
@@ -2077,7 +2152,6 @@ impl Run {
             plain: false,
             outdated: false,
             to_terminal: false,
-            gate_from: 0,
         }
     }
 
@@ -2122,8 +2196,9 @@ impl Run {
     /// Since when nothing would be lost if its process ended. `None` when something would, or there is none.
     fn idle_since(&self) -> Option<Instant> {
         let running = self.process.as_ref().is_some_and(|p| !p.is_stopping());
-        let idle = self.record.session.state == State::Idle && self.background == 0 && !self.timer;
-        (running && idle).then_some(self.quiet_since)
+        let idle = self.record.session.state == State::Idle && !self.record.in_turn;
+        let alone = self.background == 0 && self.timers.is_empty();
+        (running && idle && alone).then_some(self.quiet_since)
     }
 
     /// The end of the conversation, for its orchestrator.
@@ -2134,6 +2209,9 @@ impl Run {
         for i in &self.items[self.items.len().saturating_sub(ITEMS)..] {
             let text = cut(&i.text, LETTERS);
             s += &format!("\n{:?} {}\n{text}\n", i.kind, i.title);
+            if !i.pictures.is_empty() {
+                s += &format!("({})\n", pictures::count(i.pictures.len()));
+            }
         }
         s
     }
@@ -2143,9 +2221,13 @@ impl Run {
             p.write(line);
         }
     }
+}
 
-    fn say(&self, text: &str) {
-        self.write(&json!({"type":"user","message":{"role":"user","content":text}}));
+/// So that an orchestrator knows that it needn't describe them.
+fn along(pictures: &[String]) -> String {
+    match pictures.len() {
+        0 => String::new(),
+        n => format!(", with {} from the person", pictures::count(n)),
     }
 }
 

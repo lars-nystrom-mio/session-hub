@@ -28,7 +28,26 @@ fn create(hub: &Hub, new: NewSession) -> Result<String, String> {
 
 fn send(hub: &Hub, session: &str, text: &str) -> Result<(), String> {
     let (session, text) = (session.into(), text.into());
-    hub.ask(Request::Send { session, text }).map(drop)
+    let pictures = vec![];
+    let request = Request::Send {
+        session,
+        text,
+        pictures,
+    };
+    hub.ask(request).map(drop)
+}
+
+/// The picture is a file with these bytes, where the window would have put it.
+fn show(hub: &Hub, folder: &Folder, session: &str, text: &str, picture: &str) {
+    let there = folder.0.join("data").join("pictures");
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::write(there.join("0a.png"), picture).unwrap();
+    let request = Request::Send {
+        session: session.into(),
+        text: text.into(),
+        pictures: vec!["0a.png".into()],
+    };
+    hub.ask(request).unwrap();
 }
 
 fn stop(hub: &Hub, session: &str) {
@@ -660,6 +679,66 @@ fn an_orchestrator_passes_on_what_the_person_wrote() {
 }
 
 #[test]
+fn pictures_reach_claude_and_go_along_when_passed_on() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on_only(&hub, "Beställningar");
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut driver = Window::on_only(&hub, "driver");
+    send(&hub, &id, &start("driver", "exploration", "hello")).unwrap();
+    driver.until("idle", |w| w.state == State::Idle);
+    let driver = session(&hub, "driver").id;
+    show(&hub, &folder, &id, "", "one");
+    window.until_said("You said: , and showed b25l");
+    show(&hub, &folder, &id, "This is wrong", "two");
+    window.until_said("You said: This is wrong, and showed dHdv");
+    let mine = window.items.iter().rfind(|i| i.kind == Kind::User);
+    assert_eq!(mine.unwrap().pictures, ["0a.png"]);
+
+    let mut new = Window::on_only(&hub, "new");
+    let brief = json!({"name":"new","role":"exploration","brief":"Look","quote":"This is wrong"});
+    by_itself(&hub, &driver, &call("start_session", brief));
+    let is_shown = |i: &Item| i.text.ends_with("Look, and showed dHdv");
+    new.until("shown", |w| w.items.iter().any(is_shown));
+    assert_eq!(new.items[0].pictures, ["0a.png"]);
+    let told = |i: &Item| {
+        i.text
+            .contains("Started new, with a picture from the person.")
+    };
+    window.until("told", |w| w.items.iter().any(told));
+
+    // The names lead nowhere else.
+    for name in ["../hub.lock", "0b.png"] {
+        let request = Request::Send {
+            session: id.clone(),
+            text: "look".into(),
+            pictures: vec![name.into()],
+        };
+        assert!(hub.ask(request).is_err(), "{name}");
+    }
+    quit(&hub);
+}
+
+#[test]
+fn a_picture_that_claude_never_got_is_sent_after_a_restart() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    send(&hub, &id, "permission").unwrap();
+    window.until("asked", |w| w.needs.len() == 1);
+    show(&hub, &folder, &id, "and this", "one");
+    quit(&hub);
+
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until_said("You said: and this, and showed b25l");
+    let mine = window.items.iter().filter(|i| i.text == "and this");
+    assert_eq!(mine.map(|i| i.pictures.len()).collect::<Vec<_>>(), [1]);
+    quit(&hub);
+}
+
+#[test]
 fn an_orchestrator_hears_when_a_session_says_nothing() {
     let folder = Folder::new();
     let hub = hub_in(&folder);
@@ -839,12 +918,11 @@ fn a_report_waits_for_an_orchestrator_that_cannot_be_reached() {
         window.last()
     );
 
-    // Also over a restart.
+    // Also over a restart. Then it gets there without anyone writing something.
     quit(&hub);
-    let hub = hub_in(&folder);
     std::fs::create_dir(&work).unwrap();
+    let hub = hub_in(&folder);
     let mut window = Window::on_only(&hub, "Beställningar");
-    send(&hub, &id, "hello").unwrap();
     // With what the person said to the session, which the orchestrator hasn't seen.
     window.until("told", |w| {
         w.items.iter().any(|i| {
@@ -1145,6 +1223,10 @@ fn an_idle_session_sleeps_and_wakes() {
         "{:?}",
         since.elapsed()
     );
+    // Also while it has a timer, but not once that has gone off.
+    send(&hub, &id, "wakeup").unwrap();
+    window.until_said("You said: woke up");
+    window.until("asleep", |w| w.state == State::Stopped);
     send(&hub, &id, "permission").unwrap();
     window.until("asked", |w| w.needs.len() == 1);
     std::thread::sleep(3 * idle);
@@ -1464,6 +1546,28 @@ fn the_person_does_not_wait_for_a_turn() {
     // It had its brief first.
     let brief = |i: &Item| i.kind == Kind::Assistant && i.text.ends_with("hello");
     assert!(second.items.iter().any(brief), "{:#?}", second.items);
+    quit(&hub);
+}
+
+#[test]
+fn a_message_between_two_turns_is_not_lost_to_another_session() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    limit(&hub, 1);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut first = Window::on_only(&hub, "first");
+    let mut second = Window::on_only(&hub, "second");
+    send(&hub, &id, &start("first", "exploration", "slow")).unwrap();
+    first.until("writing", |w| !w.live.is_empty());
+    // It gets a turn of its own when this one has ended.
+    let first_id = first.ids[0].clone();
+    send(&hub, &first_id, "permission").unwrap();
+    send(&hub, &id, &start("second", "exploration", "hello")).unwrap();
+    second.until("queued", |w| w.state == State::Queued);
+    first.until("asked", |w| w.needs.len() == 1);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(session(&hub, "first").needs.len(), 1);
+    assert_eq!(session(&hub, "second").state, State::Queued);
     quit(&hub);
 }
 
@@ -1912,6 +2016,48 @@ fn a_session_goes_to_a_terminal_and_comes_back() {
         window.items.last().unwrap().text,
         "You have sent 3 messages."
     );
+    quit(&hub);
+}
+
+#[test]
+fn an_orchestrator_hears_afterwards_what_happened_while_it_was_in_a_terminal() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let session = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on_only(&hub, "Beställningar");
+    let mut child = Window::on_only(&hub, "x");
+    send(&hub, &session, &start("x", "exploration", "permission")).unwrap();
+    child.until("asked", |w| w.needs.len() == 1);
+    // It waits for a go, which nobody gives.
+    let items = json!([{"repo":"a","id":1,"title":"t","start":"now"}]);
+    let plan = call("plan", json!({"items":items,"waiting_for_go":true}));
+    send(&hub, &session, &plan).unwrap();
+    window.until("planned", |w| {
+        w.state == State::Idle && w.last().text.contains("The person sees the plan")
+    });
+    hub.ask(Request::ToTerminal {
+        session: session.clone(),
+    })
+    .unwrap();
+    window.until("left alone", |w| w.state == State::Terminal);
+
+    let x = child.ids[0].clone();
+    hub.ask(Request::Interrupt { session: x.clone() }).unwrap();
+    child.until("interrupted", |w| w.state == State::Idle);
+    send(&hub, &x, "die").unwrap();
+    child.until("dead", |w| w.last().kind == Kind::Error);
+
+    quit(&hub);
+    let hub = hub_in(&folder);
+    let mut window = Window::on_only(&hub, "Beställningar");
+    hub.ask(Request::FromTerminal { session }).unwrap();
+    window.until("told", |w| {
+        w.items
+            .iter()
+            .any(|i| i.kind == Kind::Report && i.text.contains("Session x stopped unexpectedly"))
+    });
+    let plan = self::session(&hub, "Beställningar").plan.unwrap();
+    assert!(!plan.gate.unwrap().heard);
     quit(&hub);
 }
 

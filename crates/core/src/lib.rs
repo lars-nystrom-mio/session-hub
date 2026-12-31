@@ -6,6 +6,7 @@ pub mod conversation;
 pub mod notes;
 pub mod passed;
 pub mod paths;
+pub mod pictures;
 pub mod plan;
 pub mod search;
 pub mod session;

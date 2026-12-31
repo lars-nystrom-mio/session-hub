@@ -9,6 +9,8 @@ pub struct Kept {
     pub plan: bool,
     /// Messages that are written but not sent, by session.
     pub drafts: HashMap<String, String>,
+    /// The names of the pictures that go along with them.
+    pub pictures: HashMap<String, Vec<String>>,
 }
 
 impl Default for Kept {
@@ -16,6 +18,7 @@ impl Default for Kept {
         Kept {
             plan: true,
             drafts: HashMap::new(),
+            pictures: HashMap::new(),
         }
     }
 }
@@ -28,11 +31,12 @@ impl Kept {
         Kept {
             plan: v["plan"] != false,
             drafts: serde_json::from_value(v["drafts"].clone()).unwrap_or_default(),
+            pictures: serde_json::from_value(v["pictures"].clone()).unwrap_or_default(),
         }
     }
 
     pub fn save(&self, file: &Path) {
-        let all = json!({"plan":self.plan,"drafts":self.drafts});
+        let all = json!({"plan":self.plan,"drafts":self.drafts,"pictures":self.pictures});
         let _ = std::fs::write(file, all.to_string());
     }
 }
@@ -49,6 +53,7 @@ mod tests {
         let kept = Kept {
             plan: false,
             drafts: HashMap::from([("id".into(), "half a mess".into())]),
+            pictures: HashMap::from([("id".into(), vec!["0a.png".into()])]),
         };
         kept.save(&file);
         assert_eq!(Kept::read(&file), kept);

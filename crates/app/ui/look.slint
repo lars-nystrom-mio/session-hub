@@ -44,10 +44,6 @@ export global Look {
     pure public function left-in(room: length) -> length {
         min((room - root.column-in(room)) / 2, room - root.column-in(room) - root.beside)
     }
-    // For what has no buttons beside it, such as the message box.
-    pure public function wide-in(room: length) -> length {
-        min(root.column, room - root.left-in(room) - root.margin)
-    }
 
     in property <string> font: "Segoe UI";
     in property <string> mono: "Consolas";
@@ -126,6 +122,14 @@ export component Field inherits Rectangle {
     callback accepted();
     callback key-pressed(KeyEvent) -> EventResult;
     key-pressed(e) => { reject }
+    // Takes what is on the clipboard and gives true, if it is something else than text.
+    callback paste-other() -> bool;
+    paste-other() => { false }
+    function paste() {
+        if (!root.paste-other()) {
+            input.paste();
+        }
+    }
     public function set-cursor-at-end() {
         input.set-selection-offsets(1000000, 1000000);
     }
@@ -149,7 +153,7 @@ export component Field inherits Rectangle {
         Menu {
             MenuItem { title: "Cut"; enabled: input.has-selection; activated => { input.cut(); } }
             MenuItem { title: "Copy"; enabled: input.has-selection; activated => { input.copy(); } }
-            MenuItem { title: "Paste"; activated => { input.paste(); } }
+            MenuItem { title: "Paste"; activated => { root.paste(); } }
             MenuItem { title: "Select all"; activated => { input.select-all(); } }
         }
         scroll := ScrollView {
@@ -170,7 +174,14 @@ export component Field inherits Rectangle {
                 accessible-role: none;
                 edited => { root.edited(self.text); }
                 accepted => { root.accepted(); }
-                key-pressed(e) => { root.key-pressed(e) }
+                key-pressed(e) => {
+                    if ((e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && (e.text == "v" || e.text == "V"))
+                        || (e.modifiers.shift && !e.modifiers.control && e.text == Key.Insert)) {
+                        root.paste();
+                        return accept;
+                    }
+                    root.key-pressed(e)
+                }
                 cursor-position-changed(at) => {
                     if (at.x + scroll.content-x < 0px) {
                         scroll.content-x = -at.x;

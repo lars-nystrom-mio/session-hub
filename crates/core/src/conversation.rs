@@ -19,6 +19,12 @@ pub enum Kind {
     Error,
 }
 
+/// What the hub tells Claude when it goes on after a restart. The window says it to the person in fewer words.
+pub const CUT_OFF: &str = "[hub] The hub was restarted in the middle of your turn. A tool call, permission request or \
+question that was open then was cut off. That was not an answer or a refusal from the person. Check what was \
+already done, then continue the same work from there, and ask again for what you still need. If the work was in \
+fact finished, just say so.";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub kind: Kind,
@@ -26,6 +32,9 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
     pub text: String,
+    /// The person's, by name. See `pictures.rs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<String>,
     /// Ties a tool's result to its call.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tool_id: String,
@@ -44,6 +53,7 @@ impl Item {
             kind,
             title: title.into(),
             text: text.into(),
+            pictures: vec![],
             tool_id: String::new(),
             at: 0,
         }
@@ -159,6 +169,17 @@ fn text_item(kind: Kind, t: &str) -> Option<Item> {
         let (name, args) = (part("command-name")?, part("command-args").unwrap_or(""));
         return Some(Item::new(kind, "", format!("{name} {args}").trim_end()));
     }
+    // One that the person ran in a terminal with an exclamation mark, and what it printed. Neither is something they
+    // said to Claude.
+    if kind == Kind::User && t.starts_with("<bash-input>") {
+        return Some(Item::new(Kind::Tool, "Bash", part("bash-input")?));
+    }
+    if kind == Kind::User && t.starts_with("<bash-stdout>") {
+        let printed = [part("bash-stdout"), part("bash-stderr")];
+        let printed = printed.into_iter().flatten().filter(|p| !p.is_empty());
+        let printed: Vec<_> = printed.collect();
+        return Some(Item::new(Kind::Result, "", printed.join("\n")));
+    }
     let hidden = [
         "<system-reminder>",
         "<task-notification>",
@@ -213,6 +234,18 @@ fn result_text(content: &Value) -> String {
     parts.join("\n")
 }
 
+/// The text of a message to Claude, which is empty when it only has pictures. `None` for what a tool returned.
+pub fn said_in(content: &Value) -> Option<String> {
+    if let Some(text) = content.as_str() {
+        return Some(text.into());
+    }
+    let blocks = content.as_array()?;
+    let known = |b: &Value| b["type"] == "text" || b["type"] == "image";
+    let texts = blocks.iter().filter_map(|b| b["text"].as_str());
+    let texts: Vec<&str> = texts.collect();
+    blocks.iter().all(known).then(|| texts.join("\n"))
+}
+
 /// When a line of a transcript was written.
 fn time_of(line: &Value) -> u64 {
     let at = line["timestamp"].as_str().unwrap_or("");
@@ -228,8 +261,8 @@ pub fn read_transcript(from: impl BufRead) -> Vec<Item> {
         .flat_map(|v: Value| {
             // What was said in the middle of a turn. The stream has it as any other message.
             let added = v["attachment"]["type"] == "queued_command";
-            let mut items = match v["attachment"]["prompt"].as_str().filter(|_| added) {
-                Some(said) => text_item(Kind::User, said).into_iter().collect(),
+            let mut items = match said_in(&v["attachment"]["prompt"]).filter(|_| added) {
+                Some(said) => text_item(Kind::User, &said).into_iter().collect(),
                 None => items_of(&v),
             };
             for i in &mut items {
@@ -342,10 +375,24 @@ mod tests {
             r#"{"type":"user","message":{"content":"<command-name>/compact</command-name>\n   <command-message>compact</command-message>\n   <command-args></command-args>"}}"#,
             r#"{"type":"user","message":{"content":"<command-message>deliver</command-message>\n<command-name>/deliver</command-name>\n<command-args>12 now</command-args>"}}"#,
             r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"in between"}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"image"},{"type":"text","text":"with this"}]}}"#,
         ];
-        let said = ["/compact", "/deliver 12 now", "in between"];
+        let said = ["/compact", "/deliver 12 now", "in between", "with this"];
         let got = read_transcript(file.join("\n").as_bytes());
         assert_eq!(got, said.map(|t| Item::new(Kind::User, "", t)));
+    }
+
+    #[test]
+    fn what_a_command_printed_in_a_terminal_is_not_the_persons() {
+        // As Claude Code 2.1.358 writes them.
+        let file = [
+            r#"{"type":"user","message":{"content":"<bash-input>cat a; ls /b</bash-input>"}}"#,
+            r#"{"type":"user","message":{"content":"<bash-stdout>go ahead</bash-stdout><bash-stderr>no /b\n</bash-stderr>"}}"#,
+        ];
+        let got = read_transcript(file.join("\n").as_bytes());
+        let ran = Item::new(Kind::Tool, "Bash", "cat a; ls /b");
+        let printed = Item::new(Kind::Result, "", "go ahead\nno /b");
+        assert_eq!(got, [ran, printed]);
     }
 
     #[test]

@@ -38,7 +38,13 @@ pub enum Request {
     /// The reply has the new session's id.
     Create(NewSession),
     /// The reply means that the hub has the text, and shows it in the conversation.
-    Send { session: String, text: String },
+    Send {
+        session: String,
+        text: String,
+        /// Names of files in the folder for pictures, where the window has put them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<String>,
+    },
     /// Answer something in a session's `needs`.
     Answer {
         session: String,
@@ -142,6 +148,7 @@ mod tests {
             Request::Send {
                 session: "s".into(),
                 text: "två\nrader".into(),
+                pictures: vec!["0a.png".into()],
             },
             Request::Answer {
                 session: "s".into(),

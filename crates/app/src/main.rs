@@ -18,6 +18,7 @@ mod memory;
 mod menu;
 mod needs;
 mod picture;
+mod pictures;
 mod plan;
 mod rows;
 mod samples;

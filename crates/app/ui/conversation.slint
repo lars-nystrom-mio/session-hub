@@ -1,6 +1,7 @@
 // The conversation of one session. Rust makes the rows (rows.rs), and only for the part in view.
 import { ListView } from "std-widgets.slint";
 import { Look, Chevron } from "look.slint";
+import { Pictures } from "pictures.slint";
 
 export enum RowKind { person, note, text, heading, code, change, table, rule, fold, end }
 export enum Tone {
@@ -21,11 +22,15 @@ export struct RowView {
     tone: Tone,
     styled: styled-text,
     text: string,
+    // The person's, made small.
+    pictures: [image],
     // A list item's bullet or number, a code block's language, how a fold went, or how the person's words came here.
     marker: string,
     indent: int,
     level: int,
     quote: bool,
+    // A quote begins here, and can be copied by itself.
+    can-take: bool,
     // The first row of an answer or a message between sessions.
     first: bool,
     // `styled` holds the code in colors, and `text` nothing.
@@ -85,7 +90,7 @@ component CopyButton inherits Rectangle {
     in property <bool> icon;
     callback copy();
     property <bool> done;
-    width: root.icon && !root.done ? 26px : 60px;
+    width: root.icon ? 26px : 60px;
     height: 22px;
     border-radius: 4px;
     background: touch.has-hover ? Look.line : transparent;
@@ -104,7 +109,17 @@ component CopyButton inherits Rectangle {
         Rectangle { x: 0px; y: 0px; width: 10px; height: 10px; border-width: 1.3px; border-radius: 2.5px; border-color: ink; }
         Rectangle { x: 4px; y: 4px; width: 10px; height: 10px; border-width: 1.3px; border-radius: 2.5px; border-color: ink; background: Look.bg; }
     }
-    if !root.icon || root.done: Text {
+    // No word here either: it would be on top of the time.
+    if root.icon && root.done: Path {
+        width: 14px;
+        height: 14px;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        commands: "M 2 7.5 L 5.5 11 L 12 3.5";
+        stroke: Look.good;
+        stroke-width: 1.8px;
+    }
+    if !root.icon: Text {
         text: root.done ? "Copied" : "Copy";
         color: touch.has-hover || root.done ? Look.text : Look.dim;
         font-size: Look.small;
@@ -254,6 +269,7 @@ component Block inherits Rectangle {
     callback toggle();
     callback link(string);
     callback go-to(string);
+    callback open-picture(int);
     // The whole answer or message, or only this block.
     callback copy(whole: bool);
     property <bool> box: r.kind == RowKind.code || r.kind == RowKind.change;
@@ -294,7 +310,20 @@ component Block inherits Rectangle {
                 overflow: elide;
             }
         }
-        if r.kind == RowKind.person: Rectangle {
+        if r.pictures.length > 0: Rectangle {
+            height: pictures.height + (r.text == "" ? 0px : 8px);
+            pictures := Pictures {
+                x: 0px;
+                y: 0px;
+                width: root.column;
+                pictures: r.pictures;
+                alone-larger: true;
+                to-the-right: true;
+                open(n) => { root.open-picture(n); }
+            }
+        }
+        // The text is also in `text`, to tell whether there is any.
+        if r.kind == RowKind.person && r.text != "": Rectangle {
             height: bubble-text.preferred-height + 23px;
             Rectangle {
                 x: parent.width - self.width;
@@ -344,6 +373,8 @@ component Block inherits Rectangle {
                 horizontal-stretch: 1;
                 link-clicked(url) => { root.link(url); }
             }
+            // Room for the button of the quote.
+            if r.quote: Rectangle { width: 24px; }
         }
         if r.kind == RowKind.heading: Styled {
             text: r.styled;
@@ -371,6 +402,12 @@ component Block inherits Rectangle {
         font-size: Look.tiny;
         horizontal-alignment: center;
         vertical-alignment: center;
+    }
+    if r.can-take: CopyButton {
+        icon: true;
+        x: root.left + root.column - self.width - (root.inset > 0px ? 13px : 0px);
+        y: root.above + root.line-at;
+        copy => { root.copy(false); }
     }
     if r.first: CopyButton {
         icon: true;
@@ -413,6 +450,7 @@ export component Conversation inherits Rectangle {
     callback link(string);
     // Show one of the orchestrator's sessions, by name.
     callback go-to(string);
+    callback open-picture(row: int, picture: int);
     // The full text of a row, or of the whole answer it begins.
     callback text-to-copy(int, whole: bool) -> string;
 
@@ -464,6 +502,7 @@ export component Conversation inherits Rectangle {
             toggle => { root.toggle(i); settle.running = true; }
             link(url) => { root.link(url); }
             go-to(name) => { root.go-to(name); }
+            open-picture(n) => { root.open-picture(i, n); }
             copy(whole) => {
                 clipboard.text = root.text-to-copy(i, whole);
                 clipboard.select-all();

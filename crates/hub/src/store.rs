@@ -12,6 +12,50 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+/// Something for Claude. Without pictures it is kept as a plain text, which is all it was at first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Kept", into = "Kept")]
+pub struct Message {
+    pub text: String,
+    /// By name. See `pictures.rs` in core.
+    pub pictures: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Kept {
+    Text(String),
+    Whole { text: String, pictures: Vec<String> },
+}
+
+impl From<Kept> for Message {
+    fn from(k: Kept) -> Self {
+        match k {
+            Kept::Text(text) => text.into(),
+            Kept::Whole { text, pictures } => Message { text, pictures },
+        }
+    }
+}
+
+impl From<Message> for Kept {
+    fn from(m: Message) -> Self {
+        let Message { text, pictures } = m;
+        match pictures.is_empty() {
+            true => Kept::Text(text),
+            false => Kept::Whole { text, pictures },
+        }
+    }
+}
+
+impl<T: Into<String>> From<T> for Message {
+    fn from(text: T) -> Self {
+        Message {
+            text: text.into(),
+            pictures: vec![],
+        }
+    }
+}
+
 /// Raise it when an older hub would misread the files, and teach `read` to bring the old form up to date.
 /// A new field with a default doesn't need it.
 pub const VERSION: u32 = 1;
@@ -30,7 +74,7 @@ pub struct Record {
     pub brief: String,
     /// The person's words that came with the brief, as the hub passed them on.
     #[serde(default)]
-    pub passed: String,
+    pub passed: Message,
     /// The orchestrator has given it something and hasn't heard what came of it.
     #[serde(default)]
     pub owes: bool,
@@ -44,7 +88,7 @@ pub struct Record {
     pub in_turn: bool,
     /// Messages since the last finished turn. Claude may not have seen the last of them.
     #[serde(default)]
-    pub unanswered: Vec<String>,
+    pub unanswered: Vec<Message>,
     /// How many times in a row a hub has gone on with a turn without the turn ever finishing.
     #[serde(default)]
     pub resumed: u32,
@@ -54,6 +98,12 @@ pub struct Record {
     /// How long Claude Code's transcript was when the session was opened in a terminal. What comes after is new.
     #[serde(default)]
     pub transcript_length: u64,
+    /// The same when its plan began to wait for a go there.
+    #[serde(default)]
+    pub gate_from: u64,
+    /// For an orchestrator: what became of its sessions when it couldn't be told.
+    #[serde(default)]
+    pub unheard: Vec<String>,
 }
 
 impl Record {
@@ -280,7 +330,10 @@ mod tests {
             },
             worktree: None,
             brief: "Do it\nwell".into(),
-            passed: String::new(),
+            passed: Message {
+                text: "[hub] Look".into(),
+                pictures: vec!["0a.png".into()],
+            },
             owes: false,
             direct: vec![],
             reports: vec![Report {
@@ -295,6 +348,8 @@ mod tests {
             resumed: 1,
             conversation: None,
             transcript_length: 0,
+            gate_from: 0,
+            unheard: vec![],
         }
     }
 

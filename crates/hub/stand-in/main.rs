@@ -9,6 +9,7 @@
 //! | `permission` | asks to run a command |
 //! | `question` | asks the person to choose |
 //! | `background` | starts a command that runs on for a second after the turn |
+//! | `wakeup` | sets itself a timer, which begins a turn with `woke up` most of a second later |
 //! | `slow` | writes 200 words, 20 ms apart |
 //! | `fail` | a turn that the API refused |
 //! | `beyond` | the plan is used up, and it goes on at extra cost |
@@ -24,13 +25,14 @@
 //!
 //! `agents` as an argument prints the file `open.json` from there: the sessions that are open in terminals.
 //!
-//! Anything else is answered with `You said: …`.
+//! Anything else is answered with `You said: …`, and with the pictures as they came, in base64.
 use hub_core::claude::{projects_dir, transcript_in};
+use hub_core::conversation::said_in;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 struct Claude {
@@ -45,7 +47,9 @@ struct Claude {
     hook: Option<String>,
     given: String,
     /// Messages that came during a turn. They get turns of their own afterwards.
-    queued: Vec<String>,
+    queued: Vec<Value>,
+    /// When the timer goes off that it has set itself.
+    wakes: Option<Instant>,
 }
 
 /// Why a turn stopped before its end.
@@ -119,9 +123,10 @@ fn main() {
         hook: None,
         given: String::new(),
         queued: vec![],
+        wakes: None,
     };
-    while let Some(text) = claude.next_message() {
-        claude.turn(&text);
+    while let Some(content) = claude.next_message() {
+        claude.turn(&content);
     }
 }
 
@@ -131,10 +136,23 @@ fn refuse(why: &str) -> ! {
 }
 
 impl Claude {
-    fn next_message(&mut self) -> Option<String> {
+    fn next_message(&mut self) -> Option<Value> {
         while self.queued.is_empty() {
-            let v = self.input.recv().ok()?;
-            self.receive(&v);
+            let Some(wakes) = self.wakes else {
+                let v = self.input.recv().ok()?;
+                self.receive(&v);
+                continue;
+            };
+            let left = wakes.saturating_duration_since(Instant::now());
+            match self.input.recv_timeout(left) {
+                Ok(v) => drop(self.receive(&v)),
+                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.wakes = None;
+                    self.out(json!({"type":"command_lifecycle","state":"started","wakeup_source":"loop_wakeup"}));
+                    self.queued.push("woke up".into());
+                }
+            }
         }
         Some(self.queued.remove(0))
     }
@@ -142,8 +160,7 @@ impl Claude {
     /// Handle a line that isn't an answer to a request of ours. True when it interrupts the turn.
     fn receive(&mut self, v: &Value) -> bool {
         if v["type"] == "user" {
-            let text = v["message"]["content"].as_str().unwrap_or("");
-            self.queued.push(text.into());
+            self.queued.push(v["message"]["content"].clone());
         }
         if v["type"] != "control_request" {
             return false;
@@ -203,8 +220,13 @@ impl Claude {
         }
     }
 
-    fn turn(&mut self, text: &str) {
-        self.keep(json!({"type":"user","message":{"role":"user","content":text}}));
+    fn turn(&mut self, content: &Value) {
+        self.keep(json!({"type":"user","message":{"role":"user","content":content}}));
+        let text = &said_in(content).unwrap_or_default();
+        let pictures = content.as_array().into_iter().flatten();
+        let pictures: Vec<&str> = pictures
+            .filter_map(|b| b["source"]["data"].as_str())
+            .collect();
         let helper = projects_dir().with_file_name("api-key").exists();
         let key = match std::env::var_os("ANTHROPIC_API_KEY") {
             Some(_) => "ANTHROPIC_API_KEY",
@@ -227,6 +249,7 @@ impl Claude {
             "question" => self.ask_a_question(),
             "call" => self.use_the_hub(body),
             "background" => self.leave_running(),
+            "wakeup" => self.set_a_timer(),
             "slow" => self.say(&"word ".repeat(200), Duration::from_millis(20)),
             "fail" => {
                 let why = "API Error: 400 This is what a refused request looks like";
@@ -268,7 +291,11 @@ impl Claude {
                     .filter(|v| v["type"] == "user" && v["message"]["content"].is_string());
                 self.say_all(&format!("You have sent {} messages.", mine.count()))
             }
-            _ => self.say_all(&format!("You said: {text}")),
+            _ if pictures.is_empty() => self.say_all(&format!("You said: {text}")),
+            _ => self.say_all(&format!(
+                "You said: {text}, and showed {}",
+                pictures.join(" ")
+            )),
         };
         match played {
             Ok(()) => self.result(json!({"subtype":"success","is_error":false,"result":"Done.","terminal_reason":"completed"})),
@@ -323,6 +350,21 @@ impl Claude {
         });
         self.returned(&id, "Command running in background with ID: b1.", false);
         self.say_all("It runs in the background.")
+    }
+
+    fn set_a_timer(&mut self) -> Result<(), Cut> {
+        let wait = Duration::from_millis(900);
+        let id = self.call(
+            "ScheduleWakeup",
+            json!({"delaySeconds":60,"prompt":"woke up"}),
+        );
+        self.wakes = Some(Instant::now() + wait);
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + wait;
+        let mut returned = json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":"Next wakeup scheduled."}]},"parent_tool_use_id":null});
+        returned["tool_use_result"] = json!({"scheduledFor":at.as_millis() as u64});
+        self.both(returned);
+        self.say_all("I'll look again.")
     }
 
     fn use_the_hub(&mut self, text: &str) -> Result<(), Cut> {

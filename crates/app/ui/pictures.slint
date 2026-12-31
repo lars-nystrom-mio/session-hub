@@ -1,0 +1,87 @@
+// The person's pictures, in the message box and in the conversation. Rust has made them small already.
+import { Look } from "look.slint";
+
+component Thumb inherits Rectangle {
+    in property <image> picture;
+    // Shows a part of it, so that several have the same size.
+    in property <bool> cut;
+    callback open();
+    border-radius: 6.6px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Look.accent : Look.edge;
+    background: Look.card;
+    clip: true;
+    accessible-role: button;
+    accessible-label: "Open the picture";
+    accessible-action-default => { root.open(); }
+    Image {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        source: root.picture;
+        image-fit: root.cut ? cover : contain;
+        image-rendering: smooth;
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+}
+
+// Side by side in as many lines as it takes.
+export component Pictures inherits Rectangle {
+    in property <[image]> pictures;
+    in property <length> cell-width: 185px;
+    in property <length> cell-height: 124px;
+    // One alone is shown whole and larger.
+    in property <bool> alone-larger;
+    in property <bool> to-the-right;
+    in property <bool> removable;
+    callback open(int);
+    callback remove(int);
+    property <length> gap: 8px;
+    property <int> count: root.pictures.length;
+    property <bool> alone: root.alone-larger && root.count == 1;
+    // How much a single picture is made smaller to fit.
+    property <float> scale: root.count == 0 ? 1 : min(1, min(root.width, 264px) / 1px / max(1, root.pictures[0].width), 176 / max(1, root.pictures[0].height));
+    property <length> one-width: root.alone ? max(24px, root.pictures[0].width * root.scale * 1px) : root.cell-width;
+    property <length> one-height: root.alone ? max(24px, root.pictures[0].height * root.scale * 1px) : root.cell-height;
+    property <int> columns: max(1, floor((root.width + root.gap) / (root.one-width + root.gap)));
+    property <int> lines: ceil(root.count / root.columns);
+    height: root.lines * (root.one-height + root.gap) - (root.count == 0 ? 0px : root.gap);
+    for p[i] in root.pictures: Rectangle {
+        property <int> line: floor(i / root.columns);
+        property <int> in-line: min(root.columns, root.count - self.line * root.columns);
+        property <length> from-left: root.to-the-right ? root.width - self.in-line * (root.one-width + root.gap) + root.gap : 0px;
+        x: self.from-left + mod(i, root.columns) * (root.one-width + root.gap);
+        y: self.line * (root.one-height + root.gap);
+        width: root.one-width;
+        height: root.one-height;
+        Thumb {
+            width: 100%;
+            height: 100%;
+            picture: p;
+            cut: !root.alone;
+            open => { root.open(i); }
+        }
+        if root.removable: Rectangle {
+            x: parent.width - self.width - 4px;
+            y: 4px;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: remove.has-hover ? Look.bad : Look.side;
+            accessible-role: button;
+            accessible-label: "Remove the picture";
+            accessible-action-default => { root.remove(i); }
+            Path {
+                width: 8px;
+                height: 8px;
+                viewbox-width: 8;
+                viewbox-height: 8;
+                commands: "M 0.5 0.5 L 7.5 7.5 M 7.5 0.5 L 0.5 7.5";
+                stroke: remove.has-hover ? Look.side : Look.text;
+                stroke-width: 1.5px;
+            }
+            remove := TouchArea { mouse-cursor: pointer; clicked => { root.remove(i); } }
+        }
+    }
+}

@@ -1,0 +1,309 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Layout B: pictures</title>
+<style>
+body{margin:0;background:#1b1d21}
+a{color:#8ab4f8}a:hover{color:#b5cffb}
+.app,.app button,.app input,.app textarea{font-family:Selawik,"Segoe UI",Inter,system-ui,sans-serif;color:#e6e6e3}
+.app button{font-size:14px;line-height:1.4;cursor:pointer}
+.app button:disabled{cursor:default}
+.app :focus-visible{outline:2px solid #8ab4f8;outline-offset:1px}
+.app .b{background:#2f343c;border:1px solid #4a505a;border-radius:6px;padding:6px 13px}
+.app .b:hover:not(:disabled){background:#3a3f48}
+.app .pri{background:#8ab4f8;border-color:#8ab4f8;color:#15171a;font-weight:600}
+.app .pri:hover:not(:disabled){background:#a9c8fa}
+.app .pri:disabled{background:#3a3f48;border-color:#3a3f48;color:#a3a7ae}
+.app .on{background:#3d5a80;border-color:#8ab4f8}
+.app .lk:hover{text-decoration:underline}
+.app .row{border:0;background:none;text-align:left;width:100%}
+.app .row:hover:not(:disabled){background:#2a2e35}
+.el{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.app ::placeholder{color:#a3a7ae}
+</style>
+<div class="app" style="height: 100vh; min-height: 640px; min-width: 1080px; box-sizing: border-box; display: flex; background: #1b1d21; font-size: 14px; line-height: 1.5">
+  <nav aria-label="Orchestrators" style="width: 292px; flex: none; background: #15171a; border-right: 1px solid #34383f; display: flex; flex-direction: column; min-height: 0">
+    <div style="padding: 12px; display: flex; flex-direction: column">
+<button class="b">+ New orchestrator</button></div>
+    <div style="flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px">
+      
+      
+        <button class="row" style="background:transparent;border-radius:6px;padding:9px 10px;display:flex;justify-content:space-between;align-items:center;font-weight:600">
+<span>Needs you</span>
+<span style="min-width:22px;text-align:center;border-radius:11px;font-size:13px;background:#f2b84b;color:#15171a">3</span></button>
+        
+          <div style="margin-top: 10px">
+            <div style="display: flex; align-items: stretch">
+              <button class="row" aria-label="Hide sessions of Remote runs cleanup" style="width: 26px; flex: none; padding: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center">
+<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" style="transform:rotate(90deg);flex:none;visibility:visible">
+<path d="M3 1.5 L7 5 L3 8.5" fill="none" stroke="#a3a7ae" stroke-width="1.6"></path></svg></button>
+              <button class="row" style="background:#2f343c;border-radius:6px;padding:6px 8px;display:flex;flex-direction:column;min-width:0px;position:relative;padding-right:34px">
+<span aria-hidden="true" style="position:absolute;right:15px;top:50%;margin-top:-1.4px;display:flex;gap:2.2px"><i style="width:2.8px;height:2.8px;border-radius:2px;background:#a3a7ae"></i><i style="width:2.8px;height:2.8px;border-radius:2px;background:#a3a7ae"></i><i style="width:2.8px;height:2.8px;border-radius:2px;background:#a3a7ae"></i></span>
+<span class="el" style="font-weight: 600">Remote runs cleanup</span>
+<span class="el" style="font-size:12.5px;color:#f2b84b;font-weight:600">1 needs you</span></button>
+            </div>
+            
+              
+              
+                <button class="row" style="background:transparent;border-radius:6px;padding:5px 8px 5px 34px;display:flex;gap:9px">
+<span style="width:10px;height:10px;box-sizing:border-box;border-radius:5px;flex:none;margin-left:0px;position:relative;background:#f2b84b;border:0;margin-top:6px"></span>
+<span style="min-width: 0; display: flex; flex-direction: column">
+<span class="el">#97 Keep runs without an end time</span>
+<span class="el" style="font-size:12.5px;color:#f2b84b;font-weight:600">Asks you</span></span></button>
+              
+                <button class="row" style="background:transparent;border-radius:6px;padding:5px 8px 5px 34px;display:flex;gap:9px">
+<span style="width:10px;height:10px;box-sizing:border-box;border-radius:5px;flex:none;margin-left:0px;position:relative;background:#8ab4f8;border:0;margin-top:6px"></span>
+<span style="min-width: 0; display: flex; flex-direction: column">
+<span class="el">#99 Retire dead remote runs</span>
+<span class="el" style="font-size:12.5px;color:#8ab4f8;font-weight:400">3 of 4: Run the tests</span></span></button>
+              
+                <button class="row" style="background:transparent;border-radius:6px;padding:7px 8px 7px 34px;display:flex;gap:9px;align-items:center">
+<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" style="transform:none;flex:none">
+<path d="M3 1.5 L7 5 L3 8.5" fill="none" stroke="#a3a7ae" stroke-width="1.6"></path></svg>
+<span class="el" style="color:#a3a7ae">2 done</span></button>
+              
+            
+          </div>
+        
+          <div style="margin-top: 10px">
+            <div style="display: flex; align-items: stretch">
+              <button class="row" aria-label="Hide sessions of Order import rewrite" style="width: 26px; flex: none; padding: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center">
+<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" style="transform:rotate(90deg);flex:none;visibility:visible">
+<path d="M3 1.5 L7 5 L3 8.5" fill="none" stroke="#a3a7ae" stroke-width="1.6"></path></svg></button>
+              <button class="row" style="background:transparent;border-radius:6px;padding:6px 8px;display:flex;flex-direction:column;min-width:0px;position:relative;padding-right:34px">
+<span aria-hidden="true" style="position:absolute;right:15px;top:50%;margin-top:-1.4px;display:flex;gap:2.2px"><i style="width:2.8px;height:2.8px;border-radius:2px;background:#a3a7ae"></i><i style="width:2.8px;height:2.8px;border-radius:2px;background:#a3a7ae"></i><i style="width:2.8px;height:2.8px;border-radius:2px;background:#a3a7ae"></i></span>
+<span class="el" style="font-weight: 600">Order import rewrite</span>
+<span class="el" style="font-size:12.5px;color:#f2b84b;font-weight:600">1 needs you</span></button>
+            </div>
+            
+              
+                <button class="row" style="background:transparent;border-radius:6px;padding:5px 8px 5px 34px;display:flex;gap:9px">
+<span style="width:10px;height:10px;box-sizing:border-box;border-radius:5px;flex:none;margin-left:0px;position:relative;background:#f2b84b;border:0;margin-top:6px"></span>
+<span style="min-width: 0; display: flex; flex-direction: column">
+<span class="el">#231 Move the two formats that share a schema</span>
+<span class="el" style="font-size:12.5px;color:#f2b84b;font-weight:600">Wants permission</span></span></button>
+              
+                <button class="row" style="background:transparent;border-radius:6px;padding:5px 8px 5px 34px;display:flex;gap:9px">
+<span style="width:10px;height:10px;box-sizing:border-box;border-radius:5px;flex:none;margin-left:0px;position:relative;background:#8ab4f8;border:0;margin-top:6px"></span>
+<span style="min-width: 0; display: flex; flex-direction: column">
+<span class="el">#232 Move the CSV format</span>
+<span class="el" style="font-size:12.5px;color:#8ab4f8;font-weight:400">In review, 3 of 5</span></span></button>
+              
+                <button class="row" style="background:transparent;border-radius:6px;padding:5px 8px 5px 34px;display:flex;gap:9px">
+<span style="width:10px;height:10px;box-sizing:border-box;border-radius:5px;flex:none;margin-left:0px;position:relative;background:#7fd19b;border:0;margin-top:6px"></span>
+<span style="min-width: 0; display: flex; flex-direction: column">
+<span class="el">Which formats use the old parser?</span>
+<span class="el" style="font-size:12.5px;color:#7fd19b;font-weight:400">Reported back</span></span></button>
+              
+            
+          </div>
+        
+          <div style="margin-top: 10px">
+            <div style="display: flex; align-items: stretch">
+              <button class="row" aria-label="Hide sessions of Checkout bug batch" disabled="{{ o.noKids }}" style="width: 26px; flex: none; padding: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center">
+<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" style="transform:rotate(90deg);flex:none;visibility:hidden">
+<path d="M3 1.5 L7 5 L3 8.5" fill="none" stroke="#a3a7ae" stroke-width="1.6"></path></svg></button>
+              <button class="row" style="background:transparent;border-radius:6px;padding:6px 8px;display:flex;flex-direction:column;min-width:0px;position:relative;padding-right:34px">
+<span aria-hidden="true" style="position:absolute;right:15px;top:50%;margin-top:-1.4px;display:flex;gap:2.2px"><i style="width:2.8px;height:2.8px;border-radius:2px;background:#a3a7ae"></i><i style="width:2.8px;height:2.8px;border-radius:2px;background:#a3a7ae"></i><i style="width:2.8px;height:2.8px;border-radius:2px;background:#a3a7ae"></i></span>
+<span class="el" style="font-weight: 600">Checkout bug batch</span>
+<span class="el" style="font-size:12.5px;color:#f2b84b;font-weight:600">Plan waits for your go</span></button>
+            </div>
+            
+              
+            
+          </div>
+        
+          <div style="margin-top: 10px">
+            <div style="display: flex; align-items: stretch">
+              <button class="row" aria-label="Show sessions of Framework upgrade" style="width: 26px; flex: none; padding: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center">
+<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" style="transform:none;flex:none;visibility:visible">
+<path d="M3 1.5 L7 5 L3 8.5" fill="none" stroke="#a3a7ae" stroke-width="1.6"></path></svg></button>
+              <button class="row" style="background:transparent;border-radius:6px;padding:6px 8px;display:flex;flex-direction:column;min-width:0px;position:relative;padding-right:34px">
+<span aria-hidden="true" style="position:absolute;right:15px;top:50%;margin-top:-1.4px;display:flex;gap:2.2px"><i style="width:2.8px;height:2.8px;border-radius:2px;background:#a3a7ae"></i><i style="width:2.8px;height:2.8px;border-radius:2px;background:#a3a7ae"></i><i style="width:2.8px;height:2.8px;border-radius:2px;background:#a3a7ae"></i></span>
+<span class="el" style="font-weight: 600">Framework upgrade</span>
+<span class="el" style="font-size:12.5px;color:#8ab4f8;font-weight:400">2 running</span></button>
+            </div>
+            
+          </div>
+        
+      
+    </div>
+  </nav>
+
+  <main style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+    
+
+    
+
+    
+
+    
+      <header style="min-height: 56px; box-sizing: border-box; flex: none; border-bottom: 1px solid #34383f; padding: 8px 20px; display: flex; align-items: center; gap: 16px">
+        <div style="min-width: 0; flex: 1; display: flex; flex-direction: column">
+          <h1 class="el" style="margin: 0; font-size: 15px; font-weight: 700">Remote runs cleanup</h1>
+          
+          <span style="color: #a3a7ae; font-size: 12.5px">session-board</span>
+        </div>
+        
+        <button class="b">Hide the plan</button>
+      </header>
+      <div style="flex: 1; min-height: 0; display: flex">
+        <div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+          
+          
+            <div style="flex: 1; min-height: 0; overflow-y: auto; padding: 20px">
+<div style="max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px">
+              
+                <div style="align-self:flex-end;max-width:85%;background:#2a3340;border-radius:10px;padding:9px 14px;white-space:pre-wrap;overflow-wrap:anywhere">Clean up the remote runs issues. #101 last.</div>
+                
+              
+                
+                
+                  <div style="background:#22252a;border-radius:8px">
+                    <button class="row" aria-expanded="false" style="padding: 8px 12px; border-radius: 8px; display: flex; align-items: center; gap: 10px">
+<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" style="transform:none;flex:none">
+<path d="M3 1.5 L7 5 L3 8.5" fill="none" stroke="#a3a7ae" stroke-width="1.6"></path></svg>
+<span class="el" style="color:#a3a7ae">Read 6 issues and 4 files</span></button>
+                    
+                  </div>
+                
+              
+                <div style="">Six issues, five to deliver. #94 is covered by #97, so it gets no session of its own.</div>
+                
+              
+                
+                
+                  <div style="background:#2d2a3a;border-radius:8px">
+                    <button class="row" aria-expanded="false" style="padding: 8px 12px; border-radius: 8px; display: flex; align-items: center; gap: 10px">
+<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" style="transform:none;flex:none">
+<path d="M3 1.5 L7 5 L3 8.5" fill="none" stroke="#a3a7ae" stroke-width="1.6"></path></svg>
+<span class="el" style="color:#e6e6e3">Where do run files get their end time? reported back</span></button>
+                    
+                  </div>
+                
+              
+                
+                
+                  <div style="background:#2d2a3a;border-radius:8px">
+                    <button class="row" aria-expanded="false" style="padding: 8px 12px; border-radius: 8px; display: flex; align-items: center; gap: 10px">
+<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" style="transform:none;flex:none">
+<path d="M3 1.5 L7 5 L3 8.5" fill="none" stroke="#a3a7ae" stroke-width="1.6"></path></svg>
+<span class="el" style="color:#e6e6e3">#96 Read run files in one place is done</span></button>
+                    
+                  </div>
+                
+              
+                <div style="">#99 is running its tests. #97 has a question for you, and #98 and #101 wait for it.</div>
+                <div style="align-self:flex-end;display:flex;flex-direction:column;align-items:flex-end;gap:7px"><div style="position:relative;box-sizing:border-box;width:240px;height:108px;border:1px solid #4a505a;border-radius:6px;overflow:hidden"><svg viewBox="0 0 400 180" preserveAspectRatio="xMidYMid slice" style="display:block;width:100%;height:100%"><path fill="#e9ecf1" d="M0 0h400v180H0z"/><path fill="#20242c" d="M0 0h400v40H0z"/><path fill="#d94f4f" d="M24 70h150v40H24z"/><path fill="#3b6fc4" d="M24 130h350v24H24z"/></svg></div>
+<div style="background:#2a3340;border-radius:10px;padding:9px 14px;white-space:pre-wrap;overflow-wrap:anywhere">The badge is red for a run that is still going.</div></div>
+                <div style="">That is #98. I add your picture to it.</div>
+                <div style="align-self:flex-end;display:flex;gap:7px"><div style="position:relative;box-sizing:border-box;width:168px;height:113px;border:1px solid #4a505a;border-radius:6px;overflow:hidden"><svg viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice" style="display:block;width:100%;height:100%"><path fill="#e9ecf1" d="M0 0h1600v1000H0z"/><path fill="#3b6fc4" d="M0 0h1600v90H0z"/><path fill="#20242c" d="M0 90h360v910H0z"/><path fill="#fff" d="M420 150h1120v120H420zM420 470h1120v120H420zM420 630h1120v120H420z"/><path fill="#d94f4f" d="M420 310h1120v120H420z"/></svg></div><div style="position:relative;box-sizing:border-box;width:168px;height:113px;border:1px solid #4a505a;border-radius:6px;overflow:hidden"><svg viewBox="0 0 400 180" preserveAspectRatio="xMidYMid slice" style="display:block;width:100%;height:100%"><path fill="#e9ecf1" d="M0 0h400v180H0z"/><path fill="#20242c" d="M0 0h400v40H0z"/><path fill="#d94f4f" d="M24 70h150v40H24z"/><path fill="#3b6fc4" d="M24 130h350v24H24z"/></svg></div></div>
+                
+              
+            </div></div>
+            
+            
+          
+          <div style="flex: none; padding: 0 20px 16px">
+<div style="max-width: 720px; margin: 0 auto 7px; display: flex; gap: 7px"><div style="position:relative;box-sizing:border-box;width:88px;height:60px;border:1px solid #4a505a;border-radius:6px;overflow:hidden"><svg viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice" style="display:block;width:100%;height:100%"><path fill="#e9ecf1" d="M0 0h1600v1000H0z"/><path fill="#3b6fc4" d="M0 0h1600v90H0z"/><path fill="#20242c" d="M0 90h360v910H0z"/><path fill="#fff" d="M420 150h1120v120H420zM420 470h1120v120H420zM420 630h1120v120H420z"/><path fill="#d94f4f" d="M420 310h1120v120H420z"/></svg><span role="button" aria-label="Remove the picture" style="position:absolute;right:4px;top:4px;width:18px;height:18px;border-radius:9px;background:#15171a;display:flex;align-items:center;justify-content:center"><svg width="7.3" height="7.3" viewBox="0 0 8 8"><path d="M.5.5l7 7M7.5.5l-7 7" stroke="#e6e6e3" stroke-width="1.5"/></svg></span></div><div style="position:relative;box-sizing:border-box;width:88px;height:60px;border:1px solid #4a505a;border-radius:6px;overflow:hidden"><svg viewBox="0 0 400 180" preserveAspectRatio="xMidYMid slice" style="display:block;width:100%;height:100%"><path fill="#e9ecf1" d="M0 0h400v180H0z"/><path fill="#20242c" d="M0 0h400v40H0z"/><path fill="#d94f4f" d="M24 70h150v40H24z"/><path fill="#3b6fc4" d="M24 130h350v24H24z"/></svg><span role="button" aria-label="Remove the picture" style="position:absolute;right:4px;top:4px;width:18px;height:18px;border-radius:9px;background:#15171a;display:flex;align-items:center;justify-content:center"><svg width="7.3" height="7.3" viewBox="0 0 8 8"><path d="M.5.5l7 7M7.5.5l-7 7" stroke="#e6e6e3" stroke-width="1.5"/></svg></span></div></div>
+<div style="max-width: 720px; margin: 0 auto; position: relative; display: flex; align-items: flex-end">
+            <textarea rows="2" aria-label="Message" value="" placeholder="Write to the orchestrator" style="flex: 1; min-width: 0; background: #25282e; border: 1px solid #4a505a; border-radius: 8px; padding: 10px 12px; font-size: 14px; line-height: 1.45; resize: none">And here it is in the list</textarea>
+            <button class="b pri" style="position: absolute; left: calc(100% + 8.2px); bottom: 0; width: 61.8px; padding-left: 0; padding-right: 0">Send</button>
+          </div></div>
+        </div>
+        
+          <aside aria-label="Plan" style="width: 420px; flex: none; border-left: 1px solid #34383f; background: #15171a; overflow-y: auto">
+<section aria-label="Plan for Remote runs cleanup" style="">
+  <div style="display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; padding: 14px 16px 12px; border-bottom: 1px solid #34383f">
+    
+    <span style="font-weight: 600">Remote runs that show the right state</span>
+    <span style="color: #a3a7ae; font-size: 13px">1 of 5 done, 1 running, 1 needs you</span>
+  </div>
+  
+  
+  
+    <div style="position: relative; padding: 6px 0">
+      <svg aria-hidden="true" width="50" height="324" style="position: absolute; left: 0; top: 6px; pointer-events: none; overflow: visible" fill="none" stroke-width="1.5" stroke-linecap="round">
+        <path d="M21 189 H25 q4 0 4 4 V239 q0 4 -4 4 H21 M21 81 H25 q4 0 4 4 V185 q0 4 -4 4 H21 M21 135 H31 q4 0 4 4 V239 q0 4 -4 4 H21 " stroke="#7d828b"></path>
+<path d="M0 0" stroke="#7d828b" stroke-dasharray="3 4"></path>
+<path d="M21 27 H25 q4 0 4 4 V77 q0 4 -4 4 H21 M21 27 H31 q4 0 4 4 V131 q0 4 -4 4 H21 " stroke="#7fd19b"></path>
+      </svg>
+      
+        <button class="row" style="padding:0 16px 0 0;display:grid;align-items:center;column-gap:8px;height:54px;grid-template-columns:46px 42px minmax(0, 1fr)">
+          <span style="width:10px;height:10px;box-sizing:border-box;border-radius:5px;flex:none;margin-left:16px;position:relative;background:#7fd19b;border:0"></span>
+          <span style="font: 13px Consolas, Inconsolata, monospace; color: #8ab4f8">#96</span>
+          
+          <span style="min-width:0px;display:flex;flex-direction:column">
+<span class="el" style="color:#e6e6e3">Read run files in one place</span>
+<span class="el" style="font-size:13px;color:#7fd19b;font-weight:400">Done 14:05</span></span>
+          
+        </button>
+      
+        <button class="row" style="padding:0 16px 0 0;display:grid;align-items:center;column-gap:8px;height:54px;grid-template-columns:46px 42px minmax(0, 1fr)">
+          <span style="width:10px;height:10px;box-sizing:border-box;border-radius:5px;flex:none;margin-left:16px;position:relative;background:#f2b84b;border:0"></span>
+          <span style="font: 13px Consolas, Inconsolata, monospace; color: #8ab4f8">#97</span>
+          
+          <span style="min-width:0px;display:flex;flex-direction:column">
+<span class="el" style="color:#e6e6e3">Keep runs without an end time</span>
+<span class="el" style="font-size:13px;color:#f2b84b;font-weight:600">Asks you</span></span>
+          
+        </button>
+      
+        <button class="row" style="padding:0 16px 0 0;display:grid;align-items:center;column-gap:8px;height:54px;grid-template-columns:46px 42px minmax(0, 1fr)">
+          <span style="width:10px;height:10px;box-sizing:border-box;border-radius:5px;flex:none;margin-left:16px;position:relative;background:#8ab4f8;border:0"></span>
+          <span style="font: 13px Consolas, Inconsolata, monospace; color: #8ab4f8">#99</span>
+          
+          <span style="min-width:0px;display:flex;flex-direction:column">
+<span class="el" style="color:#e6e6e3">Retire dead remote runs</span>
+<span class="el" style="font-size:13px;color:#8ab4f8;font-weight:400">3 of 4: Run the tests</span></span>
+          
+        </button>
+      
+        <button class="row" disabled="{{ r.off }}" style="padding:0 16px 0 0;display:grid;align-items:center;column-gap:8px;height:54px;grid-template-columns:46px 42px minmax(0, 1fr)">
+          <span style="width:10px;height:10px;box-sizing:border-box;border-radius:5px;flex:none;margin-left:16px;position:relative;background:#1b1d21;border:1.6px solid #a3a7ae"></span>
+          <span style="font: 13px Consolas, Inconsolata, monospace; color: #8ab4f8">#98</span>
+          
+          <span style="min-width:0px;display:flex;flex-direction:column">
+<span class="el" style="color:#e6e6e3">Fix wrong state in the remote badge</span>
+<span class="el" style="font-size:13px;color:#a3a7ae;font-weight:400">After #97</span></span>
+          
+        </button>
+      
+        <button class="row" disabled="{{ r.off }}" style="padding:0 16px 0 0;display:grid;align-items:center;column-gap:8px;height:54px;grid-template-columns:46px 42px minmax(0, 1fr)">
+          <span style="width:10px;height:10px;box-sizing:border-box;border-radius:5px;flex:none;margin-left:16px;position:relative;background:#1b1d21;border:1.6px solid #a3a7ae"></span>
+          <span style="font: 13px Consolas, Inconsolata, monospace; color: #8ab4f8">#101</span>
+          
+          <span style="min-width:0px;display:flex;flex-direction:column">
+<span class="el" style="color:#e6e6e3">Document the run file format</span>
+<span class="el" style="font-size:13px;color:#a3a7ae;font-weight:400">After #98, #99</span></span>
+          
+        </button>
+      
+        <button class="row" disabled="{{ r.off }}" style="padding:0 16px 0 0;display:grid;align-items:center;column-gap:8px;height:54px;grid-template-columns:46px 42px minmax(0, 1fr)">
+          <span style="width:10px;height:2px;background:#7d828b;margin-left:16px;flex:none"></span>
+          <span style="font: 13px Consolas, Inconsolata, monospace; color: #8ab4f8">#94</span>
+          
+          <span style="min-width:0px;display:flex;flex-direction:column">
+<span class="el" style="color:#a3a7ae">Runs vanish after a restart</span>
+<span class="el" style="font-size:13px;color:#a3a7ae;font-weight:400">In #97's pull request</span></span>
+          
+        </button>
+      
+    </div>
+  
+  
+    <div style="border-top: 1px solid #34383f; padding: 10px 0 8px">
+      <div style="padding: 0 16px 4px; font-size: 12.5px; color: #a3a7ae; font-weight: 600">Explorations</div>
+      
+        <button class="row" style="padding:0 16px 0 0;display:grid;align-items:center;column-gap:8px;height:50px;grid-template-columns:30px minmax(0, 1fr)">
+<span style="width:10px;height:10px;box-sizing:border-box;border-radius:5px;flex:none;margin-left:16px;position:relative;background:#7fd19b;border:0"></span>
+<span style="min-width:0px;display:flex;flex-direction:column">
+<span class="el">Where do run files get their end time?</span>
+<span class="el" style="font-size:13px;color:#7fd19b;font-weight:400">Reported back</span></span></button>
+      
+    </div>
+  
+</section></aside>
+        
+      </div>
+    
+  </main></div>
