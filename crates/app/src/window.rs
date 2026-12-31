@@ -1991,6 +1991,7 @@ fn light(e: &Entry) -> Light {
         {
             Light::Done
         }
+        _ if is_paused(e) => Light::Paused,
         State::Idle => Light::Ready,
         State::Stopped | State::Queued | State::Terminal => Light::Off,
     }
@@ -2017,6 +2018,10 @@ fn together(top: &Entry, own: &[&Entry]) -> (Light, String) {
         (0, _) if lit(Light::Working) > 0 => {
             let n = lit(Light::Working);
             (Light::Working, format!("{n} running"))
+        }
+        (0, l) if l != Light::Working && lit(Light::Paused) > 0 => {
+            let n = lit(Light::Paused);
+            (Light::Paused, format!("{n} waiting"))
         }
         (_, l) => (l, state_in_words(top)),
     }
@@ -2048,11 +2053,19 @@ fn title(entries: &[Entry], e: &Entry) -> String {
 fn result_in_words(e: &Entry) -> String {
     match &e.session.reported {
         Some(r) if is_merged(e) => words::of_report("merged", &r.summary),
-        Some(r) if is_resting(e) && e.session.role != Role::Exploration => {
+        Some(r) if is_resting(e) && !is_paused(e) && e.session.role != Role::Exploration => {
             words::of_report(&r.kind, &r.summary)
         }
         _ => state_in_words(e),
     }
+}
+
+/// Between two turns, with something under way that it goes on after. A question to the orchestrator says more.
+fn is_paused(e: &Entry) -> bool {
+    let kind = e.session.reported.as_ref().map(|r| r.kind.as_str());
+    let waits_for_others = matches!(kind, Some("QUESTION" | "BLOCKED" | "DONE" | "PARKED"));
+    let resting = e.session.state == State::Idle && !e.failed;
+    resting && e.session.under_way && !waits_for_others && !is_merged(e)
 }
 
 fn is_resting(e: &Entry) -> bool {
@@ -2082,6 +2095,12 @@ fn state_in_words(e: &Entry) -> String {
                 (Some("IN_REVIEW"), None) => "In review".into(),
                 (_, Some(_)) => progress(steps).unwrap_or_default(),
                 _ => "Working".into(),
+            };
+        }
+        State::Idle if is_paused(e) && e.session.review().is_none() => {
+            return match progress(&e.session.steps) {
+                Some(at) => format!("Waiting, {at}"),
+                None => "Waiting".into(),
             };
         }
         State::Queued => "Waits for its turn",
@@ -2163,6 +2182,9 @@ mod tests {
         }
         assert_eq!(list(&all, &turned, "")[0].about, "1 running");
         all[2].session.state = State::Idle;
+        let row = list(&all, &turned, "").remove(0);
+        assert_eq!((row.light, &*row.about), (Light::Paused, "1 waiting"));
+        all[3].session.under_way = false;
         assert_eq!(list(&all, &turned, "")[0].about, "Ready");
     }
 
@@ -2186,6 +2208,17 @@ mod tests {
         assert_eq!(light(e), Light::Waiting);
         e.session.reported.as_mut().unwrap().seen = true;
         assert_eq!(state_in_words(e), "In review");
+        // A command that it started runs on, such as one that follows the checks.
+        e.session.under_way = true;
+        assert_eq!(result_in_words(e), "Waiting, 2 of 2: Watch CI");
+        assert_eq!(light(e), Light::Paused);
+        e.session.reported.as_mut().unwrap().seen = false;
+        assert_eq!(state_in_words(e), "Waits for your decision");
+        assert_eq!(light(e), Light::Waiting);
+        e.session.reported.as_mut().unwrap().kind = "QUESTION".into();
+        assert_eq!(state_in_words(e), "Asked the orchestrator");
+        assert_eq!(light(e), Light::Ready);
+        e.session.reported.as_mut().unwrap().kind = "IN_REVIEW".into();
         // Merged outside the app, and nobody has told the session.
         e.session.pull = Some(Pull {
             url: String::new(),
@@ -2281,6 +2314,8 @@ mod tests {
     #[test]
     fn done_sessions_fold_into_one_line() {
         let mut all = entries();
+        // The one that waits for its checks has no part in this.
+        all.remove(3);
         let done = Some(Reported {
             kind: "DONE".into(),
             ..Reported::default()

@@ -105,6 +105,10 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual: Option<Actual>,
     pub state: State,
+    /// It has a command in the background or a timer of its own, and goes on when that is over. Only the hub that has its
+    /// process knows, so it is told to windows and not kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub under_way: bool,
     /// The last thing it reported to its orchestrator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<Reported>,

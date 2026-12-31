@@ -79,6 +79,22 @@ pub fn samples() -> Vec<Sample> {
             .on("webshop#1415")
             .at_step(6, &VAT_STEPS),
         sample(
+            "1426-receipt",
+            Delivery,
+            Some("checkout"),
+            Idle,
+            vec![claude(
+                "The pull request is up. I'll merge it when its checks are green.",
+            )],
+        )
+        .on("webshop#1426")
+        .reporting("STARTED", "Building it now")
+        .at_step(
+            2,
+            &["Build it", "Open the pull request", "Watch the checks"],
+        )
+        .with_something_under_way(),
+        sample(
             "why-slow-cart",
             Exploration,
             Some("checkout"),
@@ -477,6 +493,7 @@ fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec
         for_sessions: None,
         actual: None,
         state,
+        under_way: false,
         reported: None,
         pull: None,
         plan: None,
@@ -528,6 +545,10 @@ impl Sample {
             url: "https://github.com/example/stock/pull/97".into(),
             state: Some(PullState::Open),
         });
+        self
+    }
+    fn with_something_under_way(mut self) -> Self {
+        self.session.under_way = true;
         self
     }
     fn on(mut self, item: &str) -> Self {
@@ -702,7 +723,8 @@ fn checkout_plan() -> Plan {
         {"repo":"webshop","id":"1412","title":"Pay with gift cards","start":"now"},
         {"repo":"webshop","id":"1415","title":"Wrong VAT when a campaign has several rates","start":"now"},
         {"repo":"webshop","id":"1419","title":"The cart takes four seconds to open","start":"later","after":["1415"],"proposed":true},
-        {"repo":"webshop","id":"1423","title":"Remember the chosen store","start":"later","after":["1412"]}]});
+        {"repo":"webshop","id":"1423","title":"Remember the chosen store","start":"later","after":["1412"]},
+        {"repo":"webshop","id":"1426","title":"Show the store on the receipt","start":"now"}]});
     Plan::read(&plan).expect("a plan")
 }
 

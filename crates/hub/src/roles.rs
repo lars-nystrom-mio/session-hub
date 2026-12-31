@@ -195,6 +195,7 @@ mod tests {
                 for_sessions: None,
                 actual: None,
                 state: State::Idle,
+                under_way: false,
                 reported: None,
                 pull: None,
                 plan: None,

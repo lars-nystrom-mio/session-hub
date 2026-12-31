@@ -897,7 +897,7 @@ impl Inner {
     /// Something other than the conversation changed.
     fn changed(&mut self, at: usize) {
         self.save(at);
-        let session = self.sessions[at].record.session.clone();
+        let session = self.sessions[at].told();
         self.tell(&Update::Changed { session });
     }
 
@@ -1169,6 +1169,7 @@ impl Inner {
                 for_sessions: new.for_sessions,
                 actual: None,
                 state: State::Stopped,
+                under_way: false,
                 reported: None,
                 pull: None,
                 plan: None,
@@ -2161,7 +2162,10 @@ impl Inner {
         }
         let before = self.sessions[at].record.running.clone();
         change(&mut self.sessions[at].record.running);
-        if self.sessions[at].record.running != before {
+        let running = &self.sessions[at].record.running;
+        if running.is_empty() != before.is_empty() {
+            self.changed(at);
+        } else if *running != before {
             self.save(at);
         }
     }
@@ -2897,9 +2901,18 @@ impl Run {
         }
     }
 
+    /// The session as windows get it.
+    fn told(&self) -> Session {
+        let running = &self.record.running;
+        Session {
+            under_way: running.awake && !running.is_empty(),
+            ..self.record.session.clone()
+        }
+    }
+
     fn whole(&self) -> Update {
         Update::Whole {
-            session: self.record.session.clone(),
+            session: self.told(),
             failed: self.last == Some(Kind::Error),
         }
     }

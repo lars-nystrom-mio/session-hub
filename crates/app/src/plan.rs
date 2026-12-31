@@ -142,13 +142,14 @@ fn capitalized(text: &str) -> String {
 
 const MOST_LANES: usize = 4;
 
-/// Such as "1 of 5 done, 2 running, 1 needs you".
+/// Such as "1 of 5 done, 2 running, 1 waiting, 1 needs you".
 pub fn tally(rows: &[Row]) -> String {
     let count = |l: Light| rows.iter().filter(|r| r.light == l).count();
     let all = rows.iter().filter(|r| !r.skipped).count();
     let mut parts = vec![format!("{} of {all} done", count(Light::Done))];
     for (light, one, several) in [
         (Light::Working, "running", "running"),
+        (Light::Paused, "waiting", "waiting"),
         (Light::Waiting, "needs you", "need you"),
         (Light::Failed, "stopped by an error", "stopped by errors"),
     ] {

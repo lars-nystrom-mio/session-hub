@@ -128,6 +128,7 @@ struct Window<'a> {
     items: Vec<Item>,
     live: String,
     state: State,
+    under_way: bool,
     needs: Vec<Need>,
 }
 
@@ -142,6 +143,7 @@ impl<'a> Window<'a> {
             items: vec![],
             live: String::new(),
             state: State::Stopped,
+            under_way: false,
             needs: vec![],
         }
     }
@@ -185,6 +187,7 @@ impl<'a> Window<'a> {
             }
             match u {
                 Update::Whole { session, .. } => {
+                    self.under_way = session.under_way;
                     (self.state, self.needs) = (session.state, session.needs);
                     let session = session.id;
                     self.opening = true;
@@ -197,6 +200,7 @@ impl<'a> Window<'a> {
                 }
                 Update::Items { .. } | Update::Live { .. } if self.opening => {}
                 Update::Changed { session } => {
+                    self.under_way = session.under_way;
                     (self.state, self.needs) = (session.state, session.needs);
                 }
                 Update::Items { items, .. } => {
@@ -1425,6 +1429,28 @@ fn a_command_that_claude_never_got_is_sent_after_a_restart() {
     window.until_said("You said: /src/app is broken");
     // The one that it got hasn't run again.
     assert!(window.needs.is_empty());
+    quit(&hub);
+}
+
+#[test]
+fn a_window_hears_that_something_runs_on_after_the_turn() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    send(&hub, &id, "background 2").unwrap();
+    window.until("waiting", |w| w.state == State::Idle && w.under_way);
+    // Also one that comes later.
+    let Update::Whole { session, .. } = all(&hub, 1).remove(0) else {
+        panic!("a window gets whole sessions first");
+    };
+    assert!(session.under_way);
+    window.until("ready", |w| w.state == State::Idle && !w.under_way);
+    // Nothing runs on without a process.
+    send(&hub, &id, "background 60").unwrap();
+    window.until("waiting", |w| w.state == State::Idle && w.under_way);
+    stop(&hub, &id);
+    window.until("stopped", |w| w.state == State::Stopped && !w.under_way);
     quit(&hub);
 }
 

@@ -7,7 +7,8 @@ import { Mark, Side } from "@modules/slots.slint";
 import { Over } from "@over";
 import { OnRow } from "@on-row";
 
-export enum Light { off, ready, done, working, waiting, failed }
+// `waiting` is for the person, and `paused` for something that the session has under way itself.
+export enum Light { off, ready, done, working, paused, waiting, failed }
 export struct SessionRow {
     id: string,
     name: string,
@@ -30,7 +31,7 @@ export struct SessionRow {
 
 export global Lights {
     pure public function color(l: Light) -> color {
-        l == Light.waiting ? Look.warn : l == Light.working ? Look.accent : l == Light.failed ? Look.bad : l == Light.done ? Look.good : Look.dim
+        l == Light.waiting ? Look.warn : l == Light.working || l == Light.paused ? Look.accent : l == Light.failed ? Look.bad : l == Light.done ? Look.good : Look.dim
     }
 }
 
@@ -45,12 +46,12 @@ export component Dot inherits Rectangle {
     in property <Light> light;
     in property <bool> held;
     in property <color> behind: Look.side;
-    property <bool> filled: root.light != Light.off && root.light != Light.ready;
+    property <bool> filled: root.light != Light.off && root.light != Light.ready && root.light != Light.paused;
     width: 11px;
     height: 11px;
     border-radius: 5.5px;
     border-width: root.filled ? 0px : 1.7px;
-    border-color: root.held ? Look.warn : Look.dim;
+    border-color: root.held ? Look.warn : root.light == Light.paused ? Look.accent : Look.dim;
     background: root.filled ? Lights.color(root.light) : root.behind;
 }
 
