@@ -1,0 +1,15 @@
+import { Example } from "globals.slint";
+
+// Beside each session, in a place of 46 by 52 pixels.
+export component Mark {
+    in property <string> session;
+    // The color that the dot would have.
+    in property <color> light;
+    Rectangle { x: 26px; y: 11px; width: 15px; height: 15px; background: root.light; }
+}
+
+// At the bottom of the list. It takes the room that its height says, up to 120 pixels.
+export component Side {
+    height: Example.line == "" ? 0px : 40px;
+    Text { x: 20px; text: Example.line; color: #9cc3ff; }
+}

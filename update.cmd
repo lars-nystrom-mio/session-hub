@@ -16,8 +16,22 @@ rem cmd reads a block whole, so fetching may change this file.
     )
     cargo build --release --locked
     if errorlevel 1 (
-        pause
-        exit /b 1
+        if not exist crates\app\modules\own\mod.rs (
+            pause
+            exit /b 1
+        )
+        rem A module that no longer fits must not hold back a new version.
+        echo.
+        echo That didn't build. Trying again without your modules in crates\app\modules\own.
+        set "SESSION_HUB_MODULES=none"
+        cargo build --release --locked
+        if errorlevel 1 (
+            pause
+            exit /b 1
+        )
+        rem What the app starts would inherit it.
+        set "SESSION_HUB_MODULES="
+        set "LEFT_OUT=1"
     )
     if exist target\app\session-hub.exe start "" /wait target\app\session-hub.exe quit
     if not exist target\app mkdir target\app
@@ -33,5 +47,11 @@ rem cmd reads a block whole, so fetching may change this file.
         exit /b 1
     )
     start "" target\app\session-hub.exe
+    if defined LEFT_OUT (
+        echo.
+        echo The new version runs WITHOUT your modules, since they didn't build. The errors are above, from the first build.
+        echo Mend them in crates\app\modules\own and run update.cmd again.
+        pause
+    )
     exit /b 0
 )

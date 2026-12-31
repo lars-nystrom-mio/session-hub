@@ -206,6 +206,8 @@ pub enum Update {
         items: Vec<Item>,
         live: String,
     },
+    /// That was every session. A window hears it once each time it connects, and any that comes later is new.
+    All,
     /// Something other than the conversation changed.
     Changed { session: Session },
     /// More of a conversation. The live text is part of it now, so it starts over from nothing.

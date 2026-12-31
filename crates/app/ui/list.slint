@@ -1,6 +1,7 @@
 // The orchestrators on the left, each with its sessions under it.
 import { ListView } from "std-widgets.slint";
 import { Look, Button, Chevron } from "look.slint";
+import { Mark, Side } from "@modules/slots.slint";
 
 export enum Light { off, ready, done, working, waiting, failed }
 export struct SessionRow {
@@ -23,6 +24,12 @@ export global Lights {
     pure public function color(l: Light) -> color {
         l == Light.waiting ? Look.warn : l == Light.working ? Look.accent : l == Light.failed ? Look.bad : l == Light.done ? Look.good : Look.dim
     }
+}
+
+// The places that modules draw in. See modules/README.md.
+export global Slots {
+    // A module draws the mark beside each session, instead of the dot.
+    in property <bool> marks;
 }
 
 export component Dot inherits Rectangle {
@@ -92,7 +99,13 @@ component Row inherits Rectangle {
         background: root.selected ? Look.selected : touch.has-hover ? Look.hover : transparent;
         touch := TouchArea { mouse-cursor: pointer; clicked => { if (s.heading) { root.fold(); } else { root.choose(); } } }
         if s.child && s.heading: Chevron { x: 37px; open: !s.folded; }
-        if s.child && !s.heading: Dot { x: 37px; y: 13px; light: s.light; }
+        if s.child && !s.heading && !Slots.marks: Dot { x: 37px; y: 13px; light: s.light; }
+        if s.child && !s.heading && Slots.marks: Rectangle {
+            x: 9px;
+            width: 46px;
+            clip: true;
+            Mark { x: 0px; y: 0px; width: 100%; height: 100%; session: s.id; light: Lights.color(s.light); }
+        }
         VerticalLayout {
             x: s.child ? 58px : 9px;
             width: parent.width - self.x - (root.has-menu ? 37px : 9px);
@@ -212,6 +225,11 @@ export component SessionList inherits Rectangle {
                 fold => { root.fold(s.id); }
                 set-put-away(away) => { root.set-put-away(s.id, away); }
             }
+        }
+        Rectangle {
+            height: min(side.height, 120px);
+            clip: true;
+            side := Side { y: 0px; width: 100%; }
         }
         if root.account != "": VerticalLayout {
             padding: 13px;

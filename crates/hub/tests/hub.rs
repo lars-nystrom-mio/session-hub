@@ -155,7 +155,9 @@ impl Window {
             }
             Update::Whole { .. } => false,
             Update::Changed { session } => session.name == only,
-            Update::Account { .. } | Update::Settings { .. } | Update::Ending => false,
+            Update::All | Update::Account { .. } | Update::Settings { .. } | Update::Ending => {
+                false
+            }
             Update::Items { id, .. } | Update::Live { id, .. } | Update::Commands { id, .. } => {
                 self.ids.contains(id)
             }
@@ -187,7 +189,8 @@ impl Window {
                     self.live.clear();
                 }
                 Update::Live { more, .. } => self.live += &more,
-                Update::Commands { .. }
+                Update::All
+                | Update::Commands { .. }
                 | Update::Account { .. }
                 | Update::Settings { .. }
                 | Update::Ending => {}
@@ -1142,6 +1145,31 @@ fn an_orchestrator_cannot_give_more_freedom_than_the_person_did() {
     quit(&hub);
 }
 
+#[test]
+fn a_window_hears_when_it_has_every_session() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let first = updates(&hub);
+    let next = || loop {
+        match first.recv_timeout(Duration::from_secs(20)).unwrap() {
+            Update::Whole { .. } => return "session",
+            Update::All => return "all",
+            _ => {}
+        }
+    };
+    assert_eq!(next(), "all");
+    create(&hub, session_in(&folder)).unwrap();
+    assert_eq!(next(), "session");
+    create(&hub, session_in(&folder)).unwrap();
+    assert_eq!(next(), "session");
+
+    let before = updates(&hub).into_iter();
+    let before = before.take_while(|u| *u != Update::All);
+    let whole = before.filter(|u| matches!(u, Update::Whole { .. }));
+    assert_eq!(whole.count(), 2);
+    quit(&hub);
+}
+
 /// Every session as a window that has just opened gets it.
 fn all(hub: &Hub, sessions: usize) -> Vec<Update> {
     let updates = updates(hub).into_iter();
@@ -1622,7 +1650,7 @@ fn four_orchestrators_share_one_limit_without_mixing() {
                 }
             }
             Update::Live { .. } | Update::Commands { .. } | Update::Account { .. } => {}
-            Update::Settings { .. } | Update::Ending => {}
+            Update::All | Update::Settings { .. } | Update::Ending => {}
         }
     }
     assert!(waited);
