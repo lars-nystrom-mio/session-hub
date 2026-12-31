@@ -60,6 +60,9 @@ impl Item {
 /// Items in one line of the stream or of a transcript, which use the same message shape.
 /// A subagent's lines give none: they belong to the tool call that started it.
 pub fn items_of(line: &Value) -> Vec<Item> {
+    if line["type"] == "system" && line["subtype"] == "compact_boundary" {
+        return vec![compacted(line)];
+    }
     let kind = match line["type"].as_str() {
         Some("user") => Kind::User,
         Some("assistant") => Kind::Assistant,
@@ -88,6 +91,31 @@ pub fn items_of(line: &Value) -> Vec<Item> {
     blocks.filter_map(|b| item_of_block(kind, b)).collect()
 }
 
+/// Claude Code has replaced what was said with a summary.
+fn compacted(line: &Value) -> Item {
+    // The stream and the transcript spell it differently.
+    let about = |stream: &str, transcript: &str| {
+        let of_stream = &line["compact_metadata"][stream];
+        let of_transcript = &line["compactMetadata"][transcript];
+        of_stream.as_u64().or(of_transcript.as_u64())
+    };
+    let (before, after) = (
+        about("pre_tokens", "preTokens"),
+        about("post_tokens", "postTokens"),
+    );
+    let thousands = |n: u64| n.div_ceil(1000);
+    let size = match before.zip(after) {
+        Some((b, a)) if a < b => {
+            format!(" ({}k tokens became {}k)", thousands(b), thousands(a))
+        }
+        _ => String::new(),
+    };
+    let text = format!(
+        "Compacted: Claude now has a summary of what was said before this{size}. You can still read all of it."
+    );
+    Item::new(Kind::Note, "", text)
+}
+
 fn item_of_block(kind: Kind, b: &Value) -> Option<Item> {
     match b["type"].as_str()? {
         "text" => text_item(kind, b["text"].as_str()?),
@@ -113,7 +141,9 @@ fn text_item(kind: Kind, t: &str) -> Option<Item> {
     // What a command such as a change of model says when it has run.
     let said = t.strip_prefix("<local-command-stdout>");
     if let Some(said) = said.and_then(|t| t.strip_suffix("</local-command-stdout>")) {
-        return (!said.trim().is_empty()).then(|| Item::new(Kind::Note, "", said.trim()));
+        // The compact has a line of its own.
+        let known = said.trim().is_empty() || said.starts_with("Compacted");
+        return (!known).then(|| Item::new(Kind::Note, "", said.trim()));
     }
     // A command that was typed in a terminal.
     let part = |tag: &str| {
@@ -278,6 +308,26 @@ mod tests {
         ] {
             assert_eq!(items_of(&hidden), vec![], "{hidden}");
         }
+    }
+
+    #[test]
+    fn a_compact_is_told_once() {
+        // As Claude Code 2.1.358 writes them, to the stream and to the transcript.
+        let streamed = json!({"type":"system","subtype":"compact_boundary","compact_metadata":
+            {"trigger":"auto","pre_tokens":167_007,"post_tokens":11_608}});
+        let kept = json!({"type":"system","subtype":"compact_boundary","content":"Conversation compacted",
+            "compactMetadata":{"trigger":"auto","preTokens":167_007,"postTokens":11_608}});
+        let told = items_of(&streamed);
+        assert_eq!(told[0].kind, Kind::Note);
+        assert!(told[0].text.contains("(168k tokens became 12k)"));
+        assert_eq!(items_of(&kept), told);
+        // A short conversation can become longer.
+        let short = json!({"type":"system","subtype":"compact_boundary","compact_metadata":
+            {"pre_tokens":105,"post_tokens":2526}});
+        assert!(!items_of(&short)[0].text.contains("tokens"));
+        let after = json!({"type":"user","message":
+            {"content":"<local-command-stdout>Compacted </local-command-stdout>"}});
+        assert_eq!(items_of(&after), []);
     }
 
     #[test]

@@ -14,6 +14,7 @@
 //! | `beyond` | the plan is used up, and it goes on at extra cost |
 //! | `die` | ends in the middle of the turn, with something on stderr |
 //! | `call` | uses one of the hub's tools: `call report {"kind":"DONE",…}` |
+//! | `/compact` | replaces what was said with a summary |
 //! | `count` | says how many messages the person has sent in the whole conversation |
 //!
 //! In a message that the hub passes on, the first word after the heading counts.
@@ -227,6 +228,19 @@ impl Claude {
                 self.out(json!({"type":"rate_limit_event","rate_limit_info":
                     {"status":"allowed","rateLimitType":"overage","isUsingOverage":true}}));
                 self.say_all("I go on.")
+            }
+            "/compact" => {
+                self.out(json!({"type":"system","subtype":"status","status":"compacting"}));
+                self.out(
+                    json!({"type":"system","subtype":"compact_boundary","compact_metadata":
+                    {"trigger":"manual","pre_tokens":167_007,"post_tokens":11_608}}),
+                );
+                self.out(json!({"type":"user","isSynthetic":true,"message":{"role":"user",
+                    "content":"This session is being continued from a previous conversation that ran out of context."}}));
+                self.user(json!(
+                    "<local-command-stdout>Compacted </local-command-stdout>"
+                ));
+                return self.result(json!({"subtype":"success","is_error":false,"result":"","local_command":"compact"}));
             }
             "die" => {
                 self.stream("I was about to");

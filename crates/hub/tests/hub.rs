@@ -250,6 +250,22 @@ fn a_failed_turn_is_told_once() {
 }
 
 #[test]
+fn a_compact_shows_in_the_conversation() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let session = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    send(&hub, &session, "/compact").unwrap();
+    window.until("compacted", |w| w.state == State::Idle);
+    let [asked, told] = &window.items[..] else {
+        panic!("{:#?}", window.items);
+    };
+    assert_eq!((asked.kind, told.kind), (Kind::User, Kind::Note));
+    assert!(told.text.starts_with("Compacted: "));
+    quit(&hub);
+}
+
+#[test]
 fn an_interrupt_withdraws_what_was_asked() {
     let folder = Folder::new();
     let hub = hub_in(&folder);

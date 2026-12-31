@@ -59,6 +59,8 @@ These cost time to find. Keep them in mind when writing the real version.
 - An interrupt during a permission request withdraws it with `control_cancel_request`. The turn then ends as `error_during_execution`, with a diagnostic for its error text that isn't meant for people.
 - The answer to `initialize` lists the commands and skills that work with `-p`, before any message and without using tokens. They differ between folders, so the hub keeps them per session.
 - A message that comes during a turn reaches Claude with the next tool result, in the same turn. Only one that comes after the last tool call gets a turn of its own.
+- A compact, by itself or by command, is a `compact_boundary` line, in the stream and in the transcript. The session keeps its id. `/clear` gives it a new one, after a `conversation_reset` line.
+- `initialize` can ask for hooks, which then arrive as `hook_callback` control requests. `PreCompact` and `SessionStart` with the source `compact` work so. `SessionStart` when the process starts doesn't. What the latter answers as `additionalContext` becomes part of the system prompt.
 - `set_model` and `set_permission_mode` control requests change a running session.
 - `get_usage` with `skip_behaviors` tells how much of the plan is used. Without it, Claude Code reads through a week of conversations first.
 - `apiKeySource` in a turn's first line says if a session runs on a key. `rate_limit_event` says if it runs beyond the plan.

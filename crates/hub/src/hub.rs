@@ -1330,6 +1330,10 @@ impl Inner {
                 self.set_state(at, State::Working);
             }
             "system" if v["permissionMode"].is_string() => self.runs_with(at, v),
+            "system" if v["subtype"] == "compact_boundary" => {
+                self.note(at, "was compacted");
+                self.add(at, items_of(v));
+            }
             "control_response" => self.setting_answered(at, &v["response"]),
             "system" if v["subtype"] == "background_tasks_changed" => {
                 let r = &mut self.sessions[at];
