@@ -384,6 +384,7 @@ mod tests {
             session: "a".into(),
             need: "n".into(),
             answer,
+            pictures: vec![],
         };
         let (mut host, [all]) = listeners([""]);
         for r in [
@@ -398,6 +399,7 @@ mod tests {
             Request::Go {
                 session: "a".into(),
                 answers: vec![],
+                pictures: vec![],
             },
         ] {
             host.take(news_in(&r).unwrap());
