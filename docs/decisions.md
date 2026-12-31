@@ -4,6 +4,7 @@ Newest first. Add a line when something is settled that a later reader would oth
 
 | Date | Decision | Why |
 | --- | --- | --- |
+| 2026-12-31 | What is in the middle, such as the conversation, is centered in the room that it has. | The owner likes it better than along the list, and is used to it from similar apps. |
 | 2026-12-31 | Two or more sessions of an orchestrator that are done fold into one line in the list, such as "4 done". One that asks, works or failed never does, nor the one that is shown. | They stayed in the list as long as their orchestrator. |
 | 2026-12-31 | The icon is sessions in a stack, with the one that needs you in front. | Its shape and yellow front stand out among the blue icons in the taskbar. The drawings are in `crates/app/icon`. |
 | 2026-12-31 | The window is compared with the chosen layout by a tool, `tools/look.mjs`, at every change. | The first build had drifted from the layout, and nobody saw it before the person who had chosen it. |

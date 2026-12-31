@@ -35,6 +35,19 @@ export global Look {
     // The conversation and the message box.
     out property <length> column: 792px;
     out property <length> margin: 22px;
+    // They are in the middle of the room that there is. The text has room for its buttons to the right, and where it
+    // is narrow there is only the margin to the left.
+    out property <length> beside: 86px;
+    pure public function column-in(room: length) -> length {
+        min(root.column, room - root.margin - root.beside)
+    }
+    pure public function left-in(room: length) -> length {
+        min((room - root.column-in(room)) / 2, room - root.column-in(room) - root.beside)
+    }
+    // For what has no buttons beside it, such as the message box.
+    pure public function wide-in(room: length) -> length {
+        min(root.column, room - root.left-in(room) - root.margin)
+    }
 
     in property <string> font: "Segoe UI";
     in property <string> mono: "Consolas";

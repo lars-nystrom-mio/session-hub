@@ -275,131 +275,137 @@ export component App inherits Window {
                     }
                     HorizontalLayout {
                         vertical-stretch: 1;
-                        VerticalLayout {
+                        middle := Rectangle {
                             horizontal-stretch: 1;
-                            if root.steps-progress != "": HorizontalLayout {
-                                vertical-stretch: 0;
-                                padding-left: Look.margin;
-                                padding-top: 13px;
-                                // As wide as the conversation's text, which has room for buttons beside it.
-                                padding-right: 78px;
-                                // The conversation scrolls under it.
-                                padding-bottom: 6px;
-                                Steps {
-                                    max-width: Look.column;
-                                    horizontal-stretch: 1000;
-                                    steps: root.steps;
-                                    progress: root.steps-progress;
-                                    open: root.steps-open;
-                                    more: root.steps-more;
-                                    // Leaves the message box and some of the conversation in a low window.
-                                    room: max(root.height / 2 - 170px, 60px);
-                                    fold => { root.fold-steps(); }
-                                    show-more => { root.show-more-steps(); }
-                                }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                            conversation := Conversation {
-                                vertical-stretch: 1;
-                                rows: root.rows;
-                                when-empty: "Nothing here yet.";
-                                toggle(i) => { root.toggle(i); }
-                                link(url) => { root.link(url); }
-                                go-to(name) => { root.go-to(name); }
-                                text-to-copy(i, whole) => { root.text-to-copy(i, whole) }
-                            }
-                            if root.need.id != "": HorizontalLayout {
-                                vertical-stretch: 0;
-                                padding-left: Look.margin;
-                                padding-right: Look.margin;
-                                padding-top: 8px;
-                                padding-bottom: 13px;
-                                NeedCard {
-                                    max-width: Look.column;
-                                    horizontal-stretch: 1000;
-                                    need: root.need;
-                                    // Leaves the message box and some of the conversation in a low window.
-                                    room: clamp(root.height - 400px, 90px, 380px);
-                                    allow => { root.allow(root.need.id); }
-                                    refuse => { root.refuse(root.need.id); }
-                                    submit => { root.submit(root.need.id); }
-                                    pick(q, o) => { root.pick(root.need.id, q, o); }
-                                    write(q, text) => { root.write(root.need.id, q, text); }
-                                }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                            if root.problem != "": HorizontalLayout {
-                                padding-left: Look.margin;
-                                padding-right: Look.margin;
-                                padding-bottom: 7px;
-                                Text { text: root.problem; color: Look.bad; font-size: Look.size; wrap: word-wrap; }
-                            }
-                            menu := CommandMenu {
-                                hits: root.menu;
-                                looking: root.menu-looking;
-                                fill(text) => {
-                                    root.draft = text;
-                                    input.set-cursor-at-end();
-                                    input.focus();
-                                }
-                                run(text) => {
-                                    root.draft = text;
-                                    root.send(text);
-                                }
-                            }
-                            if root.in-terminal: HorizontalLayout {
-                                padding: 14px;
-                                padding-left: Look.margin;
-                                spacing: 12px;
-                                Text {
-                                    text: "This conversation is open in a terminal. When you have ended it there with /exit, take it back and go on here.";
-                                    color: Look.dim;
-                                    font-size: Look.size;
-                                    wrap: word-wrap;
-                                    horizontal-stretch: 1;
-                                    vertical-alignment: center;
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    Button { text: "Take it back"; primary: true; clicked => { root.from-terminal(); } }
-                                }
-                            }
-                            composer := Rectangle {
-                                visible: !root.in-terminal;
-                                height: root.in-terminal ? 0px : input.height + 17.6px;
-                                input := Field {
-                                    x: Look.margin;
-                                    y: 0px;
-                                    width: min(Look.column, parent.width - 2 * Look.margin) - send.width - 9px;
-                                    // Grows with the text, up to a point.
-                                    height: clamp(self.wanted, 69px, 290px);
-                                    single-line: false;
-                                    enabled: !root.in-terminal;
-                                    text <=> root.draft;
-                                    placeholder: root.orchestrator ? "Write to the orchestrator" : "Write to this session";
-                                    key-pressed(e) => {
-                                        if (menu.key(e, self.text) == EventResult.accept) {
-                                            return accept;
-                                        }
-                                        if (e.text == Key.Return && !e.modifiers.shift) {
-                                            root.send(self.text);
-                                            return accept;
-                                        }
-                                        if (e.text == Key.Escape && root.busy) {
-                                            root.interrupt();
-                                            return accept;
-                                        }
-                                        reject
+                            min-width: 320px;
+                            // Where its column is.
+                            property <length> left: Look.left-in(self.width);
+                            property <length> column: Look.column-in(self.width);
+                            property <length> wide: Look.wide-in(self.width);
+                            VerticalLayout {
+                                // Given in full, since what is in it depends on the width.
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                height: parent.height;
+                                if root.steps-progress != "": HorizontalLayout {
+                                    vertical-stretch: 0;
+                                    padding-left: middle.left;
+                                    padding-top: 13px;
+                                    padding-right: middle.width - middle.left - middle.column;
+                                    // The conversation scrolls under it.
+                                    padding-bottom: 6px;
+                                    Steps {
+                                        steps: root.steps;
+                                        progress: root.steps-progress;
+                                        open: root.steps-open;
+                                        more: root.steps-more;
+                                        // Leaves the message box and some of the conversation in a low window.
+                                        room: max(root.height / 2 - 170px, 60px);
+                                        fold => { root.fold-steps(); }
+                                        show-more => { root.show-more-steps(); }
                                     }
                                 }
-                                send := Button {
-                                    x: input.x + input.width + 9px;
-                                    y: input.height - self.height;
-                                    width: self.min-width;
-                                    text: root.sending ? "Sending" : "Send";
-                                    primary: true;
-                                    enabled: !root.sending && !root.in-terminal;
-                                    clicked => { root.send(root.draft); }
+                                conversation := Conversation {
+                                    vertical-stretch: 1;
+                                    rows: root.rows;
+                                    when-empty: "Nothing here yet.";
+                                    toggle(i) => { root.toggle(i); }
+                                    link(url) => { root.link(url); }
+                                    go-to(name) => { root.go-to(name); }
+                                    text-to-copy(i, whole) => { root.text-to-copy(i, whole) }
+                                }
+                                if root.need.id != "": HorizontalLayout {
+                                    vertical-stretch: 0;
+                                    padding-left: middle.left;
+                                    padding-right: middle.width - middle.left - middle.wide;
+                                    padding-top: 8px;
+                                    padding-bottom: 13px;
+                                    NeedCard {
+                                        need: root.need;
+                                        // Leaves the message box and some of the conversation in a low window.
+                                        room: clamp(root.height - 400px, 90px, 380px);
+                                        allow => { root.allow(root.need.id); }
+                                        refuse => { root.refuse(root.need.id); }
+                                        submit => { root.submit(root.need.id); }
+                                        pick(q, o) => { root.pick(root.need.id, q, o); }
+                                        write(q, text) => { root.write(root.need.id, q, text); }
+                                    }
+                                }
+                                if root.problem != "": HorizontalLayout {
+                                    padding-left: middle.left;
+                                    padding-right: middle.width - middle.left - middle.wide;
+                                    padding-bottom: 7px;
+                                    Text { text: root.problem; color: Look.bad; font-size: Look.size; wrap: word-wrap; }
+                                }
+                                menu := CommandMenu {
+                                    hits: root.menu;
+                                    looking: root.menu-looking;
+                                    fill(text) => {
+                                        root.draft = text;
+                                        input.set-cursor-at-end();
+                                        input.focus();
+                                    }
+                                    run(text) => {
+                                        root.draft = text;
+                                        root.send(text);
+                                    }
+                                }
+                                if root.in-terminal: HorizontalLayout {
+                                    padding: 14px;
+                                    padding-left: middle.left;
+                                    padding-right: middle.width - middle.left - middle.wide;
+                                    spacing: 12px;
+                                    Text {
+                                        text: "This conversation is open in a terminal. When you have ended it there with /exit, take it back and go on here.";
+                                        color: Look.dim;
+                                        font-size: Look.size;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Button { text: "Take it back"; primary: true; clicked => { root.from-terminal(); } }
+                                    }
+                                }
+                                composer := Rectangle {
+                                    visible: !root.in-terminal;
+                                    height: root.in-terminal ? 0px : input.height + 17.6px;
+                                    input := Field {
+                                        x: middle.left;
+                                        y: 0px;
+                                        width: middle.wide - send.width - 9px;
+                                        // Grows with the text, up to a point.
+                                        height: clamp(self.wanted, 69px, 290px);
+                                        single-line: false;
+                                        enabled: !root.in-terminal;
+                                        text <=> root.draft;
+                                        placeholder: root.orchestrator ? "Write to the orchestrator" : "Write to this session";
+                                        key-pressed(e) => {
+                                            if (menu.key(e, self.text) == EventResult.accept) {
+                                                return accept;
+                                            }
+                                            if (e.text == Key.Return && !e.modifiers.shift) {
+                                                root.send(self.text);
+                                                return accept;
+                                            }
+                                            if (e.text == Key.Escape && root.busy) {
+                                                root.interrupt();
+                                                return accept;
+                                            }
+                                            reject
+                                        }
+                                    }
+                                    send := Button {
+                                        x: input.x + input.width + 9px;
+                                        y: input.height - self.height;
+                                        width: self.min-width;
+                                        text: root.sending ? "Sending" : "Send";
+                                        primary: true;
+                                        enabled: !root.sending && !root.in-terminal;
+                                        clicked => { root.send(root.draft); }
+                                    }
                                 }
                             }
                         }

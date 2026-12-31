@@ -205,7 +205,11 @@ export component NeedsPage inherits Rectangle {
     callback write(id: string, question: int, text: string);
 
     VerticalLayout {
-        padding-left: 30px;
+        // In the middle. The scroll bar is at the edge all the same.
+        x: max(30px, (parent.width - 748px) / 2);
+        y: 0px;
+        width: parent.width - self.x;
+        height: parent.height;
         padding-top: 26px;
         spacing: 15px;
         Text {
