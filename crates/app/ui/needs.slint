@@ -2,6 +2,7 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Look, Button, Field } from "look.slint";
 import { Line, Mono } from "conversation.slint";
+import { Pictures, Pasting } from "pictures.slint";
 
 export struct Choice { label: string, about: string, picked: bool }
 export struct Question { text: string, multi: bool, options: [Choice], other: string }
@@ -28,6 +29,9 @@ export struct NeedView {
     questions: [Question],
     // Every question has an answer.
     ready: bool,
+    // What goes along with the answers, and whether one more is on its way.
+    pictures: [image],
+    pasting: bool,
     // How many others wait after this one.
     more: int,
 }
@@ -87,6 +91,8 @@ export component NeedCard inherits Rectangle {
     callback write(question: int, text: string);
     callback seen();
     callback link(string);
+    property <bool> can-submit: need.ready && !need.pasting;
+    property <string> place: "answer " + need.id;
     property <bool> asks: need.questions.length > 0;
     vertical-stretch: 0;
     background: Look.warn-bg;
@@ -183,23 +189,32 @@ export component NeedCard inherits Rectangle {
                             text <=> q.other;
                             placeholder: q.options.length > 0 ? "Something else" : "Your answer";
                             edited(t) => { root.write(qi, t); }
-                            accepted => { if (need.ready) { root.submit(); } }
+                            paste-other => { Pasting.paste(root.place) }
+                            accepted => { if (root.can-submit) { root.submit(); } }
                         }
                     }
                 }
             }
         }
+        if need.pictures.length > 0: Pictures {
+            pictures: need.pictures;
+            cell-width: 97px;
+            cell-height: 66px;
+            removable: true;
+            open(n) => { Pasting.open(root.place, n); }
+            remove(n) => { Pasting.remove(root.place, n); }
+        }
         HorizontalLayout {
             alignment: start;
             spacing: 8px;
-            if need.plan: Button { text: "Go"; primary: true; enabled: need.ready; clicked => { root.submit(); } }
+            if need.plan: Button { text: "Go"; primary: true; enabled: root.can-submit; clicked => { root.submit(); } }
             if root.beside-plan: Text {
                 text: need.ready ? "Or write what to change" : "Answer first, or write what to change";
                 color: #c3c6cb;
                 font-size: 14.3px;
                 vertical-alignment: center;
             }
-            if root.asks && !need.plan: Button { text: "Answer"; primary: true; enabled: need.ready; clicked => { root.submit(); } }
+            if root.asks && !need.plan: Button { text: "Answer"; primary: true; enabled: root.can-submit; clicked => { root.submit(); } }
             if need.link != "": Button { text: "Open the pull request"; primary: true; clicked => { root.link(need.link); } }
             if need.review: Button { text: "Take it off the list"; clicked => { root.seen(); } }
             if !root.asks && !need.plan && !need.review: Button { text: "Allow once"; primary: true; clicked => { root.allow(); } }

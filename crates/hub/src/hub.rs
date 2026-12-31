@@ -645,11 +645,7 @@ impl Inner {
                     self.clear(at)?;
                     return Ok(None);
                 }
-                let folder = pictures::folder_in(&self.config.data);
-                let there = |p: &String| pictures::type_of(p).is_some() && folder.join(p).is_file();
-                if !pictures.iter().all(there) {
-                    return Err("A picture is gone. Remove it and paste it again.".into());
-                }
+                self.are_there(&pictures)?;
                 let mut direct = text.clone();
                 if !pictures.is_empty() {
                     let with = pictures::count(pictures.len());
@@ -666,9 +662,11 @@ impl Inner {
                 session,
                 need,
                 answer,
+                pictures,
             } => {
                 let at = self.find(&session)?;
-                self.answer(at, &need, &answer)?;
+                self.are_there(&pictures)?;
+                self.answer(at, &need, &answer, pictures)?;
             }
             Request::Configure {
                 session,
@@ -682,9 +680,14 @@ impl Inner {
                 let at = self.find(&session)?;
                 self.set_repos(at, repos)?;
             }
-            Request::Go { session, answers } => {
+            Request::Go {
+                session,
+                answers,
+                pictures,
+            } => {
                 let at = self.find(&session)?;
-                self.go(at, &answers)?;
+                self.are_there(&pictures)?;
+                self.go(at, &answers, pictures)?;
             }
             Request::Seen { session } => {
                 let at = self.find(&session)?;
@@ -773,6 +776,16 @@ impl Inner {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the window's names of pictures lead to files in their folder.
+    fn are_there(&self, pictures: &[String]) -> Answer<()> {
+        let folder = pictures::folder_in(&self.config.data);
+        let there = |p: &String| pictures::type_of(p).is_some() && folder.join(p).is_file();
+        match pictures.iter().all(there) {
+            true => Ok(()),
+            false => Err("A picture is gone. Remove it and paste it again.".into()),
+        }
     }
 
     fn find(&self, id: &str) -> Answer<usize> {
@@ -1178,7 +1191,7 @@ impl Inner {
     }
 
     /// The person agrees to the plan.
-    fn go(&mut self, at: usize, answers: &[String]) -> Answer<()> {
+    fn go(&mut self, at: usize, answers: &[String], pictures: Vec<String>) -> Answer<()> {
         let plan = self.sessions[at].record.session.plan.as_ref();
         let gate = plan.and_then(|p| p.gate.as_ref());
         let gate = gate.ok_or("The plan doesn't wait for you any more.")?;
@@ -1190,7 +1203,7 @@ impl Inner {
         for (question, answer) in gate.questions.iter().zip(answers) {
             text += &format!("\n\n{question}\n{}", answer.trim());
         }
-        self.send(at, Kind::User, text)?;
+        self.send(at, Kind::User, Said { text, pictures })?;
         if let Some(plan) = &mut self.sessions[at].record.session.plan {
             plan.gate = None;
         }
@@ -1768,7 +1781,13 @@ impl Inner {
         self.changed(at);
     }
 
-    fn answer(&mut self, at: usize, need: &str, answer: &Chosen) -> Answer<()> {
+    fn answer(
+        &mut self,
+        at: usize,
+        need: &str,
+        answer: &Chosen,
+        pictures: Vec<String>,
+    ) -> Answer<()> {
         let r = &mut self.sessions[at];
         let needs = &mut r.record.session.needs;
         let place = needs.iter().position(|n| n.id == need);
@@ -1779,7 +1798,7 @@ impl Inner {
             Chosen::Choose(answers) => need.is_question() && !answers.is_empty(),
             Chosen::Refuse => true,
         };
-        if !fits {
+        if !fits || !(pictures.is_empty() || matches!(answer, Chosen::Choose(_))) {
             return Err("The answer doesn't fit what was asked.".into());
         }
         let need = needs.remove(place);
@@ -1787,7 +1806,7 @@ impl Inner {
             r.record.session.state = State::Working;
         }
         let mut input = need.input.clone();
-        let (response, item) = match answer {
+        let (response, mut item) = match answer {
             Chosen::Allow => (
                 json!({"behavior":"allow","updatedInput":input}),
                 Item::new(Kind::Note, "", format!("You allowed {}", need.tool)),
@@ -1809,7 +1828,18 @@ impl Inner {
                 Item::new(Kind::Note, "", format!("You refused {}", need.tool)),
             ),
         };
-        r.write(&json!({"type":"control_response","response":
+        if !pictures.is_empty() {
+            // An answer only holds text, so they are a message of their own. Before the answer, it reaches Claude
+            // together with it.
+            let said = Said {
+                text: "These pictures go with my answer.".into(),
+                pictures: pictures.clone(),
+            };
+            r.record.unanswered.push(said.clone());
+            self.say(at, &said);
+            item.pictures = pictures;
+        }
+        self.sessions[at].write(&json!({"type":"control_response","response":
             {"subtype":"success","request_id":need.id,"response":response}}));
         self.changed(at);
         self.add(at, vec![item]);

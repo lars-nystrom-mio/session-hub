@@ -12,8 +12,8 @@ use crate::rows::Conversation;
 use crate::samples;
 use crate::steps::{self, Shown};
 use crate::{
-    App, Light, NeedView, SessionRow, SettingsView, Setup as SetupView, clock, link, needs,
-    settings, words,
+    App, Light, NeedView, Pasting, SessionRow, SettingsView, Setup as SetupView, clock, link,
+    needs, settings, words,
 };
 use hub::client::Event;
 use hub::terminal::InTerminal;
@@ -26,7 +26,7 @@ use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
 use hub_core::settings::{ForNew, Settings, Told};
 use hub_core::steps::{now, progress};
 use hub_core::wire::{Answer, NewSession, Outcome, Request};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, TimerMode, VecModel, Weak};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, TimerMode, VecModel, Weak};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -60,6 +60,8 @@ pub struct Window {
     drafts: HashMap<String, String>,
     /// Pictures that aren't sent yet are in `kept`. This is how many are still being read, by session.
     pasting: HashMap<String, usize>,
+    /// Those that go along with an answer that isn't given yet, by the place where they were pasted.
+    with_answers: HashMap<String, ModelRc<Image>>,
     /// The person has pressed Enter in this session while a picture was being read.
     send_when_pasted: Option<String>,
     /// Runs out when nothing has been written for a while.
@@ -93,6 +95,18 @@ pub struct Window {
     file: Option<PathBuf>,
 }
 
+/// Where pictures are pasted, besides a session's message box. That has the session's id.
+const NEW: &str = "new";
+const ANSWER: &str = "answer ";
+
+fn answer_to(need: &str) -> String {
+    format!("{ANSWER}{need}")
+}
+
+fn is_session(place: &str) -> bool {
+    place != NEW && !place.starts_with(ANSWER)
+}
+
 struct Entry {
     session: Session,
     conversation: Rc<Conversation>,
@@ -108,7 +122,11 @@ impl Window {
         let needs = Rc::new(VecModel::default());
         app.set_needs(needs.clone().into());
         app.set_rows(ModelRc::from(Rc::new(Conversation::default())));
-        let kept = file.as_deref().map(Kept::read).unwrap_or_default();
+        let mut kept = file.as_deref().map(Kept::read).unwrap_or_default();
+        // The text that these belonged to isn't kept.
+        for (_, left) in kept.pictures.extract_if(|place, _| !is_session(place)) {
+            left.iter().for_each(|p| pictures::delete(p));
+        }
         app.set_plan_open(kept.plan);
         let window = Window {
             app: app.as_weak(),
@@ -117,6 +135,7 @@ impl Window {
             selected: String::new(),
             drafts: kept.drafts.clone(),
             pasting: HashMap::new(),
+            with_answers: HashMap::new(),
             send_when_pasted: None,
             to_save: slint::Timer::default(),
             waits: slint::Timer::default(),
@@ -188,11 +207,12 @@ impl Window {
                 w.request(Request::PutAway { session, away }, Window::done);
             });
         });
-        app.on_paste(|| with(Window::paste));
-        app.on_remove_picture(|n| with(|w| w.remove_picture(n as usize)));
-        app.on_open_pasted(|n| {
+        let pasting = app.global::<Pasting>();
+        pasting.on_paste(|place| with(|w| w.paste(&place)));
+        pasting.on_remove(|place, n| with(|w| w.remove_picture(&place, n as usize)));
+        pasting.on_open(|place, n| {
             with(|w| {
-                let pasted = w.kept.pictures.get(&w.selected);
+                let pasted = w.kept.pictures.get(place.as_str());
                 if let Some(name) = pasted.and_then(|p| p.get(n as usize)) {
                     link::open_picture(name);
                 }
@@ -343,6 +363,7 @@ impl Window {
                 for old in ids(&self.entries[at].session) {
                     if !left.contains(&old) {
                         self.questions.remove(&old);
+                        self.drop_pictures(&answer_to(&old));
                     }
                 }
                 self.entries[at].session = session;
@@ -447,7 +468,7 @@ impl Window {
             app.set_searched("".into());
             app.set_search_words("".into());
             self.send_when_pasted = None;
-            self.show_pictures();
+            self.show_pictures(&id);
         }
         self.earlier = None;
         app.set_earlier_shown("".into());
@@ -499,7 +520,7 @@ impl Window {
                 app.invoke_show_end();
                 self.kept.pictures.insert(self.selected.clone(), all);
                 app.set_draft("And here it is in the list".into());
-                self.show_pictures();
+                self.show_pictures(&self.selected.clone());
             }
             "fresh" | "memory" => {
                 let at = self.find(&self.selected).unwrap();
@@ -788,6 +809,11 @@ impl Window {
             app.set_new_own(SetupView::default());
             // The hub tells of a new session before it answers.
             w.choose(&id);
+            if let Some(pasted) = w.kept.pictures.remove(NEW) {
+                w.kept.pictures.insert(id.clone(), pasted);
+                w.show_pictures(NEW);
+                w.show_pictures(&id);
+            }
             // From here it is a message like any other, and stays in the box if it can't be sent.
             app.set_draft(task.clone());
             w.send(&task);
@@ -867,15 +893,17 @@ impl Window {
             let ask = all.remove(at);
             let questions = self.questions.entry(ask.id(session));
             let questions = questions.or_insert_with(|| ask.questions());
-            go = needs::go_beside_plan(ask.view(session, questions, 0));
+            let view = ask.view(session, questions, 0);
+            go = needs::go_beside_plan(self.with_pictures(view));
         }
         let view = match asked.zip(all.first()) {
             Some((session, ask)) => {
                 let questions = self.questions.entry(ask.id(session));
                 let questions = questions.or_insert_with(|| ask.questions());
+                let view = ask.view(session, questions, all.len() - 1);
                 NeedView {
                     from: from(&self.entries, session).into(),
-                    ..ask.view(session, questions, all.len() - 1)
+                    ..self.with_pictures(view)
                 }
             }
             None => NeedView::default(),
@@ -974,6 +1002,7 @@ impl Window {
             let questions = self.questions.entry(id).or_insert_with(|| ask.questions());
             let from = from(&self.entries, session).into();
             let view = ask.view(session, questions, 0);
+            let view = self.with_pictures(view);
             self.needs.insert(at, NeedView { from, ..view });
         }
         let waits = self.needs.row_count() > 0;
@@ -996,19 +1025,35 @@ impl Window {
         };
         change(q);
         let ready = needs::is_ready(q);
+        self.change_need(need, |n| NeedView { ready, ..n });
+    }
+
+    /// Wherever it is shown.
+    fn change_need(&self, need: &str, change: impl Fn(NeedView) -> NeedView) {
         let app = self.app.unwrap();
-        let shown = app.get_need();
-        if shown.id == need && shown.ready != ready {
-            app.set_need(NeedView { ready, ..shown });
+        let changed = |old: NeedView| {
+            let new = (old.id == need).then(|| change(old.clone()));
+            new.filter(|new| *new != old)
+        };
+        if let Some(new) = changed(app.get_need()) {
+            app.set_need(new);
         }
-        let go = app.get_go();
-        if go.id == need && go.ready != ready {
-            app.set_go(NeedView { ready, ..go });
+        if let Some(new) = changed(app.get_go()) {
+            app.set_go(new);
         }
         for (at, n) in self.needs.iter().enumerate() {
-            if n.id == need && n.ready != ready {
-                self.needs.set_row_data(at, NeedView { ready, ..n });
+            if let Some(new) = changed(n) {
+                self.needs.set_row_data(at, new);
             }
+        }
+    }
+
+    fn with_pictures(&self, view: NeedView) -> NeedView {
+        let place = answer_to(&view.id);
+        NeedView {
+            pictures: self.with_answers.get(&place).cloned().unwrap_or_default(),
+            pasting: self.pasting.contains_key(&place),
+            ..view
         }
     }
 
@@ -1022,10 +1067,20 @@ impl Window {
         let Some(session) = self.entries.iter().find_map(go) else {
             return self.answer(need, needs::answer);
         };
+        let place = answer_to(need);
         let answers = self.questions.get(need).and_then(needs::answers);
-        if let Some(answers) = answers.filter(|_| self.is_settled()) {
-            let answers = answers.into_iter().map(|(_, a)| a).collect();
-            self.request(Request::Go { session, answers }, Window::done);
+        if let Some(answers) = answers.filter(|_| self.is_settled())
+            && !self.pasting.contains_key(&place)
+        {
+            let pictures = self.take_pictures(&place);
+            let request = Request::Go {
+                session,
+                answers: answers.into_iter().map(|(_, a)| a).collect(),
+                pictures: pictures.clone(),
+            };
+            self.request(request, move |w, outcome| {
+                w.answered(&place, pictures, outcome);
+            });
         }
     }
 
@@ -1046,18 +1101,43 @@ impl Window {
         let Some(answer) = self.questions.get(need).and_then(answer) else {
             return;
         };
-        let need = need.to_string();
+        let (session, need, place) = (entry.session.id.clone(), need.to_string(), answer_to(need));
+        let mut pictures = vec![];
+        if matches!(answer, Answer::Choose(_)) {
+            if self.pasting.contains_key(&place) {
+                return;
+            }
+            pictures = self.take_pictures(&place);
+        }
         let request = Request::Answer {
-            session: entry.session.id.clone(),
+            session,
             need: need.clone(),
             answer,
+            pictures: pictures.clone(),
         };
         self.request(request, move |w, outcome| {
             if outcome.is_ok() {
                 w.questions.remove(&need);
             }
-            w.done(outcome);
+            w.answered(&place, pictures, outcome);
         });
+    }
+
+    /// The hub may tell that the need is gone before it answers, and that must not remove what was just sent.
+    fn take_pictures(&mut self, place: &str) -> Vec<String> {
+        let taken = self.kept.pictures.remove(place).unwrap_or_default();
+        if !taken.is_empty() {
+            self.save();
+            self.show_pictures(place);
+        }
+        taken
+    }
+
+    fn answered(&mut self, place: &str, pictures: Vec<String>, outcome: Outcome) {
+        if outcome.is_err() && !pictures.is_empty() {
+            self.add_pictures(place, pictures);
+        }
+        self.done(outcome);
     }
 
     fn fold(&mut self, id: &str) {
@@ -1119,42 +1199,40 @@ impl Window {
     }
 
     /// Take a picture from the clipboard. False when there is text, or nothing that can be a picture.
-    fn paste(&mut self) -> bool {
+    fn paste(&mut self, place: &str) -> bool {
         let Some(found) = pictures::on_clipboard() else {
             return false;
         };
         let app = self.app.unwrap();
-        let session = self.selected.clone();
-        *self.pasting.entry(session.clone()).or_default() += 1;
-        app.set_pasting(true);
-        app.set_problem("".into());
+        if place == NEW && app.get_starting() {
+            return true;
+        }
+        let place = place.to_string();
+        *self.pasting.entry(place.clone()).or_default() += 1;
+        self.tell_of_picture(&place, None);
+        self.show_pictures(&place);
         // A large one takes a moment to read and pack.
         std::thread::spawn(move || {
             let saved = found.save();
-            later(move |w| w.pasted(&session, saved));
+            later(move |w| w.pasted(&place, saved));
         });
         true
     }
 
-    fn pasted(&mut self, session: &str, (names, problem): (Vec<String>, Option<String>)) {
-        if let Some(n) = self.pasting.get_mut(session) {
+    fn pasted(&mut self, place: &str, (names, problem): (Vec<String>, Option<String>)) {
+        if let Some(n) = self.pasting.get_mut(place) {
             *n -= 1;
             if *n == 0 {
-                self.pasting.remove(session);
+                self.pasting.remove(place);
             }
         }
-        let all = self.kept.pictures.entry(session.into()).or_default();
-        all.extend(names);
-        self.save();
-        if self.selected == session {
-            self.show_pictures();
-        }
+        self.add_pictures(place, names);
         let failed = problem.is_some();
-        if let Some(problem) = problem {
-            self.done(Err(problem));
+        if failed {
+            self.tell_of_picture(place, problem);
         }
-        let waits = self.send_when_pasted.as_deref() == Some(session);
-        if waits && !self.pasting.contains_key(session) {
+        let waits = self.send_when_pasted.as_deref() == Some(place);
+        if waits && !self.pasting.contains_key(place) {
             self.send_when_pasted = None;
             // Without the picture the message may make no sense.
             if !failed {
@@ -1163,22 +1241,74 @@ impl Window {
         }
     }
 
-    fn remove_picture(&mut self, n: usize) {
-        let all = self.kept.pictures.entry(self.selected.clone()).or_default();
-        // While it is being sent, the hub may have it already.
-        if n < all.len() && !self.app.unwrap().get_sending() {
+    fn tell_of_picture(&self, place: &str, problem: Option<String>) {
+        let app = self.app.unwrap();
+        let problem = problem.unwrap_or_default().into();
+        match place {
+            NEW => app.set_new_problem(problem),
+            _ => app.set_problem(problem),
+        }
+    }
+
+    fn add_pictures(&mut self, place: &str, names: Vec<String>) {
+        let all = self.kept.pictures.entry(place.into()).or_default();
+        all.extend(names);
+        // The question may have been withdrawn meanwhile.
+        let need = place.strip_prefix(ANSWER);
+        if need.is_some_and(|need| !self.is_asked(need)) {
+            return self.drop_pictures(place);
+        }
+        self.save();
+        self.show_pictures(place);
+    }
+
+    fn is_asked(&self, need: &str) -> bool {
+        let sessions = self.entries.iter().map(|e| &e.session);
+        let mut all = sessions.flat_map(|s| asked_by(s).into_iter().map(|a| a.id(s)));
+        all.any(|id| id == need)
+    }
+
+    fn remove_picture(&mut self, place: &str, n: usize) {
+        let app = self.app.unwrap();
+        // The hub may have it already.
+        let on_its_way = match place {
+            NEW => app.get_starting(),
+            _ => app.get_sending() && place == self.selected,
+        };
+        let all = self.kept.pictures.entry(place.into()).or_default();
+        if n < all.len() && !on_its_way {
             pictures::delete(&all.remove(n));
         }
         self.save();
-        self.show_pictures();
+        self.show_pictures(place);
     }
 
-    fn show_pictures(&self) {
+    /// Nobody can send them any more.
+    fn drop_pictures(&mut self, place: &str) {
+        self.with_answers.remove(place);
+        if let Some(all) = self.kept.pictures.remove(place) {
+            all.iter().for_each(|p| pictures::delete(p));
+            self.save();
+        }
+    }
+
+    /// Those that were pasted in a place and aren't sent.
+    fn show_pictures(&mut self, place: &str) {
         let app = self.app.unwrap();
-        let all = self.kept.pictures.get(&self.selected);
+        let all = self.kept.pictures.get(place);
         let all = all.into_iter().flatten().map(|p| pictures::load_small(p));
-        app.set_pictures(ModelRc::new(VecModel::from_iter(all)));
-        app.set_pasting(self.pasting.contains_key(&self.selected));
+        let all = ModelRc::new(VecModel::from_iter(all));
+        let pasting = self.pasting.contains_key(place);
+        if let Some(need) = place.strip_prefix(ANSWER) {
+            self.with_answers.insert(place.into(), all);
+            self.change_need(need, |n| self.with_pictures(n));
+        } else if place == NEW {
+            app.global::<Pasting>().set_for_new(all);
+            app.global::<Pasting>().set_more_for_new(pasting);
+        } else if place == self.selected {
+            app.set_pictures(all);
+            app.set_pasting(pasting);
+        }
     }
 
     fn sent(&mut self, session: &str, text: &str, pictures: &[String], outcome: Outcome) {
@@ -1204,7 +1334,7 @@ impl Window {
                 .to_string()
         };
         if here {
-            self.show_pictures();
+            self.show_pictures(session);
             app.set_draft(rest(&app.get_draft()).into());
             app.invoke_show_end();
         } else if let Some(draft) = self.drafts.get_mut(session) {

@@ -52,7 +52,7 @@ An orchestrator can search what it no longer has in front of it, through a tool:
 
 Every session can keep a short list of its own steps in its record, also through a tool. It writes the whole list each time. Claude Code's own task tools aren't used: on newer models they are off unless `CLAUDE_CODE_ENABLE_TODO_TOOLS` or `--allowedTools` turns them on, and then they are hidden until the model searches for them.
 
-Pictures that the person pastes are files in the folder `pictures`, written by the window: the picture as it was, and a small copy that is all the window draws. Messages, records and drafts only have their names, so a message that an orchestrator passes on takes its pictures along. The hub reads a file when it gives the message to Claude, and keeps no picture in memory. Nothing removes a picture that was sent, since the conversation shows it.
+Pictures that the person pastes are files in the folder `pictures`, written by the window: the picture as it was, and a small copy that is all the window draws. Messages, records and drafts only have their names, so a message that an orchestrator passes on takes its pictures along. The hub reads a file when it gives the message to Claude, and keeps no picture in memory. Nothing removes a picture that was sent, since the conversation shows it. Those that were pasted for a new orchestrator or with an answer are removed the next time the window opens, as the text that they belong to is not kept either.
 
 `hub.log` names sessions by the start of their id. Their names are the person's words, and error output may quote the conversation.
 
@@ -72,6 +72,7 @@ These cost time to find. Keep them in mind when writing the real version.
 - The answer to `initialize` lists the commands and skills that work with `-p`, before any message and without using tokens. They differ between folders, so the hub keeps them per session.
 - A message that comes during a turn reaches Claude with the next tool result, in the same turn. Only one that comes after the last tool call gets a turn of its own.
 - A message's `content` can be a list with pictures in base64 and a text. Claude Code looks for a command in the last one, so the text comes last. It makes large pictures smaller by itself (2000 pixels in 2.1.358), and writes the list to the transcript as it is.
+- An answer to `AskUserQuestion` only holds text. A message with pictures that is written just before the `control_response` reaches Claude in the same request as the answer.
 - A compact, by itself or by command, is a `compact_boundary` line, in the stream and in the transcript. The session keeps its id. `/clear` gives it a new one, after a `conversation_reset` line.
 - `initialize` can ask for hooks, which then arrive as `hook_callback` control requests. `PreCompact` and `SessionStart` with the source `compact` work so. `SessionStart` when the process starts doesn't. What the latter answers as `additionalContext` becomes part of the system prompt.
 - A timer that goes off begins a turn after a `command_lifecycle` line with a `wakeup_source`. What the timer tools returned, such as when it goes off, is in `tool_use_result` of the line with the result.
