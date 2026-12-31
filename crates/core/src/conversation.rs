@@ -28,8 +28,9 @@ fact finished, just say so.";
 
 /// The same for a session that had ended its turn and waited for something of its own.
 pub const LOST: &str = "[hub] The hub was restarted while you waited for something in the background. Commands, \
-monitors and timers that you had started have ended with it, and will not report back. Check how far they came, start \
-again what you still need, and continue from there. If the work was in fact finished, just say so.";
+monitors and wakeups that you had started have ended with it, and will not report back. Jobs from CronCreate that are \
+still to come have been set again, so don't add them twice. Check how far the rest came, start again what you still \
+need, and continue from there. If the work was in fact finished, just say so.";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
