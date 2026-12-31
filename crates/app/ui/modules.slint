@@ -1,0 +1,11 @@
+// What the app and its modules share. See modules/README.md. It is a file of its own, since list.slint imports the modules
+// and they can't import from there in turn.
+export global Slots {
+    // A module draws the mark beside each session, instead of the dot.
+    in property <bool> marks;
+
+    // The window is active and not minimized. What moves should only run while it is.
+    out property <bool> in-front: root.ask-in-front();
+    // For src/modules.rs, which answers it.
+    pure callback ask-in-front() -> bool;
+}

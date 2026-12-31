@@ -8,9 +8,14 @@ fn main() {
     let out = PathBuf::from(var("OUT_DIR").unwrap());
     std::fs::write(out.join("built_in.rs"), built_in).unwrap();
 
+    let ui = Path::new(&var("CARGO_MANIFEST_DIR").unwrap()).join("ui");
     let c = slint_build::CompilerConfiguration::new()
         .with_style("fluent-dark".into())
-        .with_library_paths(HashMap::from([("modules".into(), modules)]));
+        .with_library_paths(HashMap::from([
+            ("modules".into(), modules),
+            // For what modules import from the app.
+            ("app".into(), ui),
+        ]));
     slint_build::compile_with_config("ui/app.slint", c).unwrap();
 
     println!("cargo:rerun-if-changed=icon/session-hub.ico");
