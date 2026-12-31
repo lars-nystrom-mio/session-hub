@@ -100,6 +100,13 @@ export component App inherits Window {
     callback add-repo();
     callback remove-repo(int);
     callback set-put-away(id: string, away: bool);
+    // The orchestrator that has a field in place of its name, and what is in it.
+    in-out property <string> renaming;
+    in-out property <string> renamed-to;
+    in property <string> rename-problem;
+    changed renaming => { if (root.renaming == "" && !root.on-a-page) { input.focus(); } }
+    callback begin-rename(id: string);
+    callback rename(id: string, name: string);
     callback archive(id: string);
     callback bring-back(file: string);
 
@@ -240,6 +247,11 @@ export component App inherits Window {
                 choose(id) => { root.memory-open = false; root.making = false; root.needs-open = false; root.app-settings-open = false; root.choose(id); input.focus(); }
                 new => { root.memory-open = false; root.needs-open = false; root.begin-new(); }
                 fold(id) => { root.fold(id); }
+                renaming <=> root.renaming;
+                renamed-to <=> root.renamed-to;
+                rename-problem: root.rename-problem;
+                begin-rename(id) => { root.begin-rename(id); }
+                rename(id, name) => { root.rename(id, name); }
                 set-put-away(id, away) => { root.set-put-away(id, away); }
                 archive(id) => { root.archive(id); }
                 bring-back(file) => { root.bring-back(file); }

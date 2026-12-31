@@ -832,6 +832,10 @@ impl Inner {
                 let found = serde_json::to_string(&found).map_err(|e| e.to_string())?;
                 return Ok(Some(found));
             }
+            Request::Rename { session, name } => {
+                let at = self.find(&session)?;
+                self.rename(at, &name)?;
+            }
             Request::PutAway { session, away } => {
                 let at = self.find(&session)?;
                 self.put_away(at, away)?;
@@ -1142,10 +1146,7 @@ impl Inner {
     }
 
     fn create(&mut self, new: NewSession) -> Answer<String> {
-        let name = new.name.trim();
-        if name.is_empty() || name.chars().count() > 60 || name.contains(char::is_control) {
-            return Err("Give the session a name of at most 60 characters.".into());
-        }
+        let name = check_name(&new.name)?;
         if !new.folder.is_dir() {
             return Err(format!("There is no folder {}.", new.folder.display()));
         }
@@ -1593,6 +1594,17 @@ impl Inner {
                 self.changed(at);
             }
         }
+    }
+
+    /// Its process hears of it at its next start.
+    fn rename(&mut self, at: usize, name: &str) -> Answer<()> {
+        // Others are found by their names, by their orchestrator and in its plan.
+        if self.sessions[at].is_child() {
+            return Err("Only an orchestrator can be renamed.".into());
+        }
+        self.sessions[at].record.session.name = check_name(name)?.into();
+        self.changed(at);
+        Ok(())
     }
 
     fn put_away(&mut self, at: usize, away: bool) -> Answer<()> {
@@ -3021,6 +3033,15 @@ fn check_settings(s: &Settings) -> Answer<()> {
         Some(new) => check_setups(&new.own, Some(&new.for_sessions)),
         None => Ok(()),
     }
+}
+
+/// The name without spaces around it.
+fn check_name(name: &str) -> Answer<&str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 60 || name.contains(char::is_control) {
+        return Err("Give it a name of at most 60 characters.".into());
+    }
+    Ok(name)
 }
 
 fn check_setups(own: &Setup, for_sessions: Option<&Setup>) -> Answer<()> {

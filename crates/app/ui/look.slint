@@ -180,6 +180,9 @@ export component Field inherits Rectangle {
     public function set-cursor-at-end() {
         input.set-selection-offsets(1000000, 1000000);
     }
+    public function select-all() {
+        input.select-all();
+    }
     forward-focus: input;
     min-width: 80px;
     preferred-height: root.single-line ? 41px : root.wanted;

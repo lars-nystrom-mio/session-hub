@@ -94,6 +94,8 @@ pub enum Request {
     Earlier { session: String, which: u32 },
     /// Search an orchestrator's earlier conversations. The reply is what was `Found`, as JSON.
     Search { session: String, words: String },
+    /// Call an orchestrator something else.
+    Rename { session: String, name: String },
     /// End an orchestrator with its sessions and set it aside, or take it back.
     #[serde(rename = "put away")]
     PutAway { session: String, away: bool },
@@ -191,6 +193,10 @@ mod tests {
             Request::Earlier {
                 session: "s".into(),
                 which: 1,
+            },
+            Request::Rename {
+                session: "s".into(),
+                name: "Beställningar".into(),
             },
             Request::Archive {
                 session: "s".into(),

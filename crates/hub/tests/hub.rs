@@ -2047,6 +2047,35 @@ fn an_orchestrator_is_put_away_and_comes_back() {
     quit(&hub);
 }
 
+#[test]
+fn an_orchestrator_is_renamed() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut child = Window::on_only(&hub, "x");
+    send(&hub, &id, &start("x", "exploration", "permission")).unwrap();
+    child.until("asking", |w| w.state == State::Waiting);
+    let rename = |session: &str, name: &str| {
+        let (session, name) = (session.into(), name.into());
+        hub.ask(Request::Rename { session, name })
+    };
+    assert!(rename(&session(&hub, "x").id, "y").is_err());
+    for bad in ["", "  ", "two\nlines", &"a".repeat(61)] {
+        assert!(rename(&id, bad).is_err());
+    }
+    rename(&id, " Två ord ").unwrap();
+    let renamed = session(&hub, "Två ord");
+    assert_eq!(renamed.id, id);
+    // Its sessions are still its own, and go on.
+    let child = session(&hub, "x");
+    assert_eq!(child.parent, Some(id.clone()));
+    assert_eq!(child.state, State::Waiting);
+    quit(&hub);
+    let hub = hub_in(&folder);
+    assert_eq!(session(&hub, "Två ord").id, id);
+    quit(&hub);
+}
+
 /// The archive once nothing is under way in it.
 fn archived(updates: &Receiver<Update>) -> Vec<Archived> {
     loop {

@@ -261,6 +261,8 @@ impl Window {
                 w.request(Request::PutAway { session, away }, Window::done);
             });
         });
+        app.on_begin_rename(|id| with(|w| w.begin_rename(&id)));
+        app.on_rename(|id, name| with(|w| w.rename(&id, &name)));
         app.on_archive(|id| {
             let session = id.into();
             with(|w| w.request(Request::Archive { session }, Window::done));
@@ -1356,6 +1358,39 @@ impl Window {
         while self.list.row_count() > rows.len() {
             self.list.remove(rows.len());
         }
+    }
+
+    /// Have a field in the list in place of an orchestrator's name.
+    fn begin_rename(&self, id: &str) {
+        let Some(at) = self.find(id) else {
+            return;
+        };
+        let app = self.app.unwrap();
+        app.set_rename_problem("".into());
+        app.set_renamed_to(self.entries[at].session.name.as_str().into());
+        app.set_renaming(id.into());
+    }
+
+    /// The field stays until the hub has the name.
+    fn rename(&self, id: &str, name: &str) {
+        let (session, name) = (id.to_string(), name.trim().to_string());
+        let app = self.app.unwrap();
+        let same = |at: usize| self.entries[at].session.name == name;
+        if name.is_empty() || self.find(id).is_some_and(same) {
+            return app.set_renaming("".into());
+        }
+        let id = session.clone();
+        self.request(Request::Rename { session, name }, move |w, outcome| {
+            let app = w.app.unwrap();
+            // Another may be in the field by now.
+            if app.get_renaming() != id.as_str() {
+                return;
+            }
+            match outcome {
+                Ok(_) => app.set_renaming("".into()),
+                Err(e) => app.set_rename_problem(e.into()),
+            }
+        });
     }
 
     /// The text stays in the box until the hub has it.
