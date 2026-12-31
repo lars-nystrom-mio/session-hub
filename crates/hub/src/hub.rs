@@ -235,7 +235,8 @@ struct Run {
     record: Record,
     /// Says who is calling when the session uses the hub's tools. A new one each time the hub starts.
     token: String,
-    items: Vec<Item>,
+    /// What the conversation ends with, or `None` when nothing has been said. The rest is only in its file.
+    last: Option<Kind>,
     /// From the last process that told them.
     commands: Vec<Command>,
     /// What Claude is writing. It becomes an item when it is whole.
@@ -755,6 +756,10 @@ impl Inner {
                     return Err("Wait until the orchestrator has gone through its notes.".into());
                 }
             }
+            Request::Open { session } => {
+                let at = self.find(&session)?;
+                self.tell_conversation(at);
+            }
             Request::Earlier { session, which } => {
                 let items = self.store.earlier(&session, which);
                 let items = items.map_err(|e| format!("It could not be read: {e}"))?;
@@ -851,7 +856,7 @@ impl Inner {
         for p in problems {
             self.log.note(&p);
         }
-        for (mut record, items) in found {
+        for mut record in found {
             record.session.needs.clear();
             if record.session.state != State::Terminal {
                 record.session.state = State::Stopped;
@@ -859,10 +864,13 @@ impl Inner {
             bring_up_to_date(&mut record);
             // An earlier hub didn't write it down.
             record.gate_from = record.gate_from.max(record.transcript_length);
-            let commands = self.store.commands(&record.session.id);
+            let id = &record.session.id;
+            let commands = self.store.commands(id);
+            let last = self.store.last_of(id, 1).first().map(|i| i.kind);
             self.sessions.push(Run {
                 commands,
-                ..Run::new(record, items)
+                last,
+                ..Run::new(record)
             });
         }
         let n = self.sessions.len();
@@ -1020,7 +1028,7 @@ impl Inner {
             i.at = now() / 1_000_000;
         }
         let r = &mut self.sessions[at];
-        r.items.extend(items.iter().cloned());
+        r.last = items.last().map(|i| i.kind);
         r.live.clear();
         let id = r.record.session.id.clone();
         if let Err(e) = self.store.append(&id, &items) {
@@ -1090,7 +1098,7 @@ impl Inner {
         };
         let saved = self.store.save(&record);
         saved.map_err(|e| format!("The session could not be saved: {e}"))?;
-        let run = Run::new(record, vec![]);
+        let run = Run::new(record);
         self.tell(&run.whole());
         self.sessions.push(run);
         self.note(self.sessions.len() - 1, "created");
@@ -1163,7 +1171,7 @@ impl Inner {
         if !resting || r.record.in_turn || !r.waiting.is_empty() || r.git {
             return Err("Wait until the turn has ended, and clear it then.".into());
         }
-        if r.items.is_empty() {
+        if r.last.is_none() {
             return Err("There is nothing to clear yet.".into());
         }
         if r.is_child() {
@@ -1181,13 +1189,14 @@ impl Inner {
     /// started gets its brief again with it.
     fn start_afresh(&mut self, at: usize) -> Answer<()> {
         let id = self.sessions[at].record.session.id.clone();
+        let items = self.store.conversation(&id);
         let n = self.store.put_aside(&id);
         let n = n.map_err(|e| format!("The conversation could not be put aside: {e}"))?;
         self.sleep(at, "starts afresh, so its process ends");
         let r = &mut self.sessions[at];
-        let times = r.items.iter().map(|i| i.at);
+        let times = items.iter().map(|i| i.at);
         let from = times.filter(|t| *t > 0).min().unwrap_or(0);
-        r.items.clear();
+        r.last = None;
         r.live.clear();
         (r.background, r.timers) = (0, Timers::default());
         r.record.conversation = Some(Uuid::new_v4().to_string());
@@ -1201,6 +1210,7 @@ impl Inner {
         self.save(at);
         let whole = self.sessions[at].whole();
         self.tell(&whole);
+        self.tell_conversation(at);
         let session = &self.sessions[at].record.session;
         let said = match (session.role, session.notes.len()) {
             (Role::Orchestrator, 0) => {
@@ -1365,7 +1375,7 @@ impl Inner {
             all.next()
         };
         // One that an error has stopped may be beyond help.
-        let failed = |r: &Run| r.items.last().is_some_and(|i| i.kind == Kind::Error);
+        let failed = |r: &Run| r.last == Some(Kind::Error);
         if let Some(r) = on(&key).filter(|r| r.record.session.can_go_on() && !failed(r)) {
             return Err(format!(
                 "Session {} already works on {key}. Write to it with message_session. If this is other work, leave \
@@ -2002,7 +2012,7 @@ impl Inner {
         let title = "The hub's tools are missing";
         // Every turn begins with this line, so it is only said once in a row.
         let told = |i: &Item| i.kind == Kind::Error && i.title == title;
-        if !connected && !self.sessions[at].items.iter().any(told) {
+        if !connected && !self.conversation(at).iter().any(told) {
             self.note(at, "did not connect to the hub's tools");
             let why = "Claude Code did not connect to them, so this session can't start others or report.";
             self.add(at, vec![Item::new(Kind::Error, title, why)]);
@@ -2054,7 +2064,7 @@ impl Inner {
             (Role::Orchestrator, "list_sessions") => Ok(self.list_children(me)),
             (Role::Orchestrator, "read_session") => {
                 let at = self.child(me, arg("name"))?;
-                Ok(self.sessions[at].last_part())
+                Ok(self.sessions[at].last_part(&self.store))
             }
             (Role::Orchestrator, "message_session") => {
                 let at = self.child(me, arg("name"))?;
@@ -2091,6 +2101,21 @@ impl Inner {
         }
     }
 
+    /// What has been said in a session, from its file.
+    fn conversation(&self, at: usize) -> Vec<Item> {
+        self.store
+            .conversation(&self.sessions[at].record.session.id)
+    }
+
+    fn tell_conversation(&mut self, at: usize) {
+        let whole = Update::Conversation {
+            id: self.sessions[at].record.session.id.clone(),
+            items: self.conversation(at),
+            live: self.sessions[at].live.clone(),
+        };
+        self.tell(&whole);
+    }
+
     /// The conversations that a session has had before this one. One that can't be read is left out.
     fn earlier(&self, at: usize) -> Vec<(u32, Vec<Item>)> {
         let session = &self.sessions[at].record.session;
@@ -2106,7 +2131,7 @@ impl Inner {
             return Err("Give the words to look for.".into());
         }
         let mut all = self.earlier(me);
-        all.push((0, before_compact(&self.sessions[me].items).to_vec()));
+        all.push((0, before_compact(&self.conversation(me)).to_vec()));
         if all.iter().all(|(_, items)| items.is_empty()) {
             return Err("There is nothing from before this conversation.".into());
         }
@@ -2125,8 +2150,8 @@ impl Inner {
 
     /// The person's words must not arrive as the orchestrator's, so it is told how to pass them on.
     fn is_own(&self, me: usize, text: &str) -> Answer<()> {
-        let mut theirs = self.sessions[me].items.iter().rev();
-        let found = theirs.find_map(|i| match i.kind {
+        let items = self.conversation(me);
+        let found = items.iter().rev().find_map(|i| match i.kind {
             Kind::User => passed::copied(text, &i.own_words()).map(String::from),
             _ => None,
         });
@@ -2142,7 +2167,8 @@ impl Inner {
     /// What the person wrote to orchestrator `me`, as it is passed on. A quote that isn't theirs is refused.
     fn quoted(&self, me: usize, quote: &str) -> Answer<Said> {
         let r = &self.sessions[me];
-        let theirs = r.items.iter().rev().filter(|i| i.kind == Kind::User);
+        let items = self.conversation(me);
+        let theirs = items.iter().rev().filter(|i| i.kind == Kind::User);
         let mut found = theirs.enumerate();
         let Some((later, item)) = found.find(|(_, i)| passed::has(&i.own_words(), quote)) else {
             return Err(
@@ -2442,7 +2468,7 @@ impl Inner {
         }
         let r = &self.sessions[at];
         // A refused request has said so in the conversation already.
-        let told = r.items.last().is_some_and(|i| i.kind == Kind::Error);
+        let told = r.last == Some(Kind::Error);
         if v["is_error"] == true && !aborted && !told {
             let why = v["errors"][0].as_str().or(v["result"].as_str());
             let why = why.or(how).unwrap_or("Claude Code didn't say why.");
@@ -2466,7 +2492,8 @@ impl Inner {
             return;
         }
         r.record.owes = false;
-        let said = r.items.iter().rev().find(|i| i.kind == Kind::Assistant);
+        let items = self.store.conversation(&r.record.session.id);
+        let said = items.iter().rev().find(|i| i.kind == Kind::Assistant);
         let said = said.map_or("", |i| i.text.as_str());
         let text = format!(
             "{MARK} Session {} has ended its turn without a report, and does nothing until someone writes to it. The \
@@ -2507,11 +2534,11 @@ impl Inner {
 }
 
 impl Run {
-    fn new(record: Record, items: Vec<Item>) -> Self {
+    fn new(record: Record) -> Self {
         Run {
             record,
             token: Uuid::new_v4().to_string(),
-            items,
+            last: None,
             commands: vec![],
             live: String::new(),
             process: None,
@@ -2534,8 +2561,7 @@ impl Run {
     fn whole(&self) -> Update {
         Update::Whole {
             session: self.record.session.clone(),
-            items: self.items.clone(),
-            live: self.live.clone(),
+            failed: self.last == Some(Kind::Error),
         }
     }
 
@@ -2578,11 +2604,11 @@ impl Run {
     }
 
     /// The end of the conversation, for its orchestrator.
-    fn last_part(&self) -> String {
+    fn last_part(&self, store: &Store) -> String {
         const ITEMS: usize = 20;
         const LETTERS: usize = 1500;
         let mut s = format!("It is {:?}.\n", self.record.session.state).to_lowercase();
-        for i in &self.items[self.items.len().saturating_sub(ITEMS)..] {
+        for i in store.last_of(&self.record.session.id, ITEMS) {
             let text = cut(&i.text, LETTERS);
             s += &format!("\n{:?} {}\n{text}\n", i.kind, i.title);
             if !i.pictures.is_empty() {

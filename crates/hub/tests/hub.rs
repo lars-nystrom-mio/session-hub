@@ -115,7 +115,10 @@ fn is(i: &Item, kind: Kind, text: &str) -> bool {
 }
 
 /// What a window that follows along has seen of one session.
-struct Window {
+struct Window<'a> {
+    hub: &'a Hub,
+    /// The conversation is on its way, and what comes before it is in it.
+    opening: bool,
     /// Follow only the session with this name. Needed where there are several.
     only: Option<&'static str>,
     ids: Vec<String>,
@@ -126,9 +129,11 @@ struct Window {
     needs: Vec<Need>,
 }
 
-impl Window {
-    fn on(hub: &Hub) -> Self {
+impl<'a> Window<'a> {
+    fn on(hub: &'a Hub) -> Self {
         Window {
+            hub,
+            opening: false,
             only: None,
             ids: vec![],
             updates: updates(hub),
@@ -139,7 +144,7 @@ impl Window {
         }
     }
 
-    fn on_only(hub: &Hub, name: &'static str) -> Self {
+    fn on_only(hub: &'a Hub, name: &'static str) -> Self {
         Window {
             only: Some(name),
             ..Window::on(hub)
@@ -158,14 +163,15 @@ impl Window {
             Update::All | Update::Account { .. } | Update::Settings { .. } | Update::Ending => {
                 false
             }
-            Update::Items { id, .. } | Update::Live { id, .. } | Update::Commands { id, .. } => {
-                self.ids.contains(id)
-            }
+            Update::Conversation { id, .. }
+            | Update::Items { id, .. }
+            | Update::Live { id, .. }
+            | Update::Commands { id, .. } => self.ids.contains(id),
         }
     }
 
     fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
-        while !done(self) {
+        while self.opening || !done(self) {
             let u = self.updates.recv_timeout(Duration::from_secs(20));
             let u =
                 u.unwrap_or_else(|_| panic!("never {what}: {:?} {:#?}", self.state, self.items));
@@ -173,14 +179,18 @@ impl Window {
                 continue;
             }
             match u {
-                Update::Whole {
-                    session,
-                    items,
-                    live,
-                } => {
+                Update::Whole { session, .. } => {
                     (self.state, self.needs) = (session.state, session.needs);
-                    (self.items, self.live) = (items, live);
+                    let session = session.id;
+                    self.opening = true;
+                    // It fails when the hub is ending.
+                    let _ = self.hub.ask(Request::Open { session });
                 }
+                Update::Conversation { items, live, .. } => {
+                    (self.items, self.live) = (items, live);
+                    self.opening = false;
+                }
+                Update::Items { .. } | Update::Live { .. } if self.opening => {}
                 Update::Changed { session } => {
                     (self.state, self.needs) = (session.state, session.needs);
                 }
@@ -1192,6 +1202,45 @@ fn a_window_hears_when_it_has_every_session() {
     quit(&hub);
 }
 
+#[test]
+fn a_conversation_comes_when_a_window_asks_for_it() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let session = create(&hub, session_in(&folder)).unwrap();
+    send(&hub, &session, "hello").unwrap();
+    window.until_said("You said: hello");
+    send(&hub, &session, "fail").unwrap();
+    let failed = |w: &Window| w.state == State::Idle && w.last().kind == Kind::Error;
+    window.until("failed", failed);
+    let said = window.items.clone();
+    quit(&hub);
+
+    let hub = hub_in(&folder);
+    let updates = updates(&hub);
+    let next = || updates.recv_timeout(Duration::from_secs(20)).unwrap();
+    let first = std::iter::repeat_with(next).find(|u| matches!(u, Update::Whole { .. }));
+    // The list shows this without the conversation.
+    assert!(matches!(first, Some(Update::Whole { failed: true, .. })));
+    hub.ask(Request::Open {
+        session: session.clone(),
+    })
+    .unwrap();
+    let conversation = std::iter::repeat_with(next).find(|u| {
+        assert!(!matches!(u, Update::Items { .. }));
+        matches!(u, Update::Conversation { .. })
+    });
+    let wanted = Update::Conversation {
+        id: session,
+        items: said,
+        live: String::new(),
+    };
+    assert_eq!(conversation, Some(wanted));
+    let session = "nobody".into();
+    assert!(hub.ask(Request::Open { session }).is_err());
+    quit(&hub);
+}
+
 /// Every session as a window that has just opened gets it.
 fn all(hub: &Hub, sessions: usize) -> Vec<Update> {
     let updates = updates(hub).into_iter();
@@ -1697,7 +1746,10 @@ fn four_orchestrators_share_one_limit_without_mixing() {
                     assert!(heard.insert(i.text.clone()), "twice: {}", i.text);
                 }
             }
-            Update::Live { .. } | Update::Commands { .. } | Update::Account { .. } => {}
+            Update::Conversation { .. }
+            | Update::Live { .. }
+            | Update::Commands { .. }
+            | Update::Account { .. } => {}
             Update::All | Update::Settings { .. } | Update::Ending => {}
         }
     }

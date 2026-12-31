@@ -56,6 +56,8 @@ pub struct Window {
     entries: Vec<Entry>,
     /// The id of the session whose conversation is shown.
     selected: String,
+    /// The sessions that were shown last, the newest first.
+    recent: Vec<String>,
     /// What the person has written but not sent, by session.
     drafts: HashMap<String, String>,
     /// Pictures that aren't sent yet are in `kept`. This is how many are still being read, by session.
@@ -107,9 +109,14 @@ fn is_session(place: &str) -> bool {
     place != NEW && !place.starts_with(ANSWER)
 }
 
+/// How many conversations are kept, besides one that was just asked for. Going back to one of them takes no time, and
+/// it is as the person left it. The rest are only in the hub's files, since they can be many and long.
+const HELD: usize = 4;
+
 struct Entry {
     session: Session,
-    conversation: Rc<Conversation>,
+    /// `None` until the hub has sent it, and when it has been let go.
+    conversation: Option<Rc<Conversation>>,
     /// The last thing in the conversation is an error.
     failed: bool,
 }
@@ -133,6 +140,7 @@ impl Window {
             ask: Rc::new(ask),
             entries: vec![],
             selected: String::new(),
+            recent: vec![],
             drafts: kept.drafts.clone(),
             pasting: HashMap::new(),
             with_answers: HashMap::new(),
@@ -335,30 +343,25 @@ impl Window {
 
     fn update(&mut self, update: Update) {
         match update {
-            Update::Whole {
-                session,
-                items,
-                live,
-            } => {
+            Update::Whole { session, failed } => {
                 let id = session.id.clone();
-                let conversation = Rc::new(Conversation::default());
-                let failed = ends_in_error(&items);
-                conversation.replace(items, &live);
-                conversation.set_working(session.state == State::Working);
-                let entry = Entry {
-                    session,
-                    conversation,
-                    failed,
-                };
-                match self.entries.iter().position(|e| e.session.id == id) {
-                    Some(at) => self.entries[at] = entry,
-                    None => self.entries.push(entry),
+                match self.find(&id) {
+                    Some(at) => {
+                        let entry = &mut self.entries[at];
+                        (entry.session, entry.failed) = (session, failed);
+                    }
+                    None => self.entries.push(Entry {
+                        session,
+                        conversation: None,
+                        failed,
+                    }),
                 }
                 self.show_list();
                 if self.selected.is_empty() || self.selected == id {
                     self.choose(&id);
                 }
             }
+            Update::Conversation { id, items, live } => self.take(&id, items, &live),
             // Only modules need to know. See `modules.rs`.
             Update::All => {}
             Update::Changed { session } => {
@@ -374,7 +377,9 @@ impl Window {
                     }
                 }
                 self.entries[at].session = session;
-                self.entries[at].conversation.set_working(working);
+                if let Some(c) = &self.entries[at].conversation {
+                    c.set_working(working);
+                }
                 self.show_list();
                 self.grew(&id);
                 if self.selected == id {
@@ -385,7 +390,9 @@ impl Window {
             Update::Items { id, items } => {
                 let Some(at) = self.find(&id) else { return };
                 let failed = ends_in_error(&items);
-                self.entries[at].conversation.add(items);
+                if let Some(c) = &self.entries[at].conversation {
+                    c.add(items);
+                }
                 if std::mem::replace(&mut self.entries[at].failed, failed) != failed {
                     self.show_list();
                 }
@@ -393,7 +400,9 @@ impl Window {
             }
             Update::Live { id, more } => {
                 let Some(at) = self.find(&id) else { return };
-                self.entries[at].conversation.write(&more);
+                if let Some(c) = &self.entries[at].conversation {
+                    c.write(&more);
+                }
                 self.grew(&id);
             }
             Update::Ending => {
@@ -447,8 +456,44 @@ impl Window {
             return earlier.clone();
         }
         let at = self.find(&self.selected);
-        at.map(|at| self.entries[at].conversation.clone())
+        at.and_then(|at| self.entries[at].conversation.clone())
             .unwrap_or_default()
+    }
+
+    /// A conversation as the hub has it now.
+    fn take(&mut self, id: &str, items: Vec<Item>, live: &str) {
+        let Some(at) = self.find(id) else { return };
+        let entry = &mut self.entries[at];
+        // Another window has asked for it. An empty one has started afresh.
+        if entry.conversation.is_some() && !items.is_empty() {
+            return;
+        }
+        let conversation = Rc::new(Conversation::default());
+        conversation.replace(items, live);
+        conversation.set_working(entry.session.state == State::Working);
+        entry.conversation = Some(conversation);
+        if self.selected == id && self.earlier.is_none() {
+            self.show_conversation(at);
+        }
+    }
+
+    /// Show the conversation, or ask the hub for it.
+    fn show_conversation(&mut self, at: usize) {
+        let app = self.app.unwrap();
+        let entry = &self.entries[at];
+        app.set_loading(entry.conversation.is_none());
+        if let Some(conversation) = &entry.conversation {
+            app.set_rows(conversation.clone().into());
+            app.invoke_show_end();
+            return;
+        }
+        let session = entry.session.id.clone();
+        self.request(Request::Open { session }, |w, outcome| {
+            if outcome.is_err() {
+                w.app.unwrap().set_loading(false);
+            }
+            w.done(outcome);
+        });
     }
 
     /// Keep the end in view if it was.
@@ -476,13 +521,15 @@ impl Window {
             app.set_search_words("".into());
             self.send_when_pasted = None;
             self.show_pictures(&id);
+            // When the hub is back, what was shown stays until it has sent it again.
+            app.set_rows(ModelRc::from(Rc::new(Conversation::default())));
         }
         self.earlier = None;
         app.set_earlier_shown("".into());
         app.set_memory_open(false);
         app.set_selected(id.into());
-        app.set_rows(self.entries[at].conversation.clone().into());
-        app.invoke_show_end();
+        let_go(&mut self.entries, &mut self.recent, &self.selected);
+        self.show_conversation(at);
         self.show_rows();
         self.show_session();
     }
@@ -1459,6 +1506,18 @@ fn seconds() -> u64 {
     now.map_or(0, |d| d.as_secs())
 }
 
+/// Let go of the conversations that weren't shown lately, now that this one is.
+fn let_go(entries: &mut [Entry], recent: &mut Vec<String>, shown: &str) {
+    recent.retain(|id| id != shown);
+    recent.insert(0, shown.into());
+    recent.truncate(HELD);
+    for e in entries {
+        if !recent.contains(&e.session.id) {
+            e.conversation = None;
+        }
+    }
+}
+
 fn ends_in_error(items: &[Item]) -> bool {
     items.last().is_some_and(|i| i.kind == Kind::Error)
 }
@@ -1853,7 +1912,7 @@ mod tests {
         let samples = crate::samples::samples().into_iter();
         let entry = |s: crate::samples::Sample| Entry {
             session: s.session,
-            conversation: Rc::default(),
+            conversation: None,
             failed: false,
         };
         samples.map(entry).collect()
@@ -2016,6 +2075,24 @@ mod tests {
 
         all[2].failed = true;
         assert_eq!(names(&all, &none, ""), [asks, &works, slow]);
+    }
+
+    #[test]
+    fn the_last_conversations_are_held() {
+        let mut all = entries();
+        for e in &mut all {
+            e.conversation = Some(Rc::default());
+        }
+        let ids: Vec<String> = all.iter().map(|e| e.session.id.clone()).collect();
+        let mut recent = vec![];
+        for shown in [0, 1, 2, 3, 0, 4] {
+            let_go(&mut all, &mut recent, &ids[shown]);
+        }
+        let held = |e: &&Entry| e.conversation.is_some();
+        // The others were let go when the first one was shown.
+        let held: Vec<&String> = all.iter().filter(held).map(|e| &e.session.id).collect();
+        assert_eq!(held, [&ids[0]]);
+        assert_eq!(recent, [4, 0, 3, 2].map(|n| ids[n].clone()));
     }
 
     #[test]

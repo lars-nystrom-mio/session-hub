@@ -87,6 +87,8 @@ pub enum Request {
     Note { session: String, note: Note },
     /// After `/clear` in an orchestrator: start afresh with the notes as they are, or keep going.
     Afresh { session: String, go: bool },
+    /// Every window gets the conversation as an update, so that it comes in order with what continues it.
+    Open { session: String },
     /// The reply is what was said in an earlier conversation, as JSON. Not `n`, which is the request's own number.
     Earlier { session: String, which: u32 },
     /// Search an orchestrator's earlier conversations. The reply is what was `Found`, as JSON.
@@ -170,6 +172,9 @@ mod tests {
                 need: "n".into(),
                 answer: Answer::Choose([("Which?".into(), "A, B".into())].into()),
                 pictures: vec!["0a.png".into()],
+            },
+            Request::Open {
+                session: "s".into(),
             },
             Request::Earlier {
                 session: "s".into(),

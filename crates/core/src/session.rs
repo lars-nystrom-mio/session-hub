@@ -227,9 +227,17 @@ pub fn is_finished<'a>(sessions: impl Iterator<Item = &'a Session>, item: &str) 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "update", rename_all = "lowercase")]
 pub enum Update {
-    /// A whole session. It replaces what was known about it.
+    /// A session that the window hasn't heard of, or one that started afresh. Its conversation comes when it is asked
+    /// for, since a window that held them all would need much memory.
     Whole {
         session: Session,
+        /// The last thing in the conversation is an error.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        failed: bool,
+    },
+    /// A whole conversation, with the text that Claude is writing after it. What comes later continues it.
+    Conversation {
+        id: String,
         items: Vec<Item>,
         live: String,
     },

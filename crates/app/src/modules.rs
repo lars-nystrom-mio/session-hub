@@ -266,8 +266,7 @@ mod tests {
     fn whole(id: &str) -> Event {
         Event::Update(Update::Whole {
             session: session(id),
-            items: vec![],
-            live: String::new(),
+            failed: false,
         })
     }
 

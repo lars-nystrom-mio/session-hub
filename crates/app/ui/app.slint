@@ -121,6 +121,8 @@ export component App inherits Window {
     callback show-more-steps();
 
     in property <[RowView]> rows;
+    // The conversation is on its way from the hub.
+    in property <bool> loading;
     callback toggle(int);
     callback link(string);
     callback go-to(string);
@@ -403,7 +405,7 @@ export component App inherits Window {
                                 conversation := Conversation {
                                     vertical-stretch: 1;
                                     rows: root.rows;
-                                    when-empty: "Nothing here yet.";
+                                    when-empty: root.loading ? "" : "Nothing here yet.";
                                     toggle(i) => { root.toggle(i); }
                                     link(url) => { root.link(url); }
                                     go-to(name) => { root.go-to(name); }

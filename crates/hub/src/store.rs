@@ -60,6 +60,9 @@ impl<T: Into<String>> From<T> for Message {
 /// A new field with a default doesn't need it.
 pub const VERSION: u32 = 1;
 
+/// How much of the end of a conversation is read at first when only the end is wanted.
+const PIECE: u64 = 64 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub version: u32,
@@ -195,6 +198,26 @@ impl Store {
         self.folder_of(id).join(format!("earlier-{n}.jsonl"))
     }
 
+    /// The whole conversation. It is read each time, since those of all sessions would take much memory.
+    pub fn conversation(&self, id: &str) -> Vec<Item> {
+        let file = File::open(self.conversation_of(id));
+        file.map(read_items).unwrap_or_default()
+    }
+
+    /// The last `n` of a conversation, without reading all of a long one.
+    pub fn last_of(&self, id: &str, n: usize) -> Vec<Item> {
+        let mut end = PIECE;
+        loop {
+            let Ok((mut items, all)) = read_end(&self.conversation_of(id), end) else {
+                return vec![];
+            };
+            if all || items.len() >= n {
+                return items.split_off(items.len().saturating_sub(n));
+            }
+            end *= 4;
+        }
+    }
+
     pub fn append(&self, id: &str, items: &[Item]) -> io::Result<()> {
         let mut lines = vec![];
         for i in items {
@@ -230,8 +253,8 @@ impl Store {
         self.folder_of(id).join("commands.json")
     }
 
-    /// Every session with its conversation, oldest first, and what couldn't be read.
-    pub fn load(&self) -> (Vec<(Record, Vec<Item>)>, Vec<String>) {
+    /// Every session, oldest first, and what couldn't be read.
+    pub fn load(&self) -> (Vec<Record>, Vec<String>) {
         let (mut found, mut problems) = (vec![], vec![]);
         for folder in std::fs::read_dir(&self.sessions)
             .into_iter()
@@ -240,14 +263,11 @@ impl Store {
         {
             let id = folder.file_name().to_string_lossy().into_owned();
             match read(&folder.path().join("session.json"), &id) {
-                Ok(record) => {
-                    let items = File::open(self.conversation_of(&id)).map(read_items);
-                    found.push((record, items.unwrap_or_default()));
-                }
+                Ok(record) => found.push(record),
                 Err(e) => problems.push(format!("session {id} was left out: {e}")),
             }
         }
-        found.sort_by_key(|(r, _)| r.created);
+        found.sort_by_key(|r| r.created);
         (found, problems)
     }
 }
@@ -281,13 +301,27 @@ fn read(path: &Path, id: &str) -> Result<Record, String> {
 }
 
 /// Lines that can't be read are skipped, and what an earlier hub took for the person's.
-fn read_items(from: File) -> Vec<Item> {
+fn read_items(from: impl Read) -> Vec<Item> {
     BufReader::new(from)
         .split(b'\n')
         .map_while(Result::ok)
         .filter_map(|l| serde_json::from_slice(&l).ok())
         .filter(|i: &Item| i.kind != Kind::User || !is_claude_codes(&i.text))
         .collect()
+}
+
+/// The items in the last `length` bytes, and whether that is all of them.
+fn read_end(path: &Path, length: u64) -> io::Result<(Vec<Item>, bool)> {
+    let mut f = File::open(path)?;
+    let from = f.metadata()?.len().saturating_sub(length);
+    if from > 0 {
+        // The line before may end right there, or be cut in two.
+        f.seek(SeekFrom::Start(from - 1))?;
+        let mut rest = BufReader::new(f);
+        rest.skip_until(b'\n')?;
+        return Ok((read_items(rest), false));
+    }
+    Ok((read_items(f), true))
 }
 
 #[cfg(test)]
@@ -369,8 +403,34 @@ mod tests {
         s.append(&first.session.id, &[said("four")]).unwrap();
         let (found, problems) = s.load();
         let items = vec![said("one\ntwo"), said("three"), said("four")];
-        assert_eq!(found, [(first, items), (second, vec![])]);
+        assert_eq!(s.conversation(&first.session.id), items);
+        assert!(s.conversation(&second.session.id).is_empty());
+        assert_eq!(found, [first, second]);
         assert!(problems.is_empty());
+        std::fs::remove_dir_all(s.sessions).unwrap();
+    }
+
+    #[test]
+    fn the_end_is_found_without_the_rest() {
+        let s = store();
+        let r = record(1);
+        let id = &r.session.id;
+        assert!(s.last_of(id, 3).is_empty());
+        s.save(&r).unwrap();
+        // Long and short ones, so that a piece can begin anywhere in a line.
+        let one = |n: usize| said(&format!("{n}{}", "å".repeat(n * 7919 % 50_000)));
+        let all: Vec<_> = (0..60).map(one).collect();
+        s.append(id, &all).unwrap();
+        for n in [1, 2, 20, 59, 60, 61] {
+            assert_eq!(s.last_of(id, n), all[60_usize.saturating_sub(n)..]);
+        }
+        let path = s.conversation_of(id);
+        let length = std::fs::metadata(&path).unwrap().len();
+        let line = serde_json::to_vec(&all[59]).unwrap().len() as u64 + 1;
+        // From the first letter of a line, and from just after it.
+        assert_eq!(read_end(&path, line).unwrap(), (vec![one(59)], false));
+        assert_eq!(read_end(&path, line - 1).unwrap(), (vec![], false));
+        assert_eq!(read_end(&path, length).unwrap(), (all, true));
         std::fs::remove_dir_all(s.sessions).unwrap();
     }
 
@@ -383,7 +443,7 @@ mod tests {
         let note = "[Image: original 2735x880, displayed at 2576x829. Multiply coordinates by 1.06 to map to original image.]";
         let you = |t: &str| Item::new(Kind::User, "", t);
         s.append(id, &[you(note), you("go"), said(note)]).unwrap();
-        assert_eq!(s.load().0[0].1, [you("go"), said(note)]);
+        assert_eq!(s.conversation(id), [you("go"), said(note)]);
         std::fs::remove_dir_all(s.sessions).unwrap();
     }
 
@@ -403,7 +463,7 @@ mod tests {
             .unwrap();
         drop(f);
         s.append(id, &[said("three")]).unwrap();
-        assert_eq!(s.load().0[0].1, [said("one"), said("three")]);
+        assert_eq!(s.conversation(id), [said("one"), said("three")]);
         std::fs::remove_dir_all(s.sessions).unwrap();
     }
 
@@ -426,7 +486,7 @@ mod tests {
         .unwrap();
         std::fs::create_dir(s.sessions.join("empty")).unwrap();
         let (found, problems) = s.load();
-        assert_eq!(found, [(good, vec![])]);
+        assert_eq!(found, [good]);
         assert_eq!(problems.len(), 3, "{problems:?}");
         assert!(problems.iter().any(|p| p.contains("version 99")));
         // Left alone, so that a newer hub still finds them.

@@ -37,6 +37,7 @@ use hub_core::conversation::{Item, Kind};
 use hub_core::paths::data_dir;
 use hub_core::session::Update;
 use hub_core::settings::Settings;
+use hub_core::wire::Request;
 use slint::fontique_012::fontique::Script;
 use std::error::Error;
 use std::sync::mpsc::channel;
@@ -168,8 +169,17 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
     let app = new_app()?;
     // Not the real data. The folder may be missing.
     modules::open(&app, &std::env::temp_dir().join("session-hub-samples"));
-    let nobody = |_, done: window::Done| done(Err("There is no hub behind the samples.".into()));
-    Window::open(&app, Box::new(nobody), None);
+    let hub = |request, done: window::Done| match request {
+        Request::Open { session } => {
+            let mut all = samples::samples().into_iter().chain(samples::layout());
+            if let Some(s) = all.find(|s| s.session.id == session) {
+                later(move |w| w.event(Event::Update(conversation(session, s.items))));
+            }
+            done(Ok(None));
+        }
+        _ => done(Err("There is no hub behind the samples.".into())),
+    };
+    Window::open(&app, Box::new(hub), None);
     // The same for every commit, so that pictures can be compared.
     app.set_build(window::build_in_words(samples::VERSION).into());
     let name = name.unwrap_or_else(|| "checkout".into());
@@ -196,11 +206,14 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
                 id: s.session.id.clone(),
                 all: samples::commands(),
             }));
+            let id = s.session.id.clone();
+            let failed = s.items.last().is_some_and(|i| i.kind == Kind::Error);
             event(Event::Update(Update::Whole {
                 session: s.session,
-                items: s.items,
-                live: String::new(),
+                failed,
             }));
+            // At once, so that a picture can be taken of it.
+            event(Event::Update(conversation(id, s.items)));
         }
         event(Event::Update(Update::All));
         with(|w| match state {
@@ -213,6 +226,11 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
         }
     })?;
     Ok(app.run()?)
+}
+
+fn conversation(id: String, items: Vec<Item>) -> Update {
+    let live = String::new();
+    Update::Conversation { id, items, live }
 }
 
 /// Add the text a word at a time, as it comes from Claude Code.

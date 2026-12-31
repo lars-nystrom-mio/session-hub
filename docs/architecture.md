@@ -10,7 +10,7 @@ window (Slint)  <-- local socket -->  hub  <-- stdin/stdout, stream-json -->  cl
 
 **The hub** is a background process that starts Claude Code sessions, keeps their records and conversations, and passes messages between them. It is the only one that writes them.
 
-**The window** shows what the hub has and sends what the person does. It holds nothing that matters, so closing it stops nothing.
+**The window** shows what the hub has and sends what the person does. It holds nothing that matters, so closing it stops nothing. It asks for a conversation when the person opens it, and keeps the last four. The hub answers with an update to every window, so that the conversation comes in order with what continues it.
 
 **Modules** can be built into the window, for things that are only for show. They hear what the window hears, after it, and get no connection to the hub. When a window connects, the hub sends every session and then says that it was all, so that a module can tell a new session from an old one. [How to write one](../crates/app/modules/README.md).
 
@@ -30,7 +30,7 @@ One thread owns every session and handles one message at a time: requests from w
 
 Each process has a keeper thread that waits for its end and kills it if it won't go. A message to a session whose last process is still ending waits for that end, so two never write one conversation. On Windows each session is in a job object of its own, which also takes what it left running and an `npm` install's `claude.cmd` with it.
 
-Everything is in `%LOCALAPPDATA%\SessionHub`. Each session has a folder under `sessions` with its record in `session.json`, replaced in one step, and its conversation as shown in `conversation.jsonl`, one item per line. The record has a version. What the person has chosen for the app as a whole is in `settings.json`, which the hub writes. A change applies at once, but a lower limit ends nothing that is running. The transcript that Claude Code resumes from is its own, under `.claude\projects`.
+Everything is in `%LOCALAPPDATA%\SessionHub`. Each session has a folder under `sessions` with its record in `session.json`, replaced in one step, and its conversation as shown in `conversation.jsonl`, one item per line. The hub keeps no conversation in memory, only what kind of item each one ends with. It reads the file when something needs it: a window, a quote, a search. That takes less than 10 ms for 2 MB. The record has a version. What the person has chosen for the app as a whole is in `settings.json`, which the hub writes. A change applies at once, but a lower limit ends nothing that is running. The transcript that Claude Code resumes from is its own, under `.claude\projects`.
 
 A record says when a turn is under way and which messages came since the last finished one. After a restart the hub goes on with such turns: it tells Claude what happened, and sends again what Claude's transcript shows it never got. The transcript has a command in parts, also one that Claude Code runs itself, and a text that only begins with a path as it was written. After three tries in a row without a finished turn it leaves the session to the person. An orchestrator is told when one of its sessions fails, since such a session sends no report.
 

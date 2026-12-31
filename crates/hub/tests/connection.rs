@@ -38,6 +38,8 @@ struct Window {
     state: Option<State>,
     items: Vec<Item>,
     live: String,
+    /// The conversation is on its way, and what comes before it is in it.
+    opening: bool,
 }
 
 impl Window {
@@ -55,6 +57,7 @@ impl Window {
             state: None,
             items: vec![],
             live: String::new(),
+            opening: false,
         }
     }
 
@@ -71,15 +74,18 @@ impl Window {
             match &e {
                 Event::Connected(_) => self.items.clear(),
                 Event::Lost => {}
-                Event::Update(Update::Whole {
-                    session,
-                    items,
-                    live,
-                }) => {
+                Event::Update(Update::Whole { session, .. }) => {
                     self.state = Some(session.state);
+                    let session = session.id.clone();
+                    self.opening = true;
+                    self.client.ask(Request::Open { session }, |_| ());
+                }
+                Event::Update(Update::Conversation { items, live, .. }) => {
                     (self.items, self.live) = (items.clone(), live.clone());
+                    self.opening = false;
                 }
                 Event::Update(Update::Changed { session }) => self.state = Some(session.state),
+                Event::Update(Update::Items { .. } | Update::Live { .. }) if self.opening => {}
                 Event::Update(Update::Items { items, .. }) => {
                     self.items.extend(items.iter().cloned());
                     self.live.clear();
@@ -149,6 +155,7 @@ fn a_window_can_close_and_reopen_in_the_middle_of_a_turn() {
     second.until("told that it was all", |_, e| {
         matches!(e, Event::Update(Update::All))
     });
+    second.until("open", |w, _| !w.opening);
     // It has the text so far, and the rest follows without a gap.
     assert!(second.live.starts_with("word word"), "{}", second.live);
     second.until("done", |w, _| w.state == Some(State::Idle));
