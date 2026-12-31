@@ -1,0 +1,124 @@
+// The settings of the app as a whole, and what its sessions are told. Rust makes what is shown (settings.rs).
+import { ScrollView } from "std-widgets.slint";
+import { Look, Button } from "look.slint";
+import { Heading, Label, Pill, Setup, SetupPicker } from "setup.slint";
+
+export struct Amount { n: int, text: string }
+export struct Paragraph { text: styled-text, marker: string }
+export struct SettingsView {
+    // The hub has told them.
+    known: bool,
+    idle: int,
+    idle-choices: [Amount],
+    sessions: int,
+    session-choices: [Amount],
+    // What a new orchestrator begins with, and whether that was chosen here.
+    own: Setup,
+    for-sessions: Setup,
+    chosen: bool,
+}
+
+component Amounts inherits HorizontalLayout {
+    in property <[Amount]> choices;
+    in property <int> n;
+    callback changed(int);
+    alignment: start;
+    spacing: 6px;
+    for c in root.choices: Pill {
+        text: c.text;
+        chosen: c.n == root.n;
+        clicked => { root.changed(c.n); }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    in property <SettingsView> settings;
+    in property <string> problem;
+    // What kind of session the text is for: orchestrator, delivery or exploration.
+    in property <int> role;
+    in property <[Paragraph]> told;
+    callback set-idle(int);
+    callback set-sessions(int);
+    callback set-new(own: Setup, for-sessions: Setup);
+    callback follow-last();
+    callback show-told(int);
+
+    if !settings.known: Label { text: "Waiting for the hub."; }
+    if settings.known: scroll := ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.visible-width;
+        content-height: max(all.preferred-height, self.visible-height);
+        all := VerticalLayout {
+            width: min(744px, scroll.visible-width);
+            x: max(0px, (scroll.visible-width - self.width) / 2);
+            y: 0;
+            padding: 31px;
+            padding-top: 26px;
+            spacing: 8px;
+            alignment: start;
+            Text { text: "Settings"; color: Look.text; font-size: 22px; font-weight: 700; }
+            if root.problem != "": Text { text: root.problem; color: Look.bad; font-size: Look.size; wrap: word-wrap; }
+            Rectangle { height: 8px; }
+            Heading { text: "Put a session to sleep when it has had nothing to do for"; }
+            Amounts { choices: settings.idle-choices; n: settings.idle; changed(n) => { root.set-idle(n); } }
+            Label { text: "A sleeping session uses no memory. It wakes at the next message, which takes a few seconds, and remembers everything."; }
+            Rectangle { height: 8px; }
+            Heading { text: "Sessions that may run at once"; }
+            Amounts { choices: settings.session-choices; n: settings.sessions; changed(n) => { root.set-sessions(n); } }
+            Label { text: "Counted over all orchestrators. The next one waits for its turn. Orchestrators aren't counted, and a session that you write to yourself doesn't wait. Each one takes about 250 MB of memory."; }
+            Rectangle { height: 8px; }
+            Heading { text: "A new orchestrator begins with"; }
+            Label {
+                text: settings.chosen ? "Chosen here. You can still change it for each one when you start it. Those you have already keep theirs."
+                    : "The same as the last one you started, until you choose something here. Those you have already keep theirs.";
+            }
+            SetupPicker { setup: settings.own; changed(s) => { root.set-new(s, settings.for-sessions); } }
+            Rectangle { height: 8px; }
+            Heading { text: "The sessions it starts"; }
+            SetupPicker { setup: settings.for-sessions; changed(s) => { root.set-new(settings.own, s); } }
+            if settings.chosen: HorizontalLayout {
+                alignment: start;
+                Button { text: "Use the same as the last one instead"; clicked => { root.follow-last(); } }
+            }
+            Rectangle { height: 8px; }
+            Heading { text: "What the app tells its sessions"; }
+            Label { text: "Each session gets this text when it starts, on top of Claude Code's own instructions and your CLAUDE.md files. It comes with the app and can't be changed here."; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+                for name[i] in ["Orchestrator", "Delivery", "Exploration"]: Pill {
+                    text: name;
+                    chosen: i == root.role;
+                    clicked => { root.show-told(i); }
+                }
+            }
+            Rectangle {
+                background: Look.card;
+                border-radius: 6.6px;
+                VerticalLayout {
+                    padding: 15.4px;
+                    spacing: 11px;
+                    for p in root.told: HorizontalLayout {
+                        spacing: 8px;
+                        if p.marker != "": Text {
+                            text: p.marker;
+                            color: Look.dim;
+                            font-size: Look.size;
+                            width: 12px;
+                            horizontal-alignment: right;
+                        }
+                        StyledText {
+                            text: p.text;
+                            default-color: Look.text;
+                            default-font-size: Look.size;
+                            selectable: true;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

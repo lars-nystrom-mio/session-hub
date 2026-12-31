@@ -5,7 +5,7 @@ mod job;
 pub mod launch;
 mod log;
 mod process;
-mod roles;
+pub mod roles;
 pub mod server;
 pub mod store;
 pub mod terminal;

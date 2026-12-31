@@ -1,21 +1,39 @@
 //! What each kind of session is told about its place, on top of Claude Code's own instructions.
 use hub_core::session::{Role, Session};
+use hub_core::settings::Told;
 
 /// How messages from the hub begin. The person's own never go through the hub's tools.
 pub use hub_core::passed::MARK;
 
 /// `own_worktree` is for a delivery that the hub has made one for.
 pub fn instructions(session: &Session, own_worktree: bool) -> String {
-    let own = match session.role {
+    let folders = std::iter::once(&session.folder).chain(&session.repos);
+    let folders = folders.map(|f| f.display().to_string());
+    compose(session.role, folders, own_worktree)
+}
+
+/// The same for the person to read, with words in place of what differs between sessions.
+pub fn for_the_person() -> Vec<Told> {
+    let roles = [Role::Orchestrator, Role::Delivery, Role::Exploration];
+    let told = roles.map(|role| {
+        let folders = ["(the repositories that you have chosen for it)".to_string()];
+        let text = compose(role, folders.into_iter(), role == Role::Delivery);
+        Told { role, text }
+    });
+    told.into()
+}
+
+fn compose(role: Role, folders: impl Iterator<Item = String>, own_worktree: bool) -> String {
+    let own = match role {
         Role::Orchestrator => ORCHESTRATOR,
         Role::Delivery => DELIVERY,
         Role::Exploration => EXPLORATION,
     };
     let mut text = format!("{own}\n\n{COMMON}");
-    if session.role == Role::Orchestrator {
+    if role == Role::Orchestrator {
         text += "\n\nYour sessions can work in these folders, which the person has chosen:\n";
-        for f in std::iter::once(&session.folder).chain(&session.repos) {
-            text += &format!("- {}\n", f.display());
+        for f in folders {
+            text += &format!("- {f}\n");
         }
         text += "If the work needs another, ask the person to add it.";
     }
@@ -134,5 +152,15 @@ mod tests {
             assert_eq!(knows_folders, role == Role::Orchestrator);
             assert!(text.contains(&format!("start with {MARK} ")));
         }
+    }
+
+    #[test]
+    fn the_person_can_read_all_of_it() {
+        let told = for_the_person();
+        assert_eq!(told.len(), 3);
+        assert!(told.iter().all(|t| t.text.contains(COMMON)));
+        assert!(told[0].text.starts_with(ORCHESTRATOR));
+        assert!(told[1].text.starts_with(DELIVERY) && told[1].text.ends_with(WORKTREE));
+        assert!(told[2].text.starts_with(EXPLORATION));
     }
 }

@@ -130,6 +130,39 @@ component Row inherits Rectangle {
     }
 }
 
+// Something else to look at than a session.
+component Place inherits Rectangle {
+    in property <string> text;
+    // The same for a screen reader, with what else is on the row.
+    in property <string> says;
+    in property <bool> shown;
+    callback clicked();
+    height: 41px;
+    Rectangle {
+        x: 9px;
+        width: parent.width - 18px;
+        border-radius: 6.6px;
+        background: root.shown ? Look.selected : touch.has-hover ? Look.hover : transparent;
+        accessible-role: button;
+        accessible-label: root.says;
+        accessible-action-default => { root.clicked(); }
+        touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+        HorizontalLayout {
+            padding-left: 11px;
+            padding-right: 11px;
+            Text {
+                text: root.text;
+                color: Look.text;
+                font-size: Look.size;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            @children
+        }
+    }
+}
+
 export component SessionList inherits Rectangle {
     in property <[SessionRow]> sessions;
     in property <string> selected;
@@ -143,6 +176,8 @@ export component SessionList inherits Rectangle {
     in property <int> needs;
     in property <bool> needs-shown;
     callback show-needs();
+    in property <bool> settings-shown;
+    callback show-settings();
     background: Look.side;
 
     Rectangle { x: parent.width - 1px; width: 1px; background: Look.line; }
@@ -152,38 +187,19 @@ export component SessionList inherits Rectangle {
             padding: 13px;
             Button { text: "+ New orchestrator"; clicked => { root.new(); } }
         }
-        Rectangle {
-            height: 41px;
-            Rectangle {
-                x: 9px;
-                width: parent.width - 18px;
-                border-radius: 6.6px;
-                background: root.needs-shown ? Look.selected : touch.has-hover ? Look.hover : transparent;
-                accessible-role: button;
-                accessible-label: "Needs you, " + root.needs;
-                accessible-action-default => { root.show-needs(); }
-                touch := TouchArea { mouse-cursor: pointer; clicked => { root.show-needs(); } }
-                HorizontalLayout {
-                    padding-left: 11px;
-                    padding-right: 11px;
-                    Text {
-                        text: "Needs you";
-                        color: Look.text;
-                        font-size: Look.size;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            height: 20px;
-                            width: max(24px, count.preferred-width + 14px);
-                            border-radius: 10px;
-                            background: root.needs > 0 ? Look.warn : Look.selected;
-                            count := Text { text: root.needs; color: root.needs > 0 ? Look.side : Look.text; font-size: 14.3px; font-weight: 600; }
-                        }
-                    }
+        Place {
+            text: "Needs you";
+            says: "Needs you, " + root.needs;
+            shown: root.needs-shown;
+            clicked => { root.show-needs(); }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 20px;
+                    width: max(24px, count.preferred-width + 14px);
+                    border-radius: 10px;
+                    background: root.needs > 0 ? Look.warn : Look.selected;
+                    count := Text { text: root.needs; color: root.needs > 0 ? Look.side : Look.text; font-size: 14.3px; font-weight: 600; }
                 }
             }
         }
@@ -203,5 +219,12 @@ export component SessionList inherits Rectangle {
             Text { text: root.account; color: Look.dim; font-size: Look.tiny; wrap: word-wrap; }
             if root.signed-in-as != "": Text { text: root.signed-in-as; color: Look.dim; font-size: Look.tiny; overflow: elide; }
         }
+        Place {
+            text: "Settings";
+            says: "Settings";
+            shown: root.settings-shown;
+            clicked => { root.show-settings(); }
+        }
+        Rectangle { height: 9px; }
     }
 }

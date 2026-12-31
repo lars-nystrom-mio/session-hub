@@ -5,6 +5,7 @@ use crate::worktree::Worktree;
 use hub_core::commands::Command;
 use hub_core::conversation::{Item, Kind, is_claude_codes};
 use hub_core::session::Session;
+use hub_core::settings::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{File, OpenOptions};
@@ -77,15 +78,21 @@ pub struct Report {
     pub delivered: bool,
 }
 
-pub struct Store(PathBuf);
+pub struct Store {
+    sessions: PathBuf,
+    settings: PathBuf,
+}
 
 impl Store {
     pub fn new(data: &Path) -> Self {
-        Store(data.join("sessions"))
+        Store {
+            sessions: data.join("sessions"),
+            settings: data.join("settings.json"),
+        }
     }
 
     pub fn folder_of(&self, id: &str) -> PathBuf {
-        self.0.join(id)
+        self.sessions.join(id)
     }
 
     fn conversation_of(&self, id: &str) -> PathBuf {
@@ -96,12 +103,20 @@ impl Store {
     pub fn save(&self, record: &Record) -> io::Result<()> {
         let folder = self.folder_of(&record.session.id);
         std::fs::create_dir_all(&folder)?;
-        let new = folder.join("session.new");
-        let mut f = File::create(&new)?;
-        f.write_all(&serde_json::to_vec_pretty(record)?)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(new, folder.join("session.json"))
+        replace(&folder.join("session.json"), record)
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
+        replace(&self.settings, settings)
+    }
+
+    /// The usual ones when nothing has been chosen, or an error when the file can't be read.
+    pub fn settings(&self) -> io::Result<Settings> {
+        match std::fs::read(&self.settings) {
+            Ok(file) => Ok(serde_json::from_slice(&file)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(e) => Err(e),
+        }
     }
 
     pub fn append(&self, id: &str, items: &[Item]) -> io::Result<()> {
@@ -142,7 +157,11 @@ impl Store {
     /// Every session with its conversation, oldest first, and what couldn't be read.
     pub fn load(&self) -> (Vec<(Record, Vec<Item>)>, Vec<String>) {
         let (mut found, mut problems) = (vec![], vec![]);
-        for folder in std::fs::read_dir(&self.0).into_iter().flatten().flatten() {
+        for folder in std::fs::read_dir(&self.sessions)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let id = folder.file_name().to_string_lossy().into_owned();
             match read(&folder.path().join("session.json"), &id) {
                 Ok(record) => {
@@ -155,6 +174,16 @@ impl Store {
         found.sort_by_key(|(r, _)| r.created);
         (found, problems)
     }
+}
+
+/// In one step, so that a crash leaves either the old file or the new one.
+fn replace(path: &Path, what: &impl Serialize) -> io::Result<()> {
+    let new = path.with_extension("new");
+    let mut f = File::create(&new)?;
+    f.write_all(&serde_json::to_vec_pretty(what)?)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(new, path)
 }
 
 fn read(path: &Path, id: &str) -> Result<Record, String> {
@@ -256,7 +285,7 @@ mod tests {
         let items = vec![said("one\ntwo"), said("three"), said("four")];
         assert_eq!(found, [(first, items), (second, vec![])]);
         assert!(problems.is_empty());
-        std::fs::remove_dir_all(s.0).unwrap();
+        std::fs::remove_dir_all(s.sessions).unwrap();
     }
 
     #[test]
@@ -269,7 +298,7 @@ mod tests {
         let you = |t: &str| Item::new(Kind::User, "", t);
         s.append(id, &[you(note), you("go"), said(note)]).unwrap();
         assert_eq!(s.load().0[0].1, [you("go"), said(note)]);
-        std::fs::remove_dir_all(s.0).unwrap();
+        std::fs::remove_dir_all(s.sessions).unwrap();
     }
 
     #[test]
@@ -289,7 +318,7 @@ mod tests {
         drop(f);
         s.append(id, &[said("three")]).unwrap();
         assert_eq!(s.load().0[0].1, [said("one"), said("three")]);
-        std::fs::remove_dir_all(s.0).unwrap();
+        std::fs::remove_dir_all(s.sessions).unwrap();
     }
 
     #[test]
@@ -309,13 +338,13 @@ mod tests {
             ..record(3)
         })
         .unwrap();
-        std::fs::create_dir(s.0.join("empty")).unwrap();
+        std::fs::create_dir(s.sessions.join("empty")).unwrap();
         let (found, problems) = s.load();
         assert_eq!(found, [(good, vec![])]);
         assert_eq!(problems.len(), 3, "{problems:?}");
         assert!(problems.iter().any(|p| p.contains("version 99")));
         // Left alone, so that a newer hub still finds them.
         assert!(s.folder_of(&half.session.id).is_dir());
-        std::fs::remove_dir_all(s.0).unwrap();
+        std::fs::remove_dir_all(s.sessions).unwrap();
     }
 }

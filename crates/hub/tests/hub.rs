@@ -2,12 +2,13 @@
 mod common;
 
 use common::{Folder, STAND_IN};
-use hub::hub::{Config, Hub, IDLE, SESSIONS, StartError};
+use hub::hub::{Config, Hub, StartError};
 use hub::terminal::InTerminal;
 use hub_core::account::Account;
 use hub_core::claude::transcript_in;
 use hub_core::conversation::{Item, Kind};
 use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
+use hub_core::settings::{ForNew, Settings};
 use hub_core::wire::{Answer, NewSession, Request};
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
@@ -33,6 +34,15 @@ fn stop(hub: &Hub, session: &str) {
     hub.ask(Request::Stop { session }).unwrap();
 }
 
+/// How many sessions may run at once.
+fn limit(hub: &Hub, sessions: usize) {
+    let settings = Settings {
+        sessions,
+        ..Settings::default()
+    };
+    hub.ask(Request::Settings { settings }).unwrap();
+}
+
 fn quit(hub: &Hub) {
     hub.ask(Request::Quit).unwrap();
     hub.wait();
@@ -49,8 +59,7 @@ fn config(folder: &Folder) -> Config {
         data: folder.0.join("data"),
         claude: Some(STAND_IN.into()),
         claude_config: Some(folder.0.join("claude")),
-        idle: IDLE,
-        sessions: SESSIONS,
+        idle: None,
     }
 }
 
@@ -117,7 +126,7 @@ impl Window {
             }
             Update::Whole { .. } => false,
             Update::Changed { session } => session.name == only,
-            Update::Account { .. } | Update::Ending => false,
+            Update::Account { .. } | Update::Settings { .. } | Update::Ending => false,
             Update::Items { id, .. } | Update::Live { id, .. } | Update::Commands { id, .. } => {
                 self.ids.contains(id)
             }
@@ -149,7 +158,10 @@ impl Window {
                     self.live.clear();
                 }
                 Update::Live { more, .. } => self.live += &more,
-                Update::Commands { .. } | Update::Account { .. } | Update::Ending => {}
+                Update::Commands { .. }
+                | Update::Account { .. }
+                | Update::Settings { .. }
+                | Update::Ending => {}
             }
         }
     }
@@ -649,11 +661,8 @@ fn an_orchestrator_hears_when_a_session_says_nothing() {
 #[test]
 fn an_orchestrator_hears_when_a_message_waits() {
     let folder = Folder::new();
-    let hub = Hub::start(Config {
-        sessions: 1,
-        ..config(&folder)
-    })
-    .unwrap();
+    let hub = hub_in(&folder);
+    limit(&hub, 1);
     let mut window = Window::on_only(&hub, "Beställningar");
     let id = create(&hub, session_in(&folder)).unwrap();
     let mut first = Window::on_only(&hub, "a");
@@ -1076,7 +1085,7 @@ fn an_idle_session_sleeps_and_wakes() {
     let folder = Folder::new();
     let idle = Duration::from_millis(300);
     let hub = Hub::start(Config {
-        idle,
+        idle: Some(idle),
         ..config(&folder)
     })
     .unwrap();
@@ -1198,11 +1207,8 @@ fn session(hub: &Hub, name: &str) -> Session {
 #[test]
 fn four_orchestrators_share_one_limit_without_mixing() {
     let folder = Folder::new();
-    let config = Config {
-        sessions: 2,
-        ..config(&folder)
-    };
-    let hub = Hub::start(config).unwrap();
+    let hub = hub_in(&folder);
+    limit(&hub, 2);
     let all = updates(&hub);
     let names = ["ett", "två", "tre", "fyra"];
     for name in names {
@@ -1245,7 +1251,7 @@ fn four_orchestrators_share_one_limit_without_mixing() {
                 }
             }
             Update::Live { .. } | Update::Commands { .. } | Update::Account { .. } => {}
-            Update::Ending => {}
+            Update::Settings { .. } | Update::Ending => {}
         }
     }
     assert!(waited);
@@ -1256,11 +1262,8 @@ fn four_orchestrators_share_one_limit_without_mixing() {
 #[test]
 fn the_person_does_not_wait_for_a_turn() {
     let folder = Folder::new();
-    let config = Config {
-        sessions: 1,
-        ..config(&folder)
-    };
-    let hub = Hub::start(config).unwrap();
+    let hub = hub_in(&folder);
+    limit(&hub, 1);
     let id = create(&hub, session_in(&folder)).unwrap();
     let mut second = Window::on_only(&hub, "second");
     send(&hub, &id, &start("first", "exploration", "permission")).unwrap();
@@ -1279,11 +1282,8 @@ fn the_person_does_not_wait_for_a_turn() {
 #[test]
 fn a_queued_session_is_still_queued_after_a_restart() {
     let folder = Folder::new();
-    let limited = || Config {
-        sessions: 1,
-        ..config(&folder)
-    };
-    let hub = Hub::start(limited()).unwrap();
+    let hub = hub_in(&folder);
+    limit(&hub, 1);
     let id = create(&hub, session_in(&folder)).unwrap();
     let mut second = Window::on_only(&hub, "second");
     send(&hub, &id, &start("first", "exploration", "permission")).unwrap();
@@ -1291,7 +1291,7 @@ fn a_queued_session_is_still_queued_after_a_restart() {
     second.until("queued", |w| w.state == State::Queued);
     quit(&hub);
 
-    let hub = Hub::start(limited()).unwrap();
+    let hub = hub_in(&folder);
     let mut second = Window::on_only(&hub, "second");
     second.until_said("You have sent 1 messages.");
     quit(&hub);
@@ -1712,5 +1712,79 @@ fn a_session_goes_to_a_terminal_and_comes_back() {
         window.items.last().unwrap().text,
         "You have sent 3 messages."
     );
+    quit(&hub);
+}
+
+#[test]
+fn settings_are_checked_and_kept() {
+    let folder = Folder::new();
+    let settings = |hub: &Hub| {
+        let told = updates(hub);
+        loop {
+            if let Update::Settings { settings, told } =
+                told.recv_timeout(Duration::from_secs(20)).unwrap()
+            {
+                assert_eq!(told.len(), 3);
+                return settings;
+            }
+        }
+    };
+    let hub = hub_in(&folder);
+    assert_eq!(settings(&hub), Settings::default());
+    let setup = |model: &str| Setup {
+        model: model.into(),
+        mode: Mode::Auto,
+    };
+    let chosen = |model: &str| Settings {
+        idle_minutes: 30,
+        sessions: 2,
+        for_new: Some(ForNew {
+            own: setup("opus"),
+            for_sessions: setup(model),
+        }),
+    };
+    let ask = |settings| hub.ask(Request::Settings { settings });
+    ask(chosen("sonnet")).unwrap();
+    // Neither a model that would be a flag nor a limit that stops everything.
+    ask(chosen("--bare")).unwrap_err();
+    let none = Settings {
+        sessions: 0,
+        ..chosen("sonnet")
+    };
+    ask(none).unwrap_err();
+    assert_eq!(settings(&hub), chosen("sonnet"));
+    quit(&hub);
+
+    let hub = hub_in(&folder);
+    assert_eq!(settings(&hub), chosen("sonnet"));
+    quit(&hub);
+
+    let file = folder.0.join("data").join("settings.json");
+    std::fs::write(&file, r#"{"sessions":3}"#).unwrap();
+    let hub = hub_in(&folder);
+    let three = Settings {
+        sessions: 3,
+        ..Settings::default()
+    };
+    assert_eq!(settings(&hub), three);
+    quit(&hub);
+    std::fs::write(&file, "{").unwrap();
+    let hub = hub_in(&folder);
+    assert_eq!(settings(&hub), Settings::default());
+    quit(&hub);
+}
+
+#[test]
+fn a_higher_limit_lets_the_next_one_start() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    limit(&hub, 1);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut second = Window::on_only(&hub, "second");
+    send(&hub, &id, &start("first", "exploration", "permission")).unwrap();
+    send(&hub, &id, &start("second", "exploration", "hello")).unwrap();
+    second.until("queued", |w| w.state == State::Queued);
+    limit(&hub, 2);
+    second.until("idle", |w| w.state == State::Idle);
     quit(&hub);
 }

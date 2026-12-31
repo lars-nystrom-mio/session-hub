@@ -3,6 +3,7 @@ use crate::account::Account;
 use crate::commands::Command;
 use crate::conversation::Item;
 use crate::plan::Plan;
+use crate::settings::{Settings, Told};
 use crate::steps::Step;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -162,6 +163,8 @@ pub enum Update {
     Live { id: String, more: String },
     /// The same for all sessions. Not told before one has had a process since the hub started.
     Account { account: Account },
+    /// The app's settings, and what each kind of session is told, which can only be read.
+    Settings { settings: Settings, told: Vec<Told> },
     /// What can be written after a `/`. Not told before the session has had a process.
     Commands { id: String, all: Vec<Command> },
     /// The hub was asked to end. Windows close too, or they would start another.

@@ -2,11 +2,12 @@ import { Look, Button, Field } from "look.slint";
 import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line, Went } from "conversation.slint";
 import { NeedCard, NeedsPage, NeedView, Question, Choice } from "needs.slint";
 import { NewOrchestrator, Settings, Setup } from "setup.slint";
+import { SettingsPage, SettingsView, Amount, Paragraph } from "settings.slint";
 import { PlanPanel, PlanRow, RailPart } from "plan.slint";
 import { Steps, StepView, StepLight } from "steps.slint";
 import { CommandMenu, Hit } from "menu.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
-export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight }
+export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph }
 
 // The layout is in docs/design.
 export component App inherits Window {
@@ -39,6 +40,22 @@ export component App inherits Window {
     callback begin-new();
     callback start-new();
     callback browse(adding: bool);
+
+    // The settings of the app as a whole.
+    in-out property <bool> app-settings-open;
+    in property <SettingsView> app-settings;
+    in property <string> app-settings-problem;
+    in property <int> told-role;
+    in property <[Paragraph]> told;
+    callback open-app-settings();
+    callback set-idle(int);
+    callback set-sessions(int);
+    callback set-new(own: Setup, for-sessions: Setup);
+    callback follow-last();
+    callback show-told(int);
+
+    // Something else than a session is shown.
+    property <bool> on-a-page: root.needs-open || root.making || root.app-settings-open;
 
     // The session that is shown.
     in property <string> name;
@@ -158,18 +175,20 @@ export component App inherits Window {
                 sessions: root.sessions;
                 account: root.account;
                 signed-in-as: root.signed-in-as;
-                selected: root.needs-open || root.making ? "" : root.selected;
+                selected: root.on-a-page ? "" : root.selected;
                 needs: root.needs.length;
                 needs-shown: root.needs-open;
-                show-needs => { root.making = false; root.needs-open = true; }
-                choose(id) => { root.making = false; root.needs-open = false; root.choose(id); input.focus(); }
+                settings-shown: root.app-settings-open;
+                show-settings => { root.making = false; root.needs-open = false; root.open-app-settings(); }
+                show-needs => { root.making = false; root.app-settings-open = false; root.needs-open = true; }
+                choose(id) => { root.making = false; root.needs-open = false; root.app-settings-open = false; root.choose(id); input.focus(); }
                 new => { root.needs-open = false; root.begin-new(); }
                 fold(id) => { root.fold(id); }
                 set-put-away(id, away) => { root.set-put-away(id, away); }
             }
             Rectangle {
                 horizontal-stretch: 1;
-                if root.sessions.length == 0 && !root.making && !root.needs-open: VerticalLayout {
+                if root.sessions.length == 0 && !root.on-a-page: VerticalLayout {
                     alignment: center;
                     spacing: 6px;
                     Text {
@@ -210,8 +229,19 @@ export component App inherits Window {
                     pick(id, q, o) => { root.pick(id, q, o); }
                     write(id, q, text) => { root.write(id, q, text); }
                 }
+                if root.app-settings-open: SettingsPage {
+                    settings: root.app-settings;
+                    problem: root.app-settings-problem;
+                    role: root.told-role;
+                    told: root.told;
+                    set-idle(n) => { root.set-idle(n); }
+                    set-sessions(n) => { root.set-sessions(n); }
+                    set-new(own, sessions) => { root.set-new(own, sessions); }
+                    follow-last => { root.follow-last(); }
+                    show-told(role) => { root.show-told(role); }
+                }
                 VerticalLayout {
-                    visible: root.sessions.length > 0 && !root.making && !root.needs-open;
+                    visible: root.sessions.length > 0 && !root.on-a-page;
                     Rectangle {
                         height: 63px;
                         HorizontalLayout {

@@ -397,7 +397,7 @@ fn table(rows: &[Vec<String>]) -> ModelRc<TableRow> {
     }))
 }
 
-fn styled(md: &str) -> StyledText {
+pub fn styled(md: &str) -> StyledText {
     StyledText::from_markdown(md).unwrap_or_else(|_| StyledText::from_plain_text(md))
 }
 

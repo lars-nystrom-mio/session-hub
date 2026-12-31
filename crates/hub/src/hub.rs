@@ -5,7 +5,7 @@
 use crate::launch::Launch;
 use crate::log::Log;
 use crate::process::{Output, Process};
-use crate::roles::{MARK, instructions};
+use crate::roles::{MARK, for_the_person, instructions};
 use crate::store::{KINDS, Record, Report, Store, VERSION};
 use crate::terminal::is_open;
 use crate::tools::{Call, Desk, Tools, settings};
@@ -17,12 +17,14 @@ use hub_core::conversation::{Item, Kind, items_of, read_transcript};
 use hub_core::passed;
 use hub_core::plan::{Plan, Start};
 use hub_core::session::{Mode, Need, Reported, Role, Session, Setup, State, Update};
+use hub_core::settings::Settings;
 pub use hub_core::steps;
 use hub_core::wire::NewSession;
 use hub_core::wire::{Answer as Chosen, Outcome, Request};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufReader, Seek, SeekFrom};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -33,11 +35,9 @@ use uuid::Uuid;
 /// How long a session gets to end by itself. Claude Code saves its transcript meanwhile.
 const TIME_TO_END: Duration = Duration::from_secs(8);
 
-/// A process holds about 250 MB on Windows, and starting it again takes a few seconds.
-pub const IDLE: Duration = Duration::from_secs(10 * 60);
-
-/// How many sessions that orchestrators have started may have a process at once.
-pub const SESSIONS: usize = 4;
+/// What the person may choose. The window offers less, but the file can be written by hand.
+const IDLE_MINUTES: RangeInclusive<u64> = 1..=24 * 60;
+const SESSIONS: RangeInclusive<usize> = 1..=32;
 
 /// How long Claude Code gets to say what is open in terminals. A window gives up on the hub after longer than this.
 const TIME_TO_LOOK: Duration = Duration::from_secs(8);
@@ -52,10 +52,8 @@ pub struct Config {
     pub claude: Option<PathBuf>,
     /// Another folder than `~/.claude`, for tests.
     pub claude_config: Option<PathBuf>,
-    /// How long a session may do nothing before its process is ended to free the memory.
-    pub idle: Duration,
-    /// How many sessions besides the orchestrators may have a process at once, over all of them.
-    pub sessions: usize,
+    /// Another time than in the settings before an idle session's process is ended, for tests.
+    pub idle: Option<Duration>,
 }
 
 #[derive(Debug)]
@@ -149,6 +147,7 @@ impl Hub {
         let mut inner = Inner {
             log: Log::open(&config.data),
             store: Store::new(&config.data),
+            settings: Settings::default(),
             config,
             queue: queue.clone(),
             sessions: vec![],
@@ -198,6 +197,7 @@ struct Inner {
     log: Log,
     store: Store,
     config: Config,
+    settings: Settings,
     queue: Sender<Message>,
     sessions: Vec<Run>,
     windows: Vec<Window>,
@@ -280,7 +280,8 @@ impl Inner {
         let patience = if r.outdated {
             Duration::ZERO
         } else {
-            self.config.idle
+            let chosen = Duration::from_secs(self.settings.idle_minutes * 60);
+            self.config.idle.unwrap_or(chosen)
         };
         r.idle_since().map(|s| s + patience)
     }
@@ -315,7 +316,7 @@ impl Inner {
         let mut left = 0;
         for at in queued {
             let r = &self.sessions[at];
-            if !r.urgent && taken >= self.config.sessions {
+            if !r.urgent && taken >= self.settings.sessions {
                 left += 1;
                 continue;
             }
@@ -331,7 +332,7 @@ impl Inner {
         let mine = |r: &&Run| r.is_child();
         let ending = |r: &Run| r.process.as_ref().is_some_and(Process::is_stopping);
         let ending = self.sessions.iter().filter(mine).filter(|r| ending(r));
-        let wanted = (taken + left).saturating_sub(self.config.sessions + ending.count());
+        let wanted = (taken + left).saturating_sub(self.settings.sessions + ending.count());
         let mut idle: Vec<(Instant, usize)> = (0..self.sessions.len())
             .filter(|&at| self.sessions[at].is_child())
             .filter_map(|at| Some((self.sessions[at].idle_since()?, at)))
@@ -441,6 +442,7 @@ impl Inner {
                 let mut commands = commands.map(Run::told_commands);
                 let account = self.account.clone();
                 if (account == Account::default() || window(&Update::Account { account }))
+                    && window(&self.told_settings())
                     && self.sessions.iter().all(|r| window(&r.whole()))
                     && commands.all(|c| window(&c))
                     && (!self.quitting || window(&Update::Ending))
@@ -545,6 +547,7 @@ impl Inner {
             }
             // Takes too long for this thread, so `handle` has it.
             Request::FromTerminal { .. } => {}
+            Request::Settings { settings } => self.set_settings(settings)?,
             Request::Ping => {}
             Request::Quit => {
                 self.log.note("hub is ending");
@@ -580,6 +583,13 @@ impl Inner {
 
     /// Take over what the last hub left.
     fn load(&mut self) {
+        let settings = self.store.settings().map_err(|e| e.to_string());
+        match settings.and_then(|s| check_settings(&s).map(|()| s)) {
+            Ok(s) => self.settings = s,
+            Err(_) => self
+                .log
+                .note("settings.json can't be used, so the usual ones are"),
+        }
         let (found, problems) = self.store.load();
         for p in problems {
             self.log.note(&p);
@@ -973,6 +983,24 @@ impl Inner {
             self.set_state(at, State::Idle);
         }
         Ok(())
+    }
+
+    fn set_settings(&mut self, settings: Settings) -> Answer<()> {
+        check_settings(&settings)?;
+        let saved = self.store.save_settings(&settings);
+        saved.map_err(|e| format!("The settings could not be saved: {e}"))?;
+        self.settings = settings;
+        self.log.note("settings changed");
+        let told = self.told_settings();
+        self.tell(&told);
+        Ok(())
+    }
+
+    fn told_settings(&self) -> Update {
+        Update::Settings {
+            settings: self.settings.clone(),
+            told: for_the_person(),
+        }
     }
 
     fn learn_account(&mut self, learn: impl FnOnce(&mut Account)) {
@@ -1500,7 +1528,7 @@ impl Inner {
                 if self.sessions[at].can_start() {
                     return Ok(format!(
                         "It waits for its turn, since {} sessions run already. The session gets it by itself.",
-                        self.config.sessions
+                        self.settings.sessions
                     ));
                 }
                 Ok("Sent.".into())
@@ -1635,7 +1663,7 @@ impl Inner {
             return Ok(format!(
                 "{name} waits for its turn, since {} sessions run already. It starts by itself. Its reports will \
                  arrive as messages, so end your turn instead of waiting.",
-                self.config.sessions
+                self.settings.sessions
             ));
         }
         Ok(format!(
@@ -1932,6 +1960,16 @@ fn is_inside(folder: &Path, outer: &Path) -> bool {
     match (folder.canonicalize(), outer.canonicalize()) {
         (Ok(f), Ok(o)) => f.starts_with(o),
         _ => false,
+    }
+}
+
+fn check_settings(s: &Settings) -> Answer<()> {
+    if !IDLE_MINUTES.contains(&s.idle_minutes) || !SESSIONS.contains(&s.sessions) {
+        return Err("That is outside what the app can use.".into());
+    }
+    match &s.for_new {
+        Some(new) => check_setups(&new.own, Some(&new.for_sessions)),
+        None => Ok(()),
     }
 }
 

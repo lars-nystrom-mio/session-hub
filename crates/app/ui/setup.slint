@@ -5,7 +5,7 @@ import { Look, Button, Field } from "look.slint";
 // Claude Code's own words. `window.rs` turns them into the hub's.
 export struct Setup { model: string, mode: string }
 
-component Pill inherits Rectangle {
+export component Pill inherits Rectangle {
     in property <string> text;
     in property <bool> chosen;
     callback clicked();
@@ -24,14 +24,14 @@ component Pill inherits Rectangle {
     label := Text { text: root.text; color: root.chosen ? Look.text : Look.dim; font-size: 14.3px; }
 }
 
-component Heading inherits Text {
+export component Heading inherits Text {
     color: Look.text;
     font-size: Look.size;
     font-weight: 600;
     wrap: word-wrap;
 }
 
-component Label inherits Text {
+export component Label inherits Text {
     color: Look.dim;
     font-size: Look.small;
     wrap: word-wrap;

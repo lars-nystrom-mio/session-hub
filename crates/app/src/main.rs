@@ -20,17 +20,20 @@ mod picture;
 mod plan;
 mod rows;
 mod samples;
+mod settings;
 mod steps;
 mod window;
 mod words;
 
 use hub::client::{Client, Event, Timing, start_hub_process};
-use hub::hub::{Config, IDLE, SESSIONS, StartError};
+use hub::hub::{Config, StartError};
+use hub::roles::for_the_person;
 use hub::server::Server;
 use hub_core::claude::claude_path;
 use hub_core::conversation::{Item, Kind};
 use hub_core::paths::data_dir;
 use hub_core::session::Update;
+use hub_core::settings::Settings;
 use slint::fontique_012::fontique::GenericFamily;
 use std::error::Error;
 use std::sync::mpsc::channel;
@@ -54,8 +57,7 @@ fn run_hub() -> Result<(), Box<dyn Error>> {
         data: data_dir(),
         claude: None,
         claude_config: None,
-        idle: IDLE,
-        sessions: SESSIONS,
+        idle: None,
     };
     match Server::start(config) {
         Ok(server) => server.wait(),
@@ -149,6 +151,10 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
         w.event(Event::Connected);
         w.event(Event::Update(Update::Account {
             account: samples::account(),
+        }));
+        w.event(Event::Update(Update::Settings {
+            settings: Settings::default(),
+            told: for_the_person(),
         }));
         let all = match state {
             Some(_) => samples::layout(),

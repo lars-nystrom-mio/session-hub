@@ -3,6 +3,7 @@
 //! The window's first line is the token from `hub.json`. The hub answers `Hello`, then sends every session whole and
 //! every change after that. Each request gets a reply with its number.
 use crate::session::{Role, Setup, Update};
+use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -77,6 +78,8 @@ pub enum Request {
     /// Start an orchestrator's process without saying anything, to learn its commands. It costs no tokens. Other
     /// sessions have had their brief already.
     Wake { session: String },
+    /// Replace the app's settings.
+    Settings { settings: Settings },
     /// Only to hear that the hub still listens.
     Ping,
     /// End every session and the hub.
@@ -124,6 +127,9 @@ mod tests {
     fn survives_the_trip() {
         for request in [
             Request::Ping,
+            Request::Settings {
+                settings: Settings::default(),
+            },
             Request::Send {
                 session: "s".into(),
                 text: "två\nrader".into(),

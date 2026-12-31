@@ -8,12 +8,16 @@ use crate::needs::{Ask as Asked, Questions, asked_by};
 use crate::plan::{self, Row, Worker};
 use crate::rows::Conversation;
 use crate::steps::{self, Shown};
-use crate::{App, Light, NeedView, SessionRow, Setup as SetupView, link, needs, words};
+use crate::{
+    App, Light, NeedView, SessionRow, SettingsView, Setup as SetupView, link, needs, settings,
+    words,
+};
 use hub::client::Event;
 use hub::terminal::InTerminal;
 use hub_core::account::{Account, Window as Period};
 use hub_core::conversation::{Item, Kind};
 use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
+use hub_core::settings::{ForNew, Settings, Told};
 use hub_core::steps::{now, progress};
 use hub_core::wire::{Answer, NewSession, Outcome, Request};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, TimerMode, VecModel, Weak};
@@ -55,6 +59,8 @@ pub struct Window {
     turned: HashSet<String>,
     list: Rc<VecModel<SessionRow>>,
     account: Account,
+    /// The app's, and what each kind of session is told. `None` until the hub has said.
+    settings: Option<(Settings, Vec<Told>)>,
     /// What the person has picked in questions that aren't answered yet, by the need's id.
     questions: HashMap<String, Questions>,
     /// What all sessions ask.
@@ -100,6 +106,7 @@ impl Window {
             turned: HashSet::new(),
             list,
             account: Account::default(),
+            settings: None,
             questions: HashMap::new(),
             needs,
             needs_moved: None,
@@ -136,6 +143,23 @@ impl Window {
         app.set_can_browse(cfg!(windows));
         app.on_begin_new(|| with(Window::begin_new));
         app.on_start_new(|| with(Window::start));
+        app.on_open_app_settings(|| with(Window::open_settings));
+        app.on_set_idle(|n| with(|w| w.change_settings(|s| s.idle_minutes = n as u64)));
+        app.on_set_sessions(|n| with(|w| w.change_settings(|s| s.sessions = n as usize)));
+        app.on_set_new(|own, sessions| {
+            let chosen = ForNew {
+                own: setup(&own),
+                for_sessions: setup(&sessions),
+            };
+            with(|w| w.change_settings(|s| s.for_new = Some(chosen)));
+        });
+        app.on_follow_last(|| with(|w| w.change_settings(|s| s.for_new = None)));
+        app.on_show_told(|role| {
+            with(|w| {
+                w.app.unwrap().set_told_role(role);
+                w.show_told();
+            });
+        });
         app.on_browse(browse);
         app.on_configure(|own, sessions| with(|w| w.configure(&own, &sessions)));
         app.on_add_repo(|| with(Window::add_repo));
@@ -271,6 +295,11 @@ impl Window {
                 self.account = account;
                 self.show_account();
             }
+            Update::Settings { settings, told } => {
+                self.settings = Some((settings, told));
+                self.show_settings();
+                self.show_told();
+            }
             Update::Commands { id, all } => {
                 self.menu.learn(id, all);
                 self.show_menu();
@@ -351,6 +380,7 @@ impl Window {
         match state {
             "needs" => app.set_needs_open(true),
             "new" => self.begin_new(),
+            "settings" => self.open_settings(),
             // The last one first, since opening moves what is below.
             "fold-open" => {
                 [3, 1].iter().for_each(|row| self.shown().toggle(*row));
@@ -419,6 +449,7 @@ impl Window {
     fn begin_new(&mut self) {
         let app = self.app.unwrap();
         app.set_making(true);
+        app.set_app_settings_open(false);
         let mut folders: Vec<SharedString> = vec![];
         let orchestrators = || {
             let all = self.entries.iter().rev().map(|e| &e.session);
@@ -433,15 +464,88 @@ impl Window {
         if !app.get_new_own().model.is_empty() {
             return;
         }
-        let first = Setup {
+        let begins_with = self.for_new();
+        app.set_new_own(setup_view(&begins_with.own));
+        app.set_new_for_sessions(setup_view(&begins_with.for_sessions));
+    }
+
+    /// What a new orchestrator begins with: what the person has chosen for all, or else what the last one was started
+    /// with.
+    fn for_new(&self) -> ForNew {
+        if let Some(chosen) = self.settings.as_ref().and_then(|(s, _)| s.for_new.clone()) {
+            return chosen;
+        }
+        let mut all = self.entries.iter().rev().map(|e| &e.session);
+        let last = all.find(|s| s.role == Role::Orchestrator);
+        let own = last.map(|s| s.setup.clone()).unwrap_or(Setup {
             model: "sonnet".into(),
             mode: Mode::Manual,
+        });
+        let sessions = last.and_then(|s| s.for_sessions.clone());
+        ForNew {
+            for_sessions: sessions.unwrap_or_else(|| own.clone()),
+            own,
+        }
+    }
+
+    fn open_settings(&mut self) {
+        let app = self.app.unwrap();
+        app.set_app_settings_problem("".into());
+        app.set_app_settings_open(true);
+        self.show_settings();
+    }
+
+    fn show_settings(&self) {
+        let Some((s, _)) = &self.settings else {
+            return;
         };
-        let last = orchestrators().next();
-        let own = last.map_or(&first, |s| &s.setup);
-        app.set_new_own(setup_view(own));
-        let sessions = last.and_then(|s| s.for_sessions.as_ref()).unwrap_or(own);
-        app.set_new_for_sessions(setup_view(sessions));
+        let (idle, sessions) = (s.idle_minutes as i32, s.sessions as i32);
+        let new = self.for_new();
+        self.app.unwrap().set_app_settings(SettingsView {
+            known: true,
+            idle,
+            idle_choices: settings::idle(idle),
+            sessions,
+            session_choices: settings::sessions(sessions),
+            own: setup_view(&new.own),
+            for_sessions: setup_view(&new.for_sessions),
+            chosen: s.for_new.is_some(),
+        });
+    }
+
+    fn show_told(&self) {
+        let app = self.app.unwrap();
+        let role = match app.get_told_role() {
+            0 => Role::Orchestrator,
+            1 => Role::Delivery,
+            _ => Role::Exploration,
+        };
+        let mut told = self.settings.iter().flat_map(|(_, told)| told);
+        let text = told.find(|t| t.role == role).map(|t| t.text.as_str());
+        app.set_told(settings::told(text.unwrap_or_default()));
+    }
+
+    /// Shown at once, and taken back if the hub refuses.
+    fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+        let Some((settings, _)) = &mut self.settings else {
+            return;
+        };
+        let before = settings.clone();
+        change(settings);
+        let request = Request::Settings {
+            settings: settings.clone(),
+        };
+        // The form is filled in anew the next time it is opened.
+        self.app.unwrap().set_new_own(SetupView::default());
+        self.show_settings();
+        self.request(request, |w, outcome| {
+            let problem = outcome.err().unwrap_or_default();
+            if let Some((settings, _)) = w.settings.as_mut().filter(|_| !problem.is_empty()) {
+                *settings = before;
+                w.show_settings();
+            }
+            w.app.unwrap().set_app_settings_problem(problem.into());
+        });
     }
 
     fn start(&mut self) {
@@ -479,6 +583,7 @@ impl Window {
             app.set_new_folder("".into());
             app.set_new_name("".into());
             app.set_new_task("".into());
+            app.set_new_own(SetupView::default());
             // The hub tells of a new session before it answers.
             w.choose(&id);
             // From here it is a message like any other, and stays in the box if it can't be sent.

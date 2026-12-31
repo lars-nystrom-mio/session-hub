@@ -7,6 +7,7 @@ pub mod passed;
 pub mod paths;
 pub mod plan;
 pub mod session;
+pub mod settings;
 pub mod steps;
 pub mod wire;
 

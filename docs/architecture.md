@@ -28,13 +28,13 @@ One thread owns every session and handles one message at a time: requests from w
 
 Each process has a keeper thread that waits for its end and kills it if it won't go. A message to a session whose last process is still ending waits for that end, so two never write one conversation. On Windows each session is in a job object of its own, which also takes what it left running and an `npm` install's `claude.cmd` with it.
 
-Everything is in `%LOCALAPPDATA%\SessionHub`. Each session has a folder under `sessions` with its record in `session.json`, replaced in one step, and its conversation as shown in `conversation.jsonl`, one item per line. The record has a version. The transcript that Claude Code resumes from is its own, under `.claude\projects`.
+Everything is in `%LOCALAPPDATA%\SessionHub`. Each session has a folder under `sessions` with its record in `session.json`, replaced in one step, and its conversation as shown in `conversation.jsonl`, one item per line. The record has a version. What the person has chosen for the app as a whole is in `settings.json`, which the hub writes. A change applies at once, but a lower limit ends nothing that is running. The transcript that Claude Code resumes from is its own, under `.claude\projects`.
 
 A record says when a turn is under way and which messages came since the last finished one. After a restart the hub goes on with such turns: it tells Claude what happened, and sends again what Claude's transcript shows it never got. After three tries in a row without a finished turn it leaves the session to the person. An orchestrator is told when one of its sessions fails, since such a session sends no report.
 
-A session that has nothing to do for ten minutes has its process ended, and the next message resumes it. One with a command running in the background or a timer set is left alone, since both live in the process.
+A session that has nothing to do for a while (ten minutes, if the person hasn't chosen another time) has its process ended, and the next message resumes it. One with a command running in the background or a timer set is left alone, since both live in the process.
 
-One limit (four) covers the processes of all sessions that orchestrators have started. Beyond it a session is `queued`, and idle ones are ended to make room. Orchestrators, and sessions that the person writes to, don't wait.
+One limit (four, if the person hasn't chosen another) covers the processes of all sessions that orchestrators have started. Beyond it a session is `queued`, and idle ones are ended to make room. Orchestrators, and sessions that the person writes to, don't wait.
 
 A delivery gets a git worktree in `.claude/worktrees` of the repository, on the newest commit of the default branch, before its process starts. Without one it doesn't start, so it never works in the person's checkout. A folder that isn't in a repository is used as it is. The worktree is removed when the session has reported `DONE`, its process has ended, and merging what it holds into the default branch would change nothing, which also recognizes a squash merge. Anything uncommitted keeps it. If the session is woken later, it gets a new one in the same place, since Claude Code finds a conversation by its folder.
 
