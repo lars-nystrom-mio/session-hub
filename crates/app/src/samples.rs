@@ -278,7 +278,7 @@ pub fn layout() -> Vec<Sample> {
             Orchestrator,
             None,
             Idle,
-            "Two explorations compare upgrade paths.",
+            "Two explorations compare upgrade paths.\n\nYou can paste this to the session that has the build scripts:\n\n> Another session is about to upgrade the framework in all three libraries. Leave `Directory.Build.props` as it is until its pull request is merged, or say so here if you are already changing it.\n\nI start when both have reported back.",
         )
         .in_repo("shared-libs")
         .planning(upgrade_plan()),

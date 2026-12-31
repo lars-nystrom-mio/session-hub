@@ -140,12 +140,22 @@ fn view(feed: &Feed, r: &Row) -> RowView {
             text: words::of_note(text).into(),
             ..of_kind(RowKind::Note)
         },
-        Part::Answer { block, first } => RowView {
+        Part::Answer {
+            block,
+            first,
+            quote,
+        } => RowView {
             first: *first,
+            can_take: quote.is_some(),
             ..block_view(block)
         },
-        Part::Letter { block, first } => RowView {
+        Part::Letter {
+            block,
+            first,
+            quote,
+        } => RowView {
             first: *first,
+            can_take: quote.is_some(),
             tone: Tone::Letter,
             ..block_view(block)
         },

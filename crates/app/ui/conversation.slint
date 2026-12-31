@@ -29,6 +29,8 @@ export struct RowView {
     indent: int,
     level: int,
     quote: bool,
+    // A quote begins here, and can be copied by itself.
+    can-take: bool,
     // The first row of an answer or a message between sessions.
     first: bool,
     // `styled` holds the code in colors, and `text` nothing.
@@ -88,7 +90,7 @@ component CopyButton inherits Rectangle {
     in property <bool> icon;
     callback copy();
     property <bool> done;
-    width: root.icon && !root.done ? 26px : 60px;
+    width: root.icon ? 26px : 60px;
     height: 22px;
     border-radius: 4px;
     background: touch.has-hover ? Look.line : transparent;
@@ -107,7 +109,17 @@ component CopyButton inherits Rectangle {
         Rectangle { x: 0px; y: 0px; width: 10px; height: 10px; border-width: 1.3px; border-radius: 2.5px; border-color: ink; }
         Rectangle { x: 4px; y: 4px; width: 10px; height: 10px; border-width: 1.3px; border-radius: 2.5px; border-color: ink; background: Look.bg; }
     }
-    if !root.icon || root.done: Text {
+    // No word here either: it would be on top of the time.
+    if root.icon && root.done: Path {
+        width: 14px;
+        height: 14px;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        commands: "M 2 7.5 L 5.5 11 L 12 3.5";
+        stroke: Look.good;
+        stroke-width: 1.8px;
+    }
+    if !root.icon: Text {
         text: root.done ? "Copied" : "Copy";
         color: touch.has-hover || root.done ? Look.text : Look.dim;
         font-size: Look.small;
@@ -361,6 +373,8 @@ component Block inherits Rectangle {
                 horizontal-stretch: 1;
                 link-clicked(url) => { root.link(url); }
             }
+            // Room for the button of the quote.
+            if r.quote: Rectangle { width: 24px; }
         }
         if r.kind == RowKind.heading: Styled {
             text: r.styled;
@@ -388,6 +402,12 @@ component Block inherits Rectangle {
         font-size: Look.tiny;
         horizontal-alignment: center;
         vertical-alignment: center;
+    }
+    if r.can-take: CopyButton {
+        icon: true;
+        x: root.left + root.column - self.width - (root.inset > 0px ? 13px : 0px);
+        y: root.above + root.line-at;
+        copy => { root.copy(false); }
     }
     if r.first: CopyButton {
         icon: true;
