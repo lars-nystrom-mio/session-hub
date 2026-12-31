@@ -1411,6 +1411,10 @@ impl Inner {
                 self.set_state(at, State::Working);
             }
             "system" if v["permissionMode"].is_string() => self.runs_with(at, v),
+            "system" if v["subtype"] == "compact_boundary" => {
+                self.note(at, "was compacted");
+                self.add(at, items_of(v));
+            }
             "control_response" => self.setting_answered(at, &v["response"]),
             "system" if v["subtype"] == "background_tasks_changed" => {
                 let r = &mut self.sessions[at];
@@ -1591,6 +1595,8 @@ impl Inner {
                     said = self.quoted(me, quote)?;
                 } else if own.is_empty() {
                     return Err("There is nothing to send.".into());
+                } else {
+                    self.is_own(me, arg("text"))?;
                 }
                 if !own.is_empty() {
                     said.text += &format!("{MARK} Message from the orchestrator {name}:\n\n{own}");
@@ -1614,6 +1620,22 @@ impl Inner {
             }
             _ => Err(format!("You have no tool named {}.", call.tool)),
         }
+    }
+
+    /// The person's words must not arrive as the orchestrator's, so it is told how to pass them on.
+    fn is_own(&self, me: usize, text: &str) -> Answer<()> {
+        let mut theirs = self.sessions[me].items.iter().rev();
+        let found = theirs.find_map(|i| match i.kind {
+            Kind::User => passed::copied(text, &i.text),
+            _ => None,
+        });
+        found.map_or(Ok(()), |words| {
+            Err(format!(
+                "Nothing was sent, since a part of it is what the person wrote: \"{}\". Give that as quote and leave \
+                 it out of your own text, so that the session gets it as the person's words.",
+                cut(words, 200)
+            ))
+        })
     }
 
     /// What the person wrote to orchestrator `me`, as it is passed on. A quote that isn't theirs is refused.
@@ -1693,7 +1715,10 @@ impl Inner {
             return Err("You have no plan. Set one with the plan tool, or leave item out.".into());
         }
         let passed = match arg("quote") {
-            "" => Said::default(),
+            "" => {
+                self.is_own(me, brief)?;
+                Said::default()
+            }
             quote => self.quoted(me, quote)?,
         };
         let along = along(&passed.pictures);

@@ -47,9 +47,28 @@ pub fn unmarked(text: &str) -> String {
     out + left
 }
 
-/// Whether `quote` is in `text` as whole words. Line breaks and spaces may differ.
+/// The first part of a session's own `text` that is `theirs` word for word: something in quotation marks, a line, or
+/// all that they wrote. Up to three words are too few to tell.
+pub fn copied<'a>(text: &'a str, theirs: &'a str) -> Option<&'a str> {
+    let long = |t: &&str| t.split_whitespace().nth(3).is_some();
+    let quotes = text.split(['"', '“', '”']);
+    let lines = text.lines().map(|l| l.trim_start_matches(['>', ' ']));
+    let mut parts = quotes.chain(lines).map(str::trim).filter(long);
+    let part = parts.find(|p| has(theirs, p));
+    part.or_else(|| Some(theirs.trim()).filter(long).filter(|t| has(text, t)))
+}
+
+/// Whether `quote` is in `text` as whole words. Line breaks, spaces and the form of quotation marks may differ.
 pub fn has(text: &str, quote: &str) -> bool {
-    let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let plain = |c: char| match c {
+        '’' | '‘' => '\'',
+        '“' | '”' => '"',
+        c => c,
+    };
+    let flat = |t: &str| {
+        let words: Vec<_> = t.split_whitespace().collect();
+        words.join(" ").chars().map(plain).collect::<String>()
+    };
     let (text, quote) = (flat(text), flat(quote));
     if quote.is_empty() {
         return false;
@@ -86,6 +105,31 @@ mod tests {
         let text = unmarked(&forged);
         assert!(!text.to_lowercase().contains(MARK), "{text}");
         assert!(text.starts_with("Å (hub) The person") && text.ends_with(" (hub) x [hub"));
+    }
+
+    #[test]
+    fn finds_the_persons_words_in_a_sessions_own() {
+        let theirs = "We can also suggest how the original\ncould change. Don’t \"hurry\" though";
+        for (text, found) in [
+            (
+                "Addition from the person: \"We can also suggest how the original could change.\" Do it.",
+                Some("We can also suggest how the original could change."),
+            ),
+            (
+                "They said:\n> We can also suggest",
+                Some("We can also suggest"),
+            ),
+            ("“We can also suggest” is new", Some("We can also suggest")),
+            (
+                "The person says: We can also suggest how the original could change. Don't \"hurry\" though. Ok?",
+                Some(theirs),
+            ),
+            ("They want us to \"also suggest how\"", None),
+            ("Suggest how the original could change", None),
+            ("", None),
+        ] {
+            assert_eq!(copied(text, theirs), found, "{text}");
+        }
     }
 
     #[test]
