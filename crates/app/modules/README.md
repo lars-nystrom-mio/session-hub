@@ -15,7 +15,7 @@ Copy `example` to `own` and build as usual, with `update.cmd` or `cargo build`. 
 The app needs three files in the folder. The rest is up to you.
 
 - **`mod.rs`** has `pub fn all(app: &App, data: &Path, is_on: &dyn Fn(&str) -> bool) -> Vec<Box<dyn Module>>`, which starts every module whose name `is_on`. `data` is the app's own folder, `%LOCALAPPDATA%\SessionHub`, for a small file of the module's own.
-- **`globals.slint`** exports the globals that the Rust code sets, such as `Example`. It can be empty. The names are shared with the app, so `Look`, `Lights` and `Slots` are taken.
+- **`globals.slint`** exports the globals that the Rust code sets, such as `Example`. It can be empty. The names are shared with the app, so `Look`, `Lights`, `RowHeight` and `Slots` are taken.
 - **`slots.slint`** exports two components, also when they draw nothing:
   - `Mark`, with `in property <string> session` and `in property <color> light`, is what stands beside a session. Its place is 46 by 52 pixels. It is used when a module's `draws_marks` returns true.
   - `Side` is at the bottom of the list. It must set its `height`, 0 when it has nothing to show. More than 120 pixels is cut off.
@@ -47,6 +47,20 @@ Timer { interval: 1s; running: Slots.in-front; triggered => { … } }
 ```
 
 Let what stands still rest in a pose that is still true, whatever step it stopped at: the example's light is lit, and an animal that sleeps still looks asleep. What happens to the sessions should show at once also then. The app tells of a change as it comes, so nothing has to look for it. Don't ask Slint yourself, since that takes its private API, which may change in any version.
+
+## What it can use
+
+| What | From | What it is |
+| --- | --- | --- |
+| `Module`, `Happening` | `crate::modules` | See above. |
+| `Session` and what is in it | `hub_core::session` | What a `Happening` brings. |
+| `waits(session)` | `crate::modules` | What the session waits for the person with, the oldest first: an id, and since when in seconds since 1970, or 0 if the hub doesn't say. The rules are those of "Needs you", except that this also has what the sessions of an orchestrator that is put away wait for. It doesn't tell what is asked. |
+| `App` | `crate` | To reach the module's own globals, with `app.global::<Example>()`. |
+| `Slots.in-front` | `ui/modules.slint` | The window is active and not minimized. |
+| `Slots.rows-height` | `ui/modules.slint` | How high all rows of the list are together, also those out of view. One that is being renamed counts as usual. `Side` shares the column with them, and its height can depend on this. |
+| `Look.warn`, `Look.bad`, `Look.side`, `Look.tiny` | `ui/look.slint` | The color of a session that needs the person and of one that an error stopped, the list's background, and the smallest text. |
+
+Keep to these. The example uses them, so CI stops a change that would break them. Anything else in the app can be reached, but it may move at any time, and then `update.cmd` leaves your modules out.
 
 To look at it without the hub: `cargo run -- --samples`. The samples have their own data folder, `session-hub-samples` in the temporary folder, which may be missing.
 

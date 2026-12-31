@@ -1,18 +1,30 @@
 import { Example } from "globals.slint";
 import { Slots } from "../../ui/modules.slint";
+import { Look } from "../../ui/look.slint";
 
 // Beside each session, in a place of 46 by 52 pixels.
 export component Mark {
     in property <string> session;
     // The color that the dot would have.
     in property <color> light;
-    Rectangle { x: 26px; y: 11px; width: 15px; height: 15px; background: root.light; }
+    // One that needs the person is larger, and one that an error stopped is hollow.
+    property <length> size: root.light == Look.warn ? 19px : 15px;
+    Rectangle {
+        x: 41px - root.size;
+        y: 11px;
+        width: root.size;
+        height: root.size;
+        background: root.light == Look.bad ? Look.side : root.light;
+        border-width: 2px;
+        border-color: root.light;
+    }
 }
 
 // At the bottom of the list. It takes the room that its height says, up to 120 pixels.
 export component Side {
-    height: Example.line == "" ? 0px : 40px;
-    Text { x: 20px; text: Example.line; color: #9cc3ff; }
+    // The rows come first, so many of them leave less for this.
+    height: Example.line == "" ? 0px : Slots.rows-height > 400px ? 20px : 40px;
+    Text { x: 20px; text: Example.line; color: Example.waiting > 0 ? Look.warn : Look.dim; font-size: Look.tiny; }
 
     // It blinks while the window is in front, and otherwise it is lit.
     property <bool> dark;
@@ -25,6 +37,6 @@ export component Side {
         x: 8px;
         width: 6px;
         height: 6px;
-        background: root.dark && Slots.in-front ? transparent : #9cc3ff;
+        background: root.dark && Slots.in-front ? Look.side : #9cc3ff;
     }
 }

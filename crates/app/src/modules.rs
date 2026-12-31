@@ -2,12 +2,13 @@
 //! how to write one, and what it can't do.
 //!
 //! Everything here runs on the window's own thread.
-use crate::{App, Slots, built_in};
+use crate::{App, RowHeight, Slots, built_in};
 use hub::client::Event;
+use hub_core::asked::asked_by;
 use hub_core::session::{Reported, Session, Update};
 use hub_core::wire::{Answer, Request};
 use slint::private_unstable_api::re_exports::WindowInner;
-use slint::{ComponentHandle, Weak};
+use slint::{ComponentHandle, Model, ModelExt, Weak};
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -48,6 +49,16 @@ pub trait Module {
     }
 }
 
+/// What the session waits for the person with, the oldest first: an id for each, and when it was asked, in seconds since 1970.
+/// That is 0 when an older hub doesn't say. The rules are those of "Needs you". Only the window knows, though, whether an
+/// orchestrator is put away, and then it leaves out what its sessions wait for.
+#[allow(dead_code)] // without modules nobody asks
+pub fn waits(session: &Session) -> Vec<(String, u64)> {
+    let all = asked_by(session).into_iter();
+    all.map(|a| (a.id(session), a.since() / 1_000_000))
+        .collect()
+}
+
 /// What to tell, kept until the window has had its turn.
 #[derive(Debug, PartialEq)]
 pub enum News {
@@ -78,6 +89,7 @@ pub fn open(app: &App, data: &Path) {
     let off = switched_off(data);
     let is_on = |name: &str| !off.iter().any(|o| o == name);
     answer_in_front(app);
+    answer_rows_height(app);
     let all = catch_unwind(AssertUnwindSafe(|| built_in::all(app, data, &is_on)));
     HOST.with_borrow_mut(|h| {
         h.app = app.as_weak();
@@ -99,6 +111,22 @@ fn answer_in_front(app: &App) {
             let window = app.window();
             WindowInner::from_pub(window).active() && !window.is_minimized()
         })
+    });
+}
+
+/// For `Slots.rows-height`. Slint asks again when a row has come, gone or changed, since the rows are read the way that a
+/// property is, and only if something uses the answer.
+fn answer_rows_height(app: &App) {
+    let weak = app.as_weak();
+    app.global::<Slots>().on_ask_rows_height(move || {
+        let Some(app) = weak.upgrade() else {
+            return 0.0;
+        };
+        let rows = app.get_sessions();
+        rows.model_tracker().track_row_count_changes();
+        let all = (0..rows.row_count()).filter_map(|i| rows.row_data_tracked(i));
+        let height = app.global::<RowHeight>();
+        all.map(|r| height.invoke_of(r)).sum()
     });
 }
 
@@ -263,7 +291,9 @@ pub fn without_screen() -> (App, impl Fn(u64)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SessionRow;
     use hub_core::session::{Need, State};
+    use slint::VecModel;
     use slint::platform::WindowEvent::WindowActiveChanged;
     use std::rc::Rc;
 
@@ -533,5 +563,51 @@ mod tests {
         assert!(in_front());
         window.dispatch_event(WindowActiveChanged(false));
         assert!(!in_front());
+    }
+
+    #[test]
+    fn the_height_of_the_rows_follows_them() {
+        let row = |child, heading| SessionRow {
+            child,
+            heading,
+            ..SessionRow::default()
+        };
+        let (app, _) = without_screen();
+        let height = || app.global::<Slots>().get_rows_height();
+        assert_eq!(height(), 0.0);
+        let rows = Rc::new(VecModel::from(vec![row(false, false), row(true, false)]));
+        app.set_sessions(rows.clone().into());
+        assert_eq!(height(), 65.0 + 52.0);
+        rows.push(row(true, true));
+        assert_eq!(height(), 65.0 + 52.0 + 37.0);
+        rows.set_row_data(1, row(true, true));
+        assert_eq!(height(), 65.0 + 37.0 + 37.0);
+        rows.remove(0);
+        assert_eq!(height(), 37.0 + 37.0);
+        app.set_sessions(Rc::new(VecModel::default()).into());
+        assert_eq!(height(), 0.0);
+    }
+
+    #[test]
+    fn what_a_session_waits_for() {
+        let mut a = session("a");
+        assert_eq!(waits(&a), []);
+        let need = |id: &str, asked| Need {
+            id: id.into(),
+            tool: "Bash".into(),
+            input: serde_json::Value::Null,
+            asked,
+        };
+        a.needs = vec![need("new", 1_800_000_060_000_000), need("old", 0)];
+        a.reported = Some(Reported {
+            kind: "IN_REVIEW".into(),
+            at: 1_800_000_000,
+            ..Reported::default()
+        });
+        let all = waits(&a);
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert_eq!(all[0], ("old".into(), 0));
+        assert_eq!(all[1].1, 1_800_000_000);
+        assert_eq!(all[2], ("new".into(), 1_800_000_060));
     }
 }

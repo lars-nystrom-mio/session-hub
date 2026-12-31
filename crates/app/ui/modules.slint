@@ -8,4 +8,9 @@ export global Slots {
     out property <bool> in-front: root.ask-in-front();
     // For src/modules.rs, which answers it.
     pure callback ask-in-front() -> bool;
+
+    // How high all rows of the list are together, also those out of view. It comes from the rows and not from the layout,
+    // so the height of Side can depend on it.
+    out property <length> rows-height: root.ask-rows-height();
+    pure callback ask-rows-height() -> length;
 }

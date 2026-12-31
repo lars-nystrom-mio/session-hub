@@ -31,6 +31,13 @@ export global Lights {
     }
 }
 
+// Also for Slots.rows-height, which adds them up. A row that is being renamed counts as if it wasn't.
+export global RowHeight {
+    pure public function of(s: SessionRow) -> length {
+        s.child && s.heading ? 37px : s.child ? 52px : 65px
+    }
+}
+
 export component Dot inherits Rectangle {
     in property <Light> light;
     in property <bool> held;
@@ -80,7 +87,7 @@ component Row inherits Rectangle {
     callback rename();
     callback keep-name();
     property <bool> has-menu: !s.child && !s.heading && !s.busy && !root.renaming;
-    height: s.child && s.heading ? 37px : s.child ? 52px : root.renaming ? 11px + edit.preferred-height : 65px;
+    height: root.renaming && !s.child ? 11px + edit.preferred-height : RowHeight.of(s);
     accessible-role: button;
     accessible-label: s.name + ", " + s.about;
     accessible-action-default => { if (s.heading) { root.fold(); } else if (!s.archived) { root.choose(); } }
