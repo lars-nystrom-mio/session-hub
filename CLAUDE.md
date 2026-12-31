@@ -13,6 +13,7 @@ The README covers what this is and how to build it. Read `docs/architecture.md` 
 ## Structure
 
 - `crates/core` has no processes and no drawing, so it can be tested alone. `crates/hub` must not depend on Slint. `crates/app` keeps logic out of the `.slint` files.
+- `crates/app/modules/example` keeps the interface for modules alive, and CI builds it. When you change `modules.rs` or the slots in `list.slint`, change the example and `modules/README.md` too. `own` in the same folder is the owner's: leave it alone.
 - Add a dependency's version in the root `Cargo.toml`, and use `workspace = true` in the crate.
 - The app runs on Windows. Code for other systems is there so that it can be tested on Linux; keep it small.
 
@@ -22,6 +23,13 @@ The README covers what this is and how to build it. Read `docs/architecture.md` 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+```
+
+`cargo fmt` and the checks above don't cover the example module:
+
+```
+rustfmt --check --edition 2024 crates/app/modules/none/mod.rs crates/app/modules/example/mod.rs
+SESSION_HUB_MODULES=example cargo clippy -p session-hub --all-targets --locked -- -D warnings
 ```
 
 CI runs the same on Windows. From Linux, `cargo clippy --target x86_64-pc-windows-msvc` checks the Windows-only code without linking.

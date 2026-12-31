@@ -86,7 +86,8 @@ impl Window {
                 }
                 Event::Update(Update::Live { more, .. }) => self.live += more,
                 Event::Update(
-                    Update::Commands { .. }
+                    Update::All
+                    | Update::Commands { .. }
                     | Update::Account { .. }
                     | Update::Settings { .. }
                     | Update::Ending,
@@ -145,6 +146,9 @@ fn a_window_can_close_and_reopen_in_the_middle_of_a_turn() {
     let mut second = Window::open(&folder, Timing::default());
     second.until("there", |w, _| w.state.is_some());
     assert_eq!(second.state, Some(State::Working));
+    second.until("told that it was all", |_, e| {
+        matches!(e, Event::Update(Update::All))
+    });
     // It has the text so far, and the rest follows without a gap.
     assert!(second.live.starts_with("word word"), "{}", second.live);
     second.until("done", |w, _| w.state == Some(State::Idle));
