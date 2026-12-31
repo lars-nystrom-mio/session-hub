@@ -1,6 +1,7 @@
 // The conversation of one session. Rust makes the rows (rows.rs), and only for the part in view.
 import { ListView } from "std-widgets.slint";
 import { Look, Chevron } from "look.slint";
+import { Pictures } from "pictures.slint";
 
 export enum RowKind { person, note, text, heading, code, change, table, rule, fold, end }
 export enum Tone {
@@ -21,6 +22,8 @@ export struct RowView {
     tone: Tone,
     styled: styled-text,
     text: string,
+    // The person's, made small.
+    pictures: [image],
     // A list item's bullet or number, a code block's language, how a fold went, or how the person's words came here.
     marker: string,
     indent: int,
@@ -254,6 +257,7 @@ component Block inherits Rectangle {
     callback toggle();
     callback link(string);
     callback go-to(string);
+    callback open-picture(int);
     // The whole answer or message, or only this block.
     callback copy(whole: bool);
     property <bool> box: r.kind == RowKind.code || r.kind == RowKind.change;
@@ -294,7 +298,20 @@ component Block inherits Rectangle {
                 overflow: elide;
             }
         }
-        if r.kind == RowKind.person: Rectangle {
+        if r.pictures.length > 0: Rectangle {
+            height: pictures.height + (r.text == "" ? 0px : 8px);
+            pictures := Pictures {
+                x: 0px;
+                y: 0px;
+                width: root.column;
+                pictures: r.pictures;
+                alone-larger: true;
+                to-the-right: true;
+                open(n) => { root.open-picture(n); }
+            }
+        }
+        // The text is also in `text`, to tell whether there is any.
+        if r.kind == RowKind.person && r.text != "": Rectangle {
             height: bubble-text.preferred-height + 23px;
             Rectangle {
                 x: parent.width - self.width;
@@ -413,6 +430,7 @@ export component Conversation inherits Rectangle {
     callback link(string);
     // Show one of the orchestrator's sessions, by name.
     callback go-to(string);
+    callback open-picture(row: int, picture: int);
     // The full text of a row, or of the whole answer it begins.
     callback text-to-copy(int, whole: bool) -> string;
 
@@ -450,6 +468,7 @@ export component Conversation inherits Rectangle {
             toggle => { root.toggle(i); settle.running = true; }
             link(url) => { root.link(url); }
             go-to(name) => { root.go-to(name); }
+            open-picture(n) => { root.open-picture(i, n); }
             copy(whole) => {
                 clipboard.text = root.text-to-copy(i, whole);
                 clipboard.select-all();

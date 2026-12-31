@@ -6,6 +6,7 @@ import { SettingsPage, SettingsView, Amount, Paragraph } from "settings.slint";
 import { PlanPanel, PlanRow, RailPart } from "plan.slint";
 import { Steps, StepView, StepLight } from "steps.slint";
 import { CommandMenu, Hit } from "menu.slint";
+import { Pictures } from "pictures.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
 export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph }
 
@@ -94,6 +95,7 @@ export component App inherits Window {
     callback toggle(int);
     callback link(string);
     callback go-to(string);
+    callback open-picture(row: int, picture: int);
     callback text-to-copy(int, bool) -> string;
     public function show-end() { conversation.show-end(); }
     public function grew() { conversation.grew(); }
@@ -126,6 +128,14 @@ export component App inherits Window {
     in property <string> problem;
     callback send(string);
     callback written(string);
+    // What goes along with the text, made small.
+    in property <[image]> pictures;
+    // One that was just pasted isn't ready yet.
+    in property <bool> pasting;
+    // Whether there was something else than text to paste.
+    callback paste() -> bool;
+    callback remove-picture(int);
+    callback open-pasted(int);
     changed draft => { root.written(root.draft); }
     in property <[Hit]> menu;
     in property <bool> menu-looking;
@@ -343,6 +353,7 @@ export component App inherits Window {
                                     toggle(i) => { root.toggle(i); }
                                     link(url) => { root.link(url); }
                                     go-to(name) => { root.go-to(name); }
+                                    open-picture(row, n) => { root.open-picture(row, n); }
                                     text-to-copy(i, whole) => { root.text-to-copy(i, whole) }
                                 }
                                 if root.need.id != "": HorizontalLayout {
@@ -401,10 +412,21 @@ export component App inherits Window {
                                 }
                                 composer := Rectangle {
                                     visible: !root.in-terminal;
-                                    height: root.in-terminal ? 0px : input.height + 17.6px;
-                                    input := Field {
+                                    height: root.in-terminal ? 0px : input.y + input.height + 17.6px;
+                                    pictures := Pictures {
                                         x: middle.left;
                                         y: 0px;
+                                        width: input.width;
+                                        pictures: root.pictures;
+                                        cell-width: 97px;
+                                        cell-height: 66px;
+                                        removable: true;
+                                        open(n) => { root.open-pasted(n); }
+                                        remove(n) => { root.remove-picture(n); input.focus(); }
+                                    }
+                                    input := Field {
+                                        x: middle.left;
+                                        y: root.pictures.length > 0 ? pictures.height + 8px : 0px;
                                         width: middle.wide - send.width - 9px;
                                         // Grows with the text, up to a point.
                                         height: clamp(self.wanted, 69px, 290px);
@@ -412,6 +434,7 @@ export component App inherits Window {
                                         enabled: !root.in-terminal;
                                         text <=> root.draft;
                                         placeholder: root.orchestrator ? "Write to the orchestrator" : "Write to this session";
+                                        paste-other => { root.paste() }
                                         key-pressed(e) => {
                                             if (menu.key(e, self.text) == EventResult.accept) {
                                                 return accept;
@@ -429,9 +452,9 @@ export component App inherits Window {
                                     }
                                     send := Button {
                                         x: input.x + input.width + 9px;
-                                        y: input.height - self.height;
+                                        y: input.y + input.height - self.height;
                                         width: self.min-width;
-                                        text: root.sending ? "Sending" : "Send";
+                                        text: root.sending ? "Sending" : root.pasting ? "Adding" : "Send";
                                         primary: true;
                                         enabled: !root.sending && !root.in-terminal;
                                         clicked => { root.send(root.draft); }

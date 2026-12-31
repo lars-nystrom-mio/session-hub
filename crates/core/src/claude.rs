@@ -1,4 +1,5 @@
 //! Finding Claude Code and the transcripts it writes.
+use crate::conversation::said_in;
 use crate::paths::home;
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
@@ -44,7 +45,7 @@ pub fn transcript_in(projects: &Path, session: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Every message that Claude has been given in a transcript, word for word. One that only waited in line isn't there.
+/// The text of every message that Claude has been given in a transcript, word for word. One that only waited in line isn't there.
 pub fn messages_given(transcript: &Path) -> std::io::Result<Vec<String>> {
     let lines = BufReader::new(std::fs::File::open(transcript)?).split(b'\n');
     let lines = lines.map_while(Result::ok);
@@ -56,7 +57,7 @@ pub fn messages_given(transcript: &Path) -> std::io::Result<Vec<String>> {
             "attachment" => &v["attachment"]["prompt"],
             _ => return None,
         };
-        text.as_str().map(Into::into)
+        said_in(text)
     });
     Ok(given.collect())
 }
@@ -74,11 +75,14 @@ mod tests {
             r#"{"type":"user","message":{"role":"user","content":"first"}}"#,
             r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"x"}]}}"#,
             r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"in between"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"image"},{"type":"text","text":"look"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"image"}]}}"#,
             r#"{"type":"queue-operation","operation":"enqueue","content":"waited"}"#,
             r#"{"type":"user","mess"#,
         ];
         std::fs::write(&file, lines.join("\n")).unwrap();
-        assert_eq!(messages_given(&file).unwrap(), ["first", "in between"]);
+        let given = messages_given(&file).unwrap();
+        assert_eq!(given, ["first", "in between", "look", ""]);
         std::fs::remove_file(file).unwrap();
     }
 }

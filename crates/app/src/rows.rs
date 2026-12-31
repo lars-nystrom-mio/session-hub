@@ -2,7 +2,7 @@
 use crate::color::colored;
 use crate::feed::{Answered, Change, Feed, Fold, Part, Row, Steps};
 use crate::markdown::Block;
-use crate::{Cell, Line, RowKind, RowView, TableRow, Tone, Went, clock, words};
+use crate::{Cell, Line, RowKind, RowView, TableRow, Tone, Went, clock, pictures, words};
 use hub_core::conversation::{Item, Kind};
 use hub_core::passed;
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, StyledText, VecModel};
@@ -49,6 +49,13 @@ impl Conversation {
     /// Open or close the fold in this row.
     pub fn toggle(&self, row: usize) {
         self.change(|f| f.toggle(row));
+    }
+
+    /// The name of one of the pictures in this row.
+    pub fn picture(&self, row: usize, n: usize) -> Option<String> {
+        let feed = self.feed.borrow();
+        let item = feed.item(feed.rows().get(row)?.item)?;
+        item.pictures.get(n).cloned()
     }
 
     pub fn text_to_copy(&self, row: usize, whole: bool) -> String {
@@ -153,8 +160,12 @@ fn person_view(feed: &Feed, item: usize, text: &str) -> RowView {
     let passed = passed::unwrap(text);
     let calls = feed.passed_on(item).iter().filter_map(|c| feed.item(*c));
     let went = calls.map(|c| words::of_passing(&c.title, &c.text));
+    let words = shortened(passed.map_or(text, |(words, _)| words));
+    let own = feed.item(item).map_or(&[][..], |i| &i.pictures);
     RowView {
-        styled: StyledText::from_plain_text(&shortened(passed.map_or(text, |(words, _)| words))),
+        styled: StyledText::from_plain_text(&words),
+        text: words.as_ref().into(),
+        pictures: model(own.iter().map(|p| pictures::load_small(p))),
         marker: passed
             .map_or(String::new(), |(_, after)| words::of_passed(after))
             .into(),

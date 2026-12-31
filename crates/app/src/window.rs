@@ -5,8 +5,10 @@
 use crate::kept::Kept;
 use crate::menu::Menu;
 use crate::needs::{Ask as Asked, Questions, asked_by};
+use crate::pictures;
 use crate::plan::{self, Row, Worker};
 use crate::rows::Conversation;
+use crate::samples;
 use crate::steps::{self, Shown};
 use crate::{
     App, Light, NeedView, SessionRow, SettingsView, Setup as SetupView, link, needs, settings,
@@ -52,6 +54,10 @@ pub struct Window {
     selected: String,
     /// What the person has written but not sent, by session.
     drafts: HashMap<String, String>,
+    /// Pictures that aren't sent yet are in `kept`. This is how many are still being read, by session.
+    pasting: HashMap<String, usize>,
+    /// The person has pressed Enter in this session while a picture was being read.
+    send_when_pasted: Option<String>,
     /// Runs out when nothing has been written for a while.
     to_save: slint::Timer,
     /// What the person has folded or opened in the list. Orchestrators are open from the start, while `PUT_AWAY` and
@@ -102,6 +108,8 @@ impl Window {
             entries: vec![],
             selected: String::new(),
             drafts: kept.drafts.clone(),
+            pasting: HashMap::new(),
+            send_when_pasted: None,
             to_save: slint::Timer::default(),
             turned: HashSet::new(),
             list,
@@ -169,6 +177,21 @@ impl Window {
                 let session = id.into();
                 w.request(Request::PutAway { session, away }, Window::done);
             });
+        });
+        app.on_paste(|| with(Window::paste));
+        app.on_remove_picture(|n| with(|w| w.remove_picture(n as usize)));
+        app.on_open_pasted(|n| {
+            with(|w| {
+                let pasted = w.kept.pictures.get(&w.selected);
+                if let Some(name) = pasted.and_then(|p| p.get(n as usize)) {
+                    link::open_picture(name);
+                }
+            });
+        });
+        app.on_open_picture(|row, n| {
+            if let Some(name) = with(|w| w.shown().picture(row as usize, n as usize)) {
+                link::open_picture(&name);
+            }
         });
         app.on_written(|_| {
             with(|w| {
@@ -359,6 +382,8 @@ impl Window {
             self.drafts.insert(left, app.get_draft().into());
             app.set_draft(self.drafts.remove(&id).unwrap_or_default().into());
             app.set_problem("".into());
+            self.send_when_pasted = None;
+            self.show_pictures();
         }
         app.set_selected(id.into());
         app.set_rows(self.entries[at].conversation.clone().into());
@@ -381,6 +406,27 @@ impl Window {
             "needs" => app.set_needs_open(true),
             "new" => self.begin_new(),
             "settings" => self.open_settings(),
+            "pictures" => {
+                let all = samples::pictures();
+                let said = |text: &str, pictures: &[String]| Item {
+                    pictures: pictures.to_vec(),
+                    ..Item::new(Kind::User, "", text)
+                };
+                let items = vec![
+                    said("The badge is red for a run that is still going.", &all[1..]),
+                    Item::new(
+                        Kind::Assistant,
+                        "",
+                        "That is #98. I add your picture to it.",
+                    ),
+                    said("", &all),
+                ];
+                self.shown().add(items);
+                app.invoke_show_end();
+                self.kept.pictures.insert(self.selected.clone(), all);
+                app.set_draft("And here it is in the list".into());
+                self.show_pictures();
+            }
             // The last one first, since opening moves what is below.
             "fold-open" => {
                 [3, 1].iter().for_each(|row| self.shown().toggle(*row));
@@ -873,11 +919,17 @@ impl Window {
 
     /// The text stays in the box until the hub has it.
     fn send(&mut self, text: &str) {
-        if text.trim().is_empty() || self.find(&self.selected).is_none() {
+        let app = self.app.unwrap();
+        if app.get_sending() || self.find(&self.selected).is_none() {
             return;
         }
-        let app = self.app.unwrap();
-        if app.get_sending() {
+        if self.pasting.contains_key(&self.selected) {
+            self.send_when_pasted = Some(self.selected.clone());
+            return;
+        }
+        let pictures = self.kept.pictures.get(&self.selected);
+        let pictures = pictures.cloned().unwrap_or_default();
+        if text.trim().is_empty() && pictures.is_empty() {
             return;
         }
         app.set_sending(true);
@@ -886,11 +938,77 @@ impl Window {
         let request = Request::Send {
             session: session.clone(),
             text: text.clone(),
+            pictures: pictures.clone(),
         };
-        self.request(request, move |w, outcome| w.sent(&session, &text, outcome));
+        self.request(request, move |w, outcome| {
+            w.sent(&session, &text, &pictures, outcome);
+        });
     }
 
-    fn sent(&mut self, session: &str, text: &str, outcome: Outcome) {
+    /// Take a picture from the clipboard. False when there is text, or nothing that can be a picture.
+    fn paste(&mut self) -> bool {
+        let Some(found) = pictures::on_clipboard() else {
+            return false;
+        };
+        let app = self.app.unwrap();
+        let session = self.selected.clone();
+        *self.pasting.entry(session.clone()).or_default() += 1;
+        app.set_pasting(true);
+        app.set_problem("".into());
+        // A large one takes a moment to read and pack.
+        std::thread::spawn(move || {
+            let saved = found.save();
+            later(move |w| w.pasted(&session, saved));
+        });
+        true
+    }
+
+    fn pasted(&mut self, session: &str, (names, problem): (Vec<String>, Option<String>)) {
+        if let Some(n) = self.pasting.get_mut(session) {
+            *n -= 1;
+            if *n == 0 {
+                self.pasting.remove(session);
+            }
+        }
+        let all = self.kept.pictures.entry(session.into()).or_default();
+        all.extend(names);
+        self.save();
+        if self.selected == session {
+            self.show_pictures();
+        }
+        let failed = problem.is_some();
+        if let Some(problem) = problem {
+            self.done(Err(problem));
+        }
+        let waits = self.send_when_pasted.as_deref() == Some(session);
+        if waits && !self.pasting.contains_key(session) {
+            self.send_when_pasted = None;
+            // Without the picture the message may make no sense.
+            if !failed {
+                self.send(&self.app.unwrap().get_draft());
+            }
+        }
+    }
+
+    fn remove_picture(&mut self, n: usize) {
+        let all = self.kept.pictures.entry(self.selected.clone()).or_default();
+        // While it is being sent, the hub may have it already.
+        if n < all.len() && !self.app.unwrap().get_sending() {
+            pictures::delete(&all.remove(n));
+        }
+        self.save();
+        self.show_pictures();
+    }
+
+    fn show_pictures(&self) {
+        let app = self.app.unwrap();
+        let all = self.kept.pictures.get(&self.selected);
+        let all = all.into_iter().flatten().map(|p| pictures::load_small(p));
+        app.set_pictures(ModelRc::new(VecModel::from_iter(all)));
+        app.set_pasting(self.pasting.contains_key(&self.selected));
+    }
+
+    fn sent(&mut self, session: &str, text: &str, pictures: &[String], outcome: Outcome) {
         let app = self.app.unwrap();
         app.set_sending(false);
         let here = self.selected == session;
@@ -902,7 +1020,10 @@ impl Window {
             });
             return;
         }
-        // More may have been written since.
+        // More may have been pasted or written since.
+        if let Some(left) = self.kept.pictures.get_mut(session) {
+            left.retain(|p| !pictures.contains(p));
+        }
         let rest = |now: &str| {
             now.strip_prefix(text)
                 .unwrap_or(now)
@@ -910,11 +1031,13 @@ impl Window {
                 .to_string()
         };
         if here {
+            self.show_pictures();
             app.set_draft(rest(&app.get_draft()).into());
             app.invoke_show_end();
         } else if let Some(draft) = self.drafts.get_mut(session) {
             *draft = rest(draft);
         }
+        self.save();
     }
 
     /// The commands that fit what is in the message box.
@@ -989,6 +1112,7 @@ impl Window {
         }
         drafts.retain(|_, text| !text.trim().is_empty());
         self.kept.drafts = drafts;
+        self.kept.pictures.retain(|_, all| !all.is_empty());
         self.kept.save(file);
     }
 

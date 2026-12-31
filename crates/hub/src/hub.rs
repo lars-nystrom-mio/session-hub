@@ -6,15 +6,17 @@ use crate::launch::Launch;
 use crate::log::Log;
 use crate::process::{Output, Process};
 use crate::roles::{MARK, for_the_person, instructions};
-use crate::store::{KINDS, Record, Report, Store, VERSION};
+use crate::store::{KINDS, Message as Said, Record, Report, Store, VERSION};
 use crate::terminal::is_open;
 use crate::tools::{Call, Desk, Tools, settings};
 use crate::worktree::{Worktree, make, name_for, remove_if_merged};
+use base64::prelude::*;
 use hub_core::account::{Account, api_key};
 use hub_core::claude::{claude_path, messages_given, projects_dir, transcript_in};
 use hub_core::commands::{Command, commands_of};
 use hub_core::conversation::{Item, Kind, items_of, read_transcript};
 use hub_core::passed;
+use hub_core::pictures;
 use hub_core::plan::{Plan, Start};
 use hub_core::session::{Mode, Need, Reported, Role, Session, Setup, State, Update};
 use hub_core::settings::Settings;
@@ -231,7 +233,7 @@ struct Run {
     /// The number of the last process.
     number: u64,
     /// Messages for the next process. They are the last of the record's `unanswered`.
-    waiting: Vec<String>,
+    waiting: Vec<Said>,
     /// The last hub ended in the middle of a turn, and the next process goes on with it.
     cut_off: bool,
     /// Starts whatever the limit says: the person wrote to it, or it is an orchestrator.
@@ -492,11 +494,25 @@ impl Inner {
     fn ask(&mut self, request: Request) -> Outcome {
         match request {
             Request::Create(new) => return self.create(new).map(Some),
-            Request::Send { session, text } => {
+            Request::Send {
+                session,
+                text,
+                pictures,
+            } => {
                 let at = self.find(&session)?;
-                self.send(at, Kind::User, &text)?;
+                let folder = pictures::folder_in(&self.config.data);
+                let there = |p: &String| pictures::type_of(p).is_some() && folder.join(p).is_file();
+                if !pictures.iter().all(there) {
+                    return Err("A picture is gone. Remove it and paste it again.".into());
+                }
+                let mut direct = text.clone();
+                if !pictures.is_empty() {
+                    let with = pictures::count(pictures.len());
+                    direct = format!("{direct}\n({with})").trim_start().into();
+                }
+                self.send(at, Kind::User, Said { text, pictures })?;
                 if self.sessions[at].is_child() {
-                    self.sessions[at].record.direct.push(text);
+                    self.sessions[at].record.direct.push(direct);
                     self.save(at);
                 }
                 self.pass_on_reports(at);
@@ -659,7 +675,7 @@ impl Inner {
                 let mut given = transcript
                     .and_then(|t| messages_given(&t).ok())
                     .unwrap_or_default();
-                texts.retain(|text| {
+                texts.retain(|Said { text, .. }| {
                     // A command is written down in another form, and must not run twice.
                     if text.starts_with('/') {
                         return false;
@@ -675,16 +691,19 @@ impl Inner {
         texts.extend(waiting);
         // It may have been stopped before it got its brief.
         let brief = &self.sessions[at].record.brief;
-        if known == Some(false) && !brief.is_empty() && !texts.iter().any(|t| t.ends_with(brief)) {
+        if known == Some(false)
+            && !brief.is_empty()
+            && !texts.iter().any(|t| t.text.ends_with(brief))
+        {
             texts.insert(0, self.brief_for(at));
         }
-        texts.iter().for_each(|t| self.sessions[at].say(t));
+        texts.iter().for_each(|t| self.say(at, t));
         if self.sessions[at].record.session.needs.is_empty() {
             self.set_state(at, State::Working);
         }
     }
 
-    fn brief_for(&self, at: usize) -> String {
+    fn brief_for(&self, at: usize) -> Said {
         let record = &self.sessions[at].record;
         let parent = record
             .session
@@ -692,10 +711,39 @@ impl Inner {
             .as_ref()
             .and_then(|p| self.find(p).ok());
         let from = parent.map_or("", |p| &self.sessions[p].record.session.name);
-        format!(
-            "{}{MARK} Brief from the orchestrator {from}:\n\n{}",
-            record.passed, record.brief
-        )
+        let Said { text, pictures } = &record.passed;
+        Said {
+            text: format!(
+                "{text}{MARK} Brief from the orchestrator {from}:\n\n{}",
+                record.brief
+            ),
+            pictures: pictures.clone(),
+        }
+    }
+
+    /// Give a session's process a message. The files are read here, so that no picture stays in memory.
+    fn say(&mut self, at: usize, said: &Said) {
+        let mut content = vec![];
+        for p in &said.pictures {
+            let file = pictures::folder_in(&self.config.data).join(p);
+            match (pictures::type_of(p), std::fs::read(file)) {
+                (Some(kind), Ok(bytes)) => content.push(json!({"type":"image","source":
+                    {"type":"base64","media_type":kind,"data":BASE64_STANDARD.encode(bytes)}})),
+                _ => self.note(at, "did not get a picture, since its file is gone"),
+            }
+        }
+        let content = match content.is_empty() {
+            true => json!(said.text),
+            false => {
+                // The text comes last, where Claude Code looks for a command.
+                if !said.text.is_empty() {
+                    content.push(json!({"type":"text","text":said.text}));
+                }
+                json!(content)
+            }
+        };
+        self.sessions[at]
+            .write(&json!({"type":"user","message":{"role":"user","content":content}}));
     }
 
     fn projects(&self) -> PathBuf {
@@ -772,7 +820,7 @@ impl Inner {
             },
             worktree: None,
             brief: new.brief,
-            passed: String::new(),
+            passed: Said::default(),
             owes: false,
             direct: vec![],
             reports: vec![],
@@ -791,11 +839,12 @@ impl Inner {
     }
 
     /// From the person, or passed on by the hub when `kind` is a report.
-    fn send(&mut self, at: usize, kind: Kind, text: &str) -> Answer<()> {
+    fn send(&mut self, at: usize, kind: Kind, said: impl Into<Said>) -> Answer<()> {
+        let said: Said = said.into();
         if self.quitting {
             return Err("The hub is ending.".into());
         }
-        if text.trim().is_empty() {
+        if said.text.trim().is_empty() && said.pictures.is_empty() {
             return Err("There is nothing to send.".into());
         }
         if self.sessions[at].record.session.state == State::Terminal {
@@ -820,10 +869,14 @@ impl Inner {
         {
             gate.heard = true;
         }
-        record.unanswered.push(text.into());
-        self.sessions[at].waiting.push(text.into());
+        record.unanswered.push(said.clone());
+        self.sessions[at].waiting.push(said.clone());
         self.save(at);
-        self.add(at, vec![Item::new(kind, "", text)]);
+        let item = Item {
+            pictures: said.pictures,
+            ..Item::new(kind, "", said.text)
+        };
+        self.add(at, vec![item]);
         if running || known.is_some() {
             self.hand_over(at, known);
         } else {
@@ -861,7 +914,7 @@ impl Inner {
         for (question, answer) in gate.questions.iter().zip(answers) {
             text += &format!("\n\n{question}\n{}", answer.trim());
         }
-        self.send(at, Kind::User, &text)?;
+        self.send(at, Kind::User, text)?;
         if let Some(plan) = &mut self.sessions[at].record.session.plan {
             plan.gate = None;
         }
@@ -1533,26 +1586,28 @@ impl Inner {
             (Role::Orchestrator, "message_session") => {
                 let at = self.child(me, arg("name"))?;
                 let (own, quote) = (passed::unmarked(arg("text")), arg("quote"));
-                let mut text = String::new();
+                let mut said = Said::default();
                 if !quote.is_empty() {
-                    text = self.quoted(me, quote)?;
+                    said = self.quoted(me, quote)?;
                 } else if own.is_empty() {
                     return Err("There is nothing to send.".into());
                 }
                 if !own.is_empty() {
-                    text += &format!("{MARK} Message from the orchestrator {name}:\n\n{own}");
+                    said.text += &format!("{MARK} Message from the orchestrator {name}:\n\n{own}");
                 }
-                self.send(at, Kind::Report, text.trim_end())?;
+                said.text.truncate(said.text.trim_end().len());
+                let along = along(&said.pictures);
+                self.send(at, Kind::Report, said)?;
                 self.sessions[at].record.owes = true;
                 self.save(at);
                 self.fill_slots();
                 if self.sessions[at].can_start() {
                     return Ok(format!(
-                        "It waits for its turn, since {} sessions run already. The session gets it by itself.",
+                        "It waits for its turn, since {} sessions run already. The session gets it by itself{along}.",
                         self.settings.sessions
                     ));
                 }
-                Ok("Sent.".into())
+                Ok(format!("Sent{along}."))
             }
             (Role::Delivery | Role::Exploration, "report") => {
                 self.report(me, arg("kind"), arg("summary"), arg("details"))
@@ -1562,7 +1617,7 @@ impl Inner {
     }
 
     /// What the person wrote to orchestrator `me`, as it is passed on. A quote that isn't theirs is refused.
-    fn quoted(&self, me: usize, quote: &str) -> Answer<String> {
+    fn quoted(&self, me: usize, quote: &str) -> Answer<Said> {
         let r = &self.sessions[me];
         let theirs = r.items.iter().rev().filter(|i| i.kind == Kind::User);
         let mut found = theirs.enumerate();
@@ -1584,7 +1639,10 @@ impl Inner {
             0 => 0,
             at => (now() / 1_000_000).saturating_sub(at) / 60,
         };
-        Ok(passed::wrap(&item.text, name, minutes, later, &part))
+        Ok(Said {
+            text: passed::wrap(&item.text, name, minutes, later, &part),
+            pictures: item.pictures.clone(),
+        })
     }
 
     fn start_child(&mut self, me: usize, role: Role, input: &Value) -> Answer<String> {
@@ -1635,9 +1693,10 @@ impl Inner {
             return Err("You have no plan. Set one with the plan tool, or leave item out.".into());
         }
         let passed = match arg("quote") {
-            "" => String::new(),
+            "" => Said::default(),
             quote => self.quoted(me, quote)?,
         };
+        let along = along(&passed.pictures);
         let folder = match folder {
             "" => mine.folder.clone(),
             f if PathBuf::from(f).is_absolute() => f.into(),
@@ -1678,18 +1737,17 @@ impl Inner {
         let record = &mut self.sessions[at].record;
         record.session.item = item.map(Into::into);
         (record.passed, record.owes) = (passed, true);
-        let text = self.brief_for(at);
-        self.send(at, Kind::Report, &text)?;
+        self.send(at, Kind::Report, self.brief_for(at))?;
         self.fill_slots();
         if self.sessions[at].can_start() {
             return Ok(format!(
-                "{name} waits for its turn, since {} sessions run already. It starts by itself. Its reports will \
+                "{name} waits for its turn, since {} sessions run already. It starts by itself{along}. Its reports will \
                  arrive as messages, so end your turn instead of waiting.",
                 self.settings.sessions
             ));
         }
         Ok(format!(
-            "Started {name}. Its reports will arrive as messages, so end your turn instead of waiting."
+            "Started {name}{along}. Its reports will arrive as messages, so end your turn instead of waiting."
         ))
     }
 
@@ -1946,6 +2004,9 @@ impl Run {
         for i in &self.items[self.items.len().saturating_sub(ITEMS)..] {
             let text = cut(&i.text, LETTERS);
             s += &format!("\n{:?} {}\n{text}\n", i.kind, i.title);
+            if !i.pictures.is_empty() {
+                s += &format!("({})\n", pictures::count(i.pictures.len()));
+            }
         }
         s
     }
@@ -1955,9 +2016,13 @@ impl Run {
             p.write(line);
         }
     }
+}
 
-    fn say(&self, text: &str) {
-        self.write(&json!({"type":"user","message":{"role":"user","content":text}}));
+/// So that an orchestrator knows that it needn't describe them.
+fn along(pictures: &[String]) -> String {
+    match pictures.len() {
+        0 => String::new(),
+        n => format!(", with {} from the person", pictures::count(n)),
     }
 }
 

@@ -26,7 +26,26 @@ fn create(hub: &Hub, new: NewSession) -> Result<String, String> {
 
 fn send(hub: &Hub, session: &str, text: &str) -> Result<(), String> {
     let (session, text) = (session.into(), text.into());
-    hub.ask(Request::Send { session, text }).map(drop)
+    let pictures = vec![];
+    let request = Request::Send {
+        session,
+        text,
+        pictures,
+    };
+    hub.ask(request).map(drop)
+}
+
+/// The picture is a file with these bytes, where the window would have put it.
+fn show(hub: &Hub, folder: &Folder, session: &str, text: &str, picture: &str) {
+    let there = folder.0.join("data").join("pictures");
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::write(there.join("0a.png"), picture).unwrap();
+    let request = Request::Send {
+        session: session.into(),
+        text: text.into(),
+        pictures: vec!["0a.png".into()],
+    };
+    hub.ask(request).unwrap();
 }
 
 fn stop(hub: &Hub, session: &str) {
@@ -618,6 +637,66 @@ fn an_orchestrator_passes_on_what_the_person_wrote() {
         let refused = |i: &&Item| i.text.starts_with(refused);
         w.items.iter().filter(refused).count() == 2
     });
+    quit(&hub);
+}
+
+#[test]
+fn pictures_reach_claude_and_go_along_when_passed_on() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on_only(&hub, "Beställningar");
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut driver = Window::on_only(&hub, "driver");
+    send(&hub, &id, &start("driver", "exploration", "hello")).unwrap();
+    driver.until("idle", |w| w.state == State::Idle);
+    let driver = session(&hub, "driver").id;
+    show(&hub, &folder, &id, "", "one");
+    window.until_said("You said: , and showed b25l");
+    show(&hub, &folder, &id, "This is wrong", "two");
+    window.until_said("You said: This is wrong, and showed dHdv");
+    let mine = window.items.iter().rfind(|i| i.kind == Kind::User);
+    assert_eq!(mine.unwrap().pictures, ["0a.png"]);
+
+    let mut new = Window::on_only(&hub, "new");
+    let brief = json!({"name":"new","role":"exploration","brief":"Look","quote":"This is wrong"});
+    by_itself(&hub, &driver, &call("start_session", brief));
+    let is_shown = |i: &Item| i.text.ends_with("Look, and showed dHdv");
+    new.until("shown", |w| w.items.iter().any(is_shown));
+    assert_eq!(new.items[0].pictures, ["0a.png"]);
+    let told = |i: &Item| {
+        i.text
+            .contains("Started new, with a picture from the person.")
+    };
+    window.until("told", |w| w.items.iter().any(told));
+
+    // The names lead nowhere else.
+    for name in ["../hub.lock", "0b.png"] {
+        let request = Request::Send {
+            session: id.clone(),
+            text: "look".into(),
+            pictures: vec![name.into()],
+        };
+        assert!(hub.ask(request).is_err(), "{name}");
+    }
+    quit(&hub);
+}
+
+#[test]
+fn a_picture_that_claude_never_got_is_sent_after_a_restart() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    send(&hub, &id, "permission").unwrap();
+    window.until("asked", |w| w.needs.len() == 1);
+    show(&hub, &folder, &id, "and this", "one");
+    quit(&hub);
+
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until_said("You said: and this, and showed b25l");
+    let mine = window.items.iter().filter(|i| i.text == "and this");
+    assert_eq!(mine.map(|i| i.pictures.len()).collect::<Vec<_>>(), [1]);
     quit(&hub);
 }
 

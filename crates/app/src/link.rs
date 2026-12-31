@@ -1,10 +1,22 @@
-//! Opening links from a conversation in the browser.
+//! Opening links from a conversation in the browser, and pictures.
+use hub_core::pictures::{folder, type_of};
+use std::ffi::OsStr;
 use std::process::Command;
 
 pub fn open(url: &str) {
-    if !is_web(url) {
-        return;
+    if is_web(url) {
+        show(OsStr::new(url));
     }
+}
+
+/// Open one of the person's own pictures in the program that Windows has for it.
+pub fn open_picture(name: &str) {
+    if type_of(name).is_some() {
+        show(folder().join(name).as_os_str());
+    }
+}
+
+fn show(what: &OsStr) {
     let mut c = if cfg!(windows) {
         // Not `cmd /c start`, which would read an & in the address as a new command.
         let mut c = Command::new("rundll32");
@@ -13,7 +25,7 @@ pub fn open(url: &str) {
     } else {
         Command::new("xdg-open")
     };
-    let _ = c.arg(url).spawn();
+    let _ = c.arg(what).spawn();
 }
 
 /// A conversation can hold text from anywhere, so nothing but web pages is opened.

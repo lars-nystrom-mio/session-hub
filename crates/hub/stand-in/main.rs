@@ -22,8 +22,9 @@
 //!
 //! `agents` as an argument prints the file `open.json` from there: the sessions that are open in terminals.
 //!
-//! Anything else is answered with `You said: …`.
+//! Anything else is answered with `You said: …`, and with the pictures as they came, in base64.
 use hub_core::claude::{projects_dir, transcript_in};
+use hub_core::conversation::said_in;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -40,7 +41,7 @@ struct Claude {
     mcp: Option<String>,
     input: Receiver<Value>,
     /// Messages that came during a turn. They get turns of their own afterwards.
-    queued: Vec<String>,
+    queued: Vec<Value>,
 }
 
 /// Why a turn stopped before its end.
@@ -113,8 +114,8 @@ fn main() {
         input,
         queued: vec![],
     };
-    while let Some(text) = claude.next_message() {
-        claude.turn(&text);
+    while let Some(content) = claude.next_message() {
+        claude.turn(&content);
     }
 }
 
@@ -124,7 +125,7 @@ fn refuse(why: &str) -> ! {
 }
 
 impl Claude {
-    fn next_message(&mut self) -> Option<String> {
+    fn next_message(&mut self) -> Option<Value> {
         while self.queued.is_empty() {
             let v = self.input.recv().ok()?;
             self.receive(&v);
@@ -135,8 +136,7 @@ impl Claude {
     /// Handle a line that isn't an answer to a request of ours. True when it interrupts the turn.
     fn receive(&mut self, v: &Value) -> bool {
         if v["type"] == "user" {
-            let text = v["message"]["content"].as_str().unwrap_or("");
-            self.queued.push(text.into());
+            self.queued.push(v["message"]["content"].clone());
         }
         if v["type"] != "control_request" {
             return false;
@@ -191,8 +191,13 @@ impl Claude {
         }
     }
 
-    fn turn(&mut self, text: &str) {
-        self.keep(json!({"type":"user","message":{"role":"user","content":text}}));
+    fn turn(&mut self, content: &Value) {
+        self.keep(json!({"type":"user","message":{"role":"user","content":content}}));
+        let text = &said_in(content).unwrap_or_default();
+        let pictures = content.as_array().into_iter().flatten();
+        let pictures: Vec<&str> = pictures
+            .filter_map(|b| b["source"]["data"].as_str())
+            .collect();
         let helper = projects_dir().with_file_name("api-key").exists();
         let key = match std::env::var_os("ANTHROPIC_API_KEY") {
             Some(_) => "ANTHROPIC_API_KEY",
@@ -241,7 +246,11 @@ impl Claude {
                     .filter(|v| v["type"] == "user" && v["message"]["content"].is_string());
                 self.say_all(&format!("You have sent {} messages.", mine.count()))
             }
-            _ => self.say_all(&format!("You said: {text}")),
+            _ if pictures.is_empty() => self.say_all(&format!("You said: {text}")),
+            _ => self.say_all(&format!(
+                "You said: {text}, and showed {}",
+                pictures.join(" ")
+            )),
         };
         match played {
             Ok(()) => self.result(json!({"subtype":"success","is_error":false,"result":"Done.","terminal_reason":"completed"})),

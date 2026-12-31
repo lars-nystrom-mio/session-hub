@@ -5,6 +5,7 @@ pub mod commands;
 pub mod conversation;
 pub mod passed;
 pub mod paths;
+pub mod pictures;
 pub mod plan;
 pub mod session;
 pub mod settings;

@@ -126,6 +126,7 @@ fn say(session: &str, text: &str) -> Request {
     Request::Send {
         session: session.into(),
         text: text.into(),
+        pictures: vec![],
     }
 }
 

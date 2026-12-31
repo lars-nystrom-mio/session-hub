@@ -42,6 +42,8 @@ An orchestrator keeps its plan in its record, through a tool. While the plan wai
 
 Every session can keep a short list of its own steps in its record, also through a tool. It writes the whole list each time. Claude Code's own task tools aren't used: on newer models they are off unless `CLAUDE_CODE_ENABLE_TODO_TOOLS` or `--allowedTools` turns them on, and then they are hidden until the model searches for them.
 
+Pictures that the person pastes are files in the folder `pictures`, written by the window: the picture as it was, and a small copy that is all the window draws. Messages, records and drafts only have their names, so a message that an orchestrator passes on takes its pictures along. The hub reads a file when it gives the message to Claude, and keeps no picture in memory. Nothing removes a picture that was sent, since the conversation shows it.
+
 `hub.log` names sessions by the start of their id. Their names are the person's words, and error output may quote the conversation.
 
 ## What the trial taught us
@@ -59,6 +61,7 @@ These cost time to find. Keep them in mind when writing the real version.
 - An interrupt during a permission request withdraws it with `control_cancel_request`. The turn then ends as `error_during_execution`, with a diagnostic for its error text that isn't meant for people.
 - The answer to `initialize` lists the commands and skills that work with `-p`, before any message and without using tokens. They differ between folders, so the hub keeps them per session.
 - A message that comes during a turn reaches Claude with the next tool result, in the same turn. Only one that comes after the last tool call gets a turn of its own.
+- A message's `content` can be a list with pictures in base64 and a text. Claude Code looks for a command in the last one, so the text comes last. It makes large pictures smaller by itself (2000 pixels in 2.1.358), and writes the list to the transcript as it is.
 - `set_model` and `set_permission_mode` control requests change a running session.
 - `get_usage` with `skip_behaviors` tells how much of the plan is used. Without it, Claude Code reads through a week of conversations first.
 - `apiKeySource` in a turn's first line says if a session runs on a key. `rate_limit_event` says if it runs beyond the plan.

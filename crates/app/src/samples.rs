@@ -1,4 +1,5 @@
 //! Made-up conversations for looking at the window without Claude Code. `session-hub --samples` shows them.
+use crate::pictures::Found;
 use hub_core::account::{Account, Limit, Window};
 use hub_core::commands::Command;
 use hub_core::conversation::{Item, Kind, describe_tool};
@@ -105,6 +106,46 @@ pub fn samples() -> Vec<Sample> {
         sample("long-conversation", Orchestrator, None, Idle, long(LONG)),
         sample("just-started", Orchestrator, None, Stopped, vec![]),
     ]
+}
+
+/// Made-up screenshots, in the folder for pictures. The layout in `docs/design` has the same ones.
+pub fn pictures() -> Vec<String> {
+    const DARK: [u8; 3] = [0x20, 0x24, 0x2c];
+    const PALE: [u8; 3] = [0xe9, 0xec, 0xf1];
+    const RED: [u8; 3] = [0xd9, 0x4f, 0x4f];
+    const BLUE: [u8; 3] = [0x3b, 0x6f, 0xc4];
+    // Where each part begins, its size and its color.
+    let list = [
+        (0, 0, 1600, 90, BLUE),
+        (0, 90, 360, 910, DARK),
+        (420, 150, 1120, 120, [255; 3]),
+        (420, 310, 1120, 120, RED),
+        (420, 470, 1120, 120, [255; 3]),
+        (420, 630, 1120, 120, [255; 3]),
+    ];
+    let badge = [
+        (0, 0, 400, 40, DARK),
+        (24, 70, 150, 40, RED),
+        (24, 130, 350, 24, BLUE),
+    ];
+    let draw = |width: usize, height: usize, parts: &[(usize, usize, usize, usize, [u8; 3])]| {
+        let color = |at: usize| {
+            let (x, y) = (at % width, at / width);
+            let is_in = |p: &&(usize, usize, usize, usize, [u8; 3])| {
+                (p.0..p.0 + p.2).contains(&x) && (p.1..p.1 + p.3).contains(&y)
+            };
+            let [r, g, b] = parts.iter().rev().find(is_in).map_or(PALE, |p| p.4);
+            [r, g, b, 255]
+        };
+        let bytes: Vec<u8> = (0..width * height).flat_map(color).collect();
+        let picture = arboard::ImageData {
+            width,
+            height,
+            bytes: bytes.into(),
+        };
+        Found::Pixels(picture).save().0
+    };
+    [draw(1600, 1000, &list), draw(400, 180, &badge)].concat()
 }
 
 /// The same content as the pictures of the chosen layout in `docs/design`, to compare the window with them.

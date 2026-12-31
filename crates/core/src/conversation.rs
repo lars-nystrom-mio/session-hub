@@ -26,6 +26,9 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
     pub text: String,
+    /// The person's, by name. See `pictures.rs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<String>,
     /// Ties a tool's result to its call.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tool_id: String,
@@ -44,6 +47,7 @@ impl Item {
             kind,
             title: title.into(),
             text: text.into(),
+            pictures: vec![],
             tool_id: String::new(),
             at: 0,
         }
@@ -178,6 +182,18 @@ fn result_text(content: &Value) -> String {
     parts.join("\n")
 }
 
+/// The text of a message to Claude, which is empty when it only has pictures. `None` for what a tool returned.
+pub fn said_in(content: &Value) -> Option<String> {
+    if let Some(text) = content.as_str() {
+        return Some(text.into());
+    }
+    let blocks = content.as_array()?;
+    let known = |b: &Value| b["type"] == "text" || b["type"] == "image";
+    let texts = blocks.iter().filter_map(|b| b["text"].as_str());
+    let texts: Vec<&str> = texts.collect();
+    blocks.iter().all(known).then(|| texts.join("\n"))
+}
+
 /// When a line of a transcript was written.
 fn time_of(line: &Value) -> u64 {
     let at = line["timestamp"].as_str().unwrap_or("");
@@ -193,8 +209,8 @@ pub fn read_transcript(from: impl BufRead) -> Vec<Item> {
         .flat_map(|v: Value| {
             // What was said in the middle of a turn. The stream has it as any other message.
             let added = v["attachment"]["type"] == "queued_command";
-            let mut items = match v["attachment"]["prompt"].as_str().filter(|_| added) {
-                Some(said) => text_item(Kind::User, said).into_iter().collect(),
+            let mut items = match said_in(&v["attachment"]["prompt"]).filter(|_| added) {
+                Some(said) => text_item(Kind::User, &said).into_iter().collect(),
                 None => items_of(&v),
             };
             for i in &mut items {
@@ -287,8 +303,9 @@ mod tests {
             r#"{"type":"user","message":{"content":"<command-name>/compact</command-name>\n   <command-message>compact</command-message>\n   <command-args></command-args>"}}"#,
             r#"{"type":"user","message":{"content":"<command-message>deliver</command-message>\n<command-name>/deliver</command-name>\n<command-args>12 now</command-args>"}}"#,
             r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"in between"}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"image"},{"type":"text","text":"with this"}]}}"#,
         ];
-        let said = ["/compact", "/deliver 12 now", "in between"];
+        let said = ["/compact", "/deliver 12 now", "in between", "with this"];
         let got = read_transcript(file.join("\n").as_bytes());
         assert_eq!(got, said.map(|t| Item::new(Kind::User, "", t)));
     }
