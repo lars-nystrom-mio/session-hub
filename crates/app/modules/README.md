@@ -41,7 +41,7 @@ Keep it light. The window's thread runs it, so the window stands still while `he
 A module that moves should stand still when the window isn't in front, since the window may be open all day behind others. `Slots.in-front` is true while the window is active and not minimized. Put it in the `running` of every timer that moves something:
 
 ```
-import { Slots } from "@app/modules.slint";
+import { Slots } from "../../ui/modules.slint";
 
 Timer { interval: 1s; running: Slots.in-front; triggered => { … } }
 ```
