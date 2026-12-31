@@ -44,6 +44,8 @@ An orchestrator also keeps short notes in its record, through a tool: what was d
 
 `/clear` is the hub's own, and never reaches Claude Code. The orchestrator first goes through its notes, and the person sees them and says go. Then the process ends, and the next message starts a new conversation with a new id, so the id of a conversation is kept apart from the id of the session, which its folder and its sessions go by. What was said moves to `earlier-<n>.jsonl` and can be read in the window. The plan and the sessions stay. Another session has no notes, and starts over from its brief.
 
+An orchestrator can search what it no longer has in front of it, through a tool: its earlier conversations, and the current one up to where it was last compacted. Its sessions' reports are part of those. The person can search the earlier ones in the window. There is no index: the files are read at each search.
+
 Every session can keep a short list of its own steps in its record, also through a tool. It writes the whole list each time. Claude Code's own task tools aren't used: on newer models they are off unless `CLAUDE_CODE_ENABLE_TODO_TOOLS` or `--allowedTools` turns them on, and then they are hidden until the model searches for them.
 
 `hub.log` names sessions by the start of their id. Their names are the person's words, and error output may quote the conversation.

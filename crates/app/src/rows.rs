@@ -51,6 +51,14 @@ impl Conversation {
         self.change(|f| f.toggle(row));
     }
 
+    /// The row that shows an item, or the fold that it is in.
+    pub fn row_of(&self, item: usize) -> usize {
+        let feed = self.feed.borrow();
+        let rows = feed.rows();
+        let own = rows.iter().position(|r| r.item == item);
+        own.unwrap_or_else(|| rows.iter().rposition(|r| r.item < item).unwrap_or(0))
+    }
+
     pub fn text_to_copy(&self, row: usize, whole: bool) -> String {
         self.feed.borrow().text_to_copy(row, whole)
     }

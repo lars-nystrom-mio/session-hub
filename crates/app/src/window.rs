@@ -18,6 +18,7 @@ use hub::terminal::InTerminal;
 use hub_core::account::{Account, Window as Period};
 use hub_core::conversation::{Item, Kind};
 use hub_core::notes::Note;
+use hub_core::search::Found;
 use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
 use hub_core::settings::{ForNew, Settings, Told};
 use hub_core::steps::{now, progress};
@@ -189,7 +190,9 @@ impl Window {
                 w.request(Request::Afresh { session, go }, Window::done);
             });
         });
-        app.on_read_earlier(|n| with(|w| w.read_earlier(n as u32)));
+        app.on_read_earlier(|n| with(|w| w.read_earlier(n as u32, None)));
+        app.on_search_earlier(|words| with(|w| w.search_earlier(&words)));
+        app.on_read_hit(|n, item| with(|w| w.read_hit(n as u32, item as usize)));
         app.on_leave_earlier(|| {
             with(|w| {
                 let id = w.selected.clone();
@@ -388,6 +391,9 @@ impl Window {
             self.drafts.insert(left, app.get_draft().into());
             app.set_draft(self.drafts.remove(&id).unwrap_or_default().into());
             app.set_problem("".into());
+            app.set_hits(ModelRc::default());
+            app.set_searched("".into());
+            app.set_search_words("".into());
         }
         self.earlier = None;
         app.set_earlier_shown("".into());
@@ -413,6 +419,13 @@ impl Window {
             "needs" => app.set_needs_open(true),
             "new" => self.begin_new(),
             "settings" => self.open_settings(),
+            "found" => {
+                let found = crate::samples::found();
+                app.set_search_words("end time".into());
+                app.set_searched(memory::searched(&found).into());
+                app.set_hits(memory::hits(&found, seconds()));
+                app.set_memory_open(true);
+            }
             "fresh" | "memory" => {
                 let at = self.find(&self.selected).unwrap();
                 self.entries[at].session.fresh = true;
@@ -449,8 +462,7 @@ impl Window {
         app.set_for_sessions(setup_view(s.for_sessions.as_ref().unwrap_or(&s.setup)));
         let repos: Vec<SharedString> = all_repos(s).iter().map(|f| path_text(f)).collect();
         app.set_repos(ModelRc::new(VecModel::from(repos)));
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.map_or(0, |d| d.as_secs());
+        let now = seconds();
         app.set_notes(memory::groups(&s.notes, now));
         app.set_notes_count(s.notes.len() as i32);
         app.set_earlier(memory::earlier(&s.earlier, now));
@@ -473,20 +485,50 @@ impl Window {
         self.request(Request::Note { session, note }, Window::done);
     }
 
-    fn read_earlier(&self, n: u32) {
+    fn search_earlier(&self, words: &str) {
+        let app = self.app.unwrap();
+        let (session, words) = (self.selected.clone(), words.trim().to_string());
+        app.set_hits(ModelRc::default());
+        app.set_searched("".into());
+        if words.is_empty() {
+            return;
+        }
+        let id = session.clone();
+        let request = Request::Search {
+            session,
+            words: words.clone(),
+        };
+        self.request(request, move |w, outcome| {
+            let found = outcome.as_ref().ok().and_then(|o| o.as_deref());
+            let found: Option<Found> = found.and_then(|f| serde_json::from_str(f).ok());
+            if let Some(found) = found.filter(|_| w.selected == id) {
+                let app = w.app.unwrap();
+                app.set_searched(memory::searched(&found).into());
+                app.set_hits(memory::hits(&found, seconds()));
+            }
+            w.done(outcome);
+        });
+    }
+
+    fn read_hit(&self, n: u32, item: usize) {
+        self.read_earlier(n, Some(item));
+    }
+
+    /// Show an earlier conversation from this item on, or its end.
+    fn read_earlier(&self, n: u32, item: Option<usize>) {
         let session = self.selected.clone();
         let id = session.clone();
         self.request(Request::Earlier { session, which: n }, move |w, outcome| {
             let items = outcome.as_ref().ok().and_then(|o| o.as_deref());
             let items = items.and_then(|i| serde_json::from_str(i).ok());
             if let Some(items) = items.filter(|_| w.selected == id) {
-                w.show_earlier(items, n);
+                w.show_earlier(items, n, item);
             }
             w.done(outcome);
         });
     }
 
-    fn show_earlier(&mut self, items: Vec<Item>, n: u32) {
+    fn show_earlier(&mut self, items: Vec<Item>, n: u32, item: Option<usize>) {
         let app = self.app.unwrap();
         let conversation = Rc::new(Conversation::default());
         conversation.replace(items, "");
@@ -494,8 +536,11 @@ impl Window {
         app.set_earlier_shown(when.map(|e| e.when).unwrap_or_default());
         app.set_memory_open(false);
         app.set_rows(conversation.clone().into());
+        match item {
+            Some(item) => app.invoke_show_row(conversation.row_of(item) as i32),
+            None => app.invoke_show_end(),
+        }
         self.earlier = Some(conversation);
-        app.invoke_show_end();
     }
 
     fn show_steps(&self) {
@@ -1095,6 +1140,12 @@ pub fn with<R: Default>(f: impl FnOnce(&mut Window) -> R) -> R {
     WINDOW
         .with_borrow_mut(|w| w.as_mut().map(f))
         .unwrap_or_default()
+}
+
+/// Since 1970.
+fn seconds() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs())
 }
 
 fn ends_in_error(items: &[Item]) -> bool {

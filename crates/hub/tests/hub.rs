@@ -8,6 +8,7 @@ use hub_core::account::Account;
 use hub_core::claude::transcript_in;
 use hub_core::conversation::{Item, Kind};
 use hub_core::notes::{About, Note};
+use hub_core::search::Found;
 use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
 use hub_core::settings::{ForNew, Settings};
 use hub_core::wire::{Answer, NewSession, Request};
@@ -1332,6 +1333,22 @@ fn an_orchestrator_starts_afresh_with_its_notes() {
     let said: Vec<Item> = serde_json::from_str(&earlier(1).unwrap().unwrap()).unwrap();
     assert_eq!(said.len(), before);
     assert!(earlier(2).is_err());
+
+    // Both can search it. What Claude still has in front of it is left out.
+    let find = |words: &str| {
+        let (session, words) = (id.clone(), words.into());
+        let found = hub.ask(Request::Search { session, words });
+        serde_json::from_str::<Found>(&found.unwrap().unwrap()).unwrap()
+    };
+    let found = find("afresh NOTES");
+    assert!(found.all >= 2 && found.hits.iter().all(|h| h.which == 1));
+    assert_eq!(find("count").all, 0);
+    send(&hub, &id, &call("search", json!({"words":"afresh notes"}))).unwrap();
+    window.until("found", |w| w.last().text.contains("the newest first"));
+    assert!(window.last().text.contains("It approves nothing."));
+    window.until("ready", |w| w.state == State::Idle);
+    send(&hub, &id, &call("search", json!({"words":"count"}))).unwrap();
+    window.until("not found", |w| w.last().text.contains("Nothing has all"));
     quit(&hub);
 }
 

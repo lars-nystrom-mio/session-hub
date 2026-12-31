@@ -68,6 +68,8 @@ pub enum Request {
     Afresh { session: String, go: bool },
     /// The reply is what was said in an earlier conversation, as JSON. Not `n`, which is the request's own number.
     Earlier { session: String, which: u32 },
+    /// Search an orchestrator's earlier conversations. The reply is what was `Found`, as JSON.
+    Search { session: String, words: String },
     /// End an orchestrator with its sessions and set it aside, or take it back.
     #[serde(rename = "put away")]
     PutAway { session: String, away: bool },
@@ -149,6 +151,10 @@ mod tests {
             Request::Earlier {
                 session: "s".into(),
                 which: 1,
+            },
+            Request::Search {
+                session: "s".into(),
+                words: "två ord".into(),
             },
             Request::Create(NewSession {
                 name: "n".into(),

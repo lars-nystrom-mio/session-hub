@@ -2,13 +2,13 @@ import { Look, Button, Field } from "look.slint";
 import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line, Went } from "conversation.slint";
 import { NeedCard, NeedsPage, NeedView, Question, Choice } from "needs.slint";
 import { NewOrchestrator, Settings, Setup } from "setup.slint";
-import { MemoryPage, FreshCard, NoteGroup, NoteView, EarlierView } from "memory.slint";
+import { MemoryPage, FreshCard, NoteGroup, NoteView, EarlierView, HitView } from "memory.slint";
 import { SettingsPage, SettingsView, Amount, Paragraph } from "settings.slint";
 import { PlanPanel, PlanRow, RailPart } from "plan.slint";
 import { Steps, StepView, StepLight } from "steps.slint";
 import { CommandMenu, Hit } from "menu.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
-export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView }
+export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView, HitView }
 
 // The layout is in docs/design.
 export component App inherits Window {
@@ -88,6 +88,12 @@ export component App inherits Window {
     in property <[NoteGroup]> notes;
     in property <int> notes-count;
     in property <[EarlierView]> earlier;
+    // What the person has searched them for, and what was found.
+    in-out property <string> search-words;
+    in property <string> searched;
+    in property <[HitView]> hits;
+    callback search-earlier(string);
+    callback read-hit(n: int, item: int);
     in property <bool> fresh;
     in property <bool> tidying;
     callback write-note(n: int, about: string, text: string);
@@ -112,6 +118,7 @@ export component App inherits Window {
     callback go-to(string);
     callback text-to-copy(int, bool) -> string;
     public function show-end() { conversation.show-end(); }
+    public function show-row(i: int) { conversation.show-row(i); }
     public function grew() { conversation.grew(); }
 
     // What the session that is shown asks, when `need.id` isn't empty.
@@ -249,6 +256,11 @@ export component App inherits Window {
                     name: root.name;
                     groups: root.notes;
                     earlier: root.earlier;
+                    words <=> root.search-words;
+                    searched: root.searched;
+                    hits: root.hits;
+                    search(words) => { root.search-earlier(words); }
+                    read-hit(n, item) => { root.read-hit(n, item); }
                     problem: root.problem;
                     fresh: root.fresh;
                     tidying: root.tidying;

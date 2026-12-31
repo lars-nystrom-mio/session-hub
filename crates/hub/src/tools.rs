@@ -237,6 +237,15 @@ fn tools_for(role: Role) -> Value {
                     "text":text("All of its new text")}}},
                 "remove":{"type":"array","items":{"type":"integer"},"description":"The numbers of notes to remove"}})
         ),
+        tool(
+            "search",
+            "Search what you no longer have in front of you: earlier conversations with the person, and this one from \
+             before it was shortened. It finds the person's messages, your answers and your sessions' reports. Use it \
+             when your notes don't have what you need.",
+            &["skip"],
+            json!({"words":text("A few words. Only what has all of them is found, so begin with one or two"),
+                "skip":{"type":"integer","description":"How many of the newest to leave out, to see older ones"}})
+        ),
         steps,
     ])
 }

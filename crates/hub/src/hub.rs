@@ -17,6 +17,7 @@ use hub_core::conversation::{Item, Kind, items_of, read_transcript};
 use hub_core::notes::{self, as_text};
 use hub_core::passed;
 use hub_core::plan::{Plan, Start};
+use hub_core::search::{Most, before_compact, search};
 use hub_core::session::{Earlier, Mode, Need, Reported, Role, Session, Setup, State, Update};
 use hub_core::settings::Settings;
 pub use hub_core::steps;
@@ -560,6 +561,17 @@ impl Inner {
                 let items = items.map_err(|e| format!("It could not be read: {e}"))?;
                 let items = serde_json::to_string(&items).map_err(|e| e.to_string())?;
                 return Ok(Some(items));
+            }
+            Request::Search { session, words } => {
+                let at = self.find(&session)?;
+                let most = Most {
+                    hits: 30,
+                    skip: 0,
+                    letters: 240,
+                };
+                let found = search(self.earlier(at).into_iter(), &words, &most);
+                let found = serde_json::to_string(&found).map_err(|e| e.to_string())?;
+                return Ok(Some(found));
             }
             Request::PutAway { session, away } => {
                 let at = self.find(&session)?;
@@ -1646,6 +1658,7 @@ impl Inner {
                 self.changed(me);
                 Ok(format!("Your notes are now:\n{all}"))
             }
+            (Role::Orchestrator, "search") => self.search(me, &call.input),
             (Role::Orchestrator, "plan") => self.set_plan(me, &call.input),
             (Role::Orchestrator, "list_sessions") => Ok(self.list_children(me)),
             (Role::Orchestrator, "read_session") => {
@@ -1683,6 +1696,38 @@ impl Inner {
             }
             _ => Err(format!("You have no tool named {}.", call.tool)),
         }
+    }
+
+    /// The conversations that a session has had before this one. One that can't be read is left out.
+    fn earlier(&self, at: usize) -> Vec<(u32, Vec<Item>)> {
+        let session = &self.sessions[at].record.session;
+        let read = |e: &Earlier| Some((e.n, self.store.earlier(&session.id, e.n).ok()?));
+        session.earlier.iter().filter_map(read).collect()
+    }
+
+    /// Orchestrator `me` looks for something that it no longer has in front of it. Its sessions' reports are part of
+    /// its conversations.
+    fn search(&self, me: usize, input: &Value) -> Answer<String> {
+        let words = input["words"].as_str().unwrap_or("");
+        if words.trim().is_empty() {
+            return Err("Give the words to look for.".into());
+        }
+        let mut all = self.earlier(me);
+        all.push((0, before_compact(&self.sessions[me].items).to_vec()));
+        if all.iter().all(|(_, items)| items.is_empty()) {
+            return Err("There is nothing from before this conversation.".into());
+        }
+        let skip = input["skip"].as_u64().unwrap_or(0) as usize;
+        let most = Most {
+            hits: 8,
+            skip,
+            letters: 800,
+        };
+        let found = search(all.into_iter(), words, &most);
+        if found.hits.is_empty() {
+            return Ok("Nothing has all of those words. Try fewer, or others.".into());
+        }
+        Ok(found.as_text(skip))
     }
 
     /// The person's words must not arrive as the orchestrator's, so it is told how to pass them on.
