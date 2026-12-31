@@ -26,7 +26,7 @@ A module implements `Module` in [`src/modules.rs`](../src/modules.rs), and `hear
 | --- | --- |
 | `Connected` | The window has reached the hub. Forget all sessions, since they come again. |
 | `Known(session)` | A session was there already. |
-| `Started(session)` | A session is new. |
+| `Started(session)` | A session is new. A hub from before modules can't tell, and then it is `Known`. |
 | `Changed { before, now }` | Something other than the conversation changed. |
 | `Reported(session)` | A session has reported, and `session.reported` has it. The same report twice in a row is heard once. |
 | `Wrote` | The person sent a message. |
