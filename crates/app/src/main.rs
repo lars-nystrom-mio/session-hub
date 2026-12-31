@@ -154,9 +154,7 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
     app.set_build(window::build_in_words(samples::VERSION).into());
     let name = name.unwrap_or_else(|| "checkout".into());
     let state = name.strip_prefix("layout/").map(str::to_string);
-    if let Some(file) = picture {
-        picture::take(&app, file.into());
-    }
+    let shown = app.as_weak();
     later(move |w| {
         w.event(Event::Connected(samples::VERSION.into()));
         w.event(Event::Update(Update::Account {
@@ -187,6 +185,10 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
         match state {
             Some(state) => w.show_layout(&state),
             None => w.choose(&name),
+        }
+        // Not before, or a busy PC may have the empty window settle first.
+        if let Some(file) = picture {
+            picture::take(&shown.unwrap(), file.into());
         }
     });
     Ok(app.run()?)
