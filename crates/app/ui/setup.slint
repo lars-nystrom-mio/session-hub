@@ -169,7 +169,6 @@ export component NewOrchestrator inherits Rectangle {
 // Under the heading of the session that is shown.
 export component Settings inherits Rectangle {
     in property <bool> orchestrator;
-    in property <bool> put-away;
     in property <Setup> own;
     in property <Setup> for-sessions;
     in property <[string]> repos;
@@ -179,7 +178,6 @@ export component Settings inherits Rectangle {
     callback browse();
     callback add-repo();
     callback remove-repo(int);
-    callback set-put-away(bool);
     in property <bool> can-open;
     callback to-terminal();
     background: Look.side;
@@ -234,19 +232,6 @@ export component Settings inherits Rectangle {
                     accepted => { root.add-repo(); }
                 }
                 Button { text: "Add"; enabled: root.new-repo != ""; clicked => { root.add-repo(); } }
-            }
-            Rectangle { height: 8px; }
-            HorizontalLayout {
-                spacing: 10px;
-                Button {
-                    text: root.put-away ? "Take back" : "Put away";
-                    clicked => { root.set-put-away(!root.put-away); }
-                }
-                Label {
-                    text: root.put-away ? "It also comes back if you write to it." : "Ends it and its sessions. The conversations are kept.";
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
             }
         }
     }

@@ -34,6 +34,11 @@ thread_local! {
 /// Stands for all orchestrators that are put away.
 const PUT_AWAY: &str = "put away";
 
+/// Stands for an orchestrator's sessions that are done.
+fn done_under(orchestrator: &str) -> String {
+    format!("done under {orchestrator}")
+}
+
 pub struct Window {
     app: Weak<App>,
     ask: Rc<Ask>,
@@ -45,8 +50,9 @@ pub struct Window {
     drafts: HashMap<String, String>,
     /// Runs out when nothing has been written for a while.
     to_save: slint::Timer,
-    /// Orchestrators whose sessions are hidden in the list, and `PUT_AWAY` for its place in the list.
-    folded: HashSet<String>,
+    /// What the person has folded or opened in the list. Orchestrators are open from the start, while `PUT_AWAY` and
+    /// `done_under` are folded.
+    turned: HashSet<String>,
     list: Rc<VecModel<SessionRow>>,
     account: Account,
     /// What the person has picked in questions that aren't answered yet, by the need's id.
@@ -91,7 +97,7 @@ impl Window {
             selected: String::new(),
             drafts: kept.drafts.clone(),
             to_save: slint::Timer::default(),
-            folded: HashSet::from([PUT_AWAY.into()]),
+            turned: HashSet::new(),
             list,
             account: Account::default(),
             questions: HashMap::new(),
@@ -123,9 +129,9 @@ impl Window {
         app.on_configure(|own, sessions| with(|w| w.configure(&own, &sessions)));
         app.on_add_repo(|| with(Window::add_repo));
         app.on_remove_repo(|at| with(|w| w.remove_repo(at as usize)));
-        app.on_set_put_away(|away| {
+        app.on_set_put_away(|id, away| {
             with(|w| {
-                let session = w.selected.clone();
+                let session = id.into();
                 w.request(Request::PutAway { session, away }, Window::done);
             });
         });
@@ -317,6 +323,7 @@ impl Window {
         app.set_selected(id.into());
         app.set_rows(self.entries[at].conversation.clone().into());
         app.invoke_show_end();
+        self.show_rows();
         self.show_session();
     }
 
@@ -334,7 +341,10 @@ impl Window {
             "needs" => app.set_needs_open(true),
             "new" => self.begin_new(),
             // The last one first, since opening moves what is below.
-            "fold-open" => [3, 1].iter().for_each(|row| self.shown().toggle(*row)),
+            "fold-open" => {
+                [3, 1].iter().for_each(|row| self.shown().toggle(*row));
+                self.fold(&done_under("Remote runs cleanup"));
+            }
             _ => {}
         }
     }
@@ -356,7 +366,6 @@ impl Window {
         app.set_can_open(matches!(s.state, State::Idle | State::Stopped));
         app.set_runs_with(runs_with(s).into());
         app.set_orchestrator(s.role == Role::Orchestrator);
-        app.set_put_away(s.put_away);
         app.set_own(setup_view(&s.setup));
         app.set_for_sessions(setup_view(s.for_sessions.as_ref().unwrap_or(&s.setup)));
         let repos: Vec<SharedString> = all_repos(s).iter().map(|f| path_text(f)).collect();
@@ -717,15 +726,22 @@ impl Window {
     }
 
     fn fold(&mut self, id: &str) {
-        if !self.folded.remove(id) {
-            self.folded.insert(id.into());
+        if !self.turned.remove(id) {
+            self.turned.insert(id.into());
         }
-        self.show_list();
+        self.show_rows();
     }
 
     fn show_list(&mut self) {
         self.show_account();
-        let rows = list(&self.entries, &self.folded);
+        self.show_rows();
+        self.show_needs();
+        self.show_plan();
+    }
+
+    /// The list on the left.
+    fn show_rows(&self) {
+        let rows = list(&self.entries, &self.turned, &self.selected);
         // Only what differs, so that the list isn't drawn again for every change in some conversation.
         for (at, row) in rows.iter().enumerate() {
             match self.list.row_data(at) {
@@ -737,8 +753,6 @@ impl Window {
         while self.list.row_count() > rows.len() {
             self.list.remove(rows.len());
         }
-        self.show_needs();
-        self.show_plan();
     }
 
     /// The text stays in the box until the hub has it.
@@ -999,12 +1013,12 @@ fn waiting(entries: &[Entry]) -> Vec<(&Session, Asked<'_>)> {
 }
 
 /// Each orchestrator with its sessions under it, and last those that are put away.
-fn list(entries: &[Entry], folded: &HashSet<String>) -> Vec<SessionRow> {
+fn list(entries: &[Entry], turned: &HashSet<String>, selected: &str) -> Vec<SessionRow> {
     let is_away = |e: &&Entry| e.session.put_away;
-    let mut rows = part_of_list(entries, folded, false);
+    let mut rows = part_of_list(entries, turned, selected, false);
     let away = entries.iter().filter(is_away).count();
     if away > 0 {
-        let is_folded = folded.contains(PUT_AWAY);
+        let is_folded = !turned.contains(PUT_AWAY);
         rows.push(SessionRow {
             id: PUT_AWAY.into(),
             name: format!("Put away ({away})").into(),
@@ -1014,13 +1028,18 @@ fn list(entries: &[Entry], folded: &HashSet<String>) -> Vec<SessionRow> {
             ..Default::default()
         });
         if !is_folded {
-            rows.extend(part_of_list(entries, folded, true));
+            rows.extend(part_of_list(entries, turned, selected, true));
         }
     }
     rows
 }
 
-fn part_of_list(entries: &[Entry], folded: &HashSet<String>, away: bool) -> Vec<SessionRow> {
+fn part_of_list(
+    entries: &[Entry],
+    turned: &HashSet<String>,
+    selected: &str,
+    away: bool,
+) -> Vec<SessionRow> {
     let mut rows = vec![];
     let parent_of = |e: &Entry| {
         let parent = e.session.parent.as_ref()?;
@@ -1034,21 +1053,46 @@ fn part_of_list(entries: &[Entry], folded: &HashSet<String>, away: bool) -> Vec<
             .iter()
             .filter(|e| parent_of(e) == Some(at))
             .collect();
-        let is_folded = folded.contains(&top.session.id);
+        let is_folded = turned.contains(&top.session.id);
         let (light, about) = together(top, &own);
         rows.push(SessionRow {
             light,
             about: about.into(),
             can_fold: !own.is_empty(),
             folded: is_folded,
+            away,
             ..row(top)
         });
-        if !is_folded {
-            rows.extend(own.into_iter().map(|e| SessionRow {
+        if is_folded {
+            continue;
+        }
+        let child = |e: &Entry| SessionRow {
+            child: true,
+            name: title(entries, e).into(),
+            ..row(e)
+        };
+        // One alone takes no less room as "1 done".
+        let folds = own.iter().filter(|e| is_done(e)).count() > 1;
+        let key = done_under(&top.session.id);
+        let open = turned.contains(&key);
+        // The one that is shown stays in sight.
+        let (done, others): (Vec<&Entry>, Vec<&Entry>) = own
+            .into_iter()
+            .partition(|e| folds && is_done(e) && (open || e.session.id != selected));
+        rows.extend(others.into_iter().map(child));
+        if folds {
+            rows.push(SessionRow {
+                id: key.into(),
+                name: format!("{} done", done.len()).into(),
                 child: true,
-                name: title(entries, e).into(),
-                ..row(e)
-            }));
+                heading: true,
+                can_fold: true,
+                folded: !open,
+                ..Default::default()
+            });
+        }
+        if open {
+            rows.extend(done.into_iter().map(child));
         }
     }
     rows
@@ -1067,6 +1111,11 @@ fn row(e: &Entry) -> SessionRow {
 fn waits_for_go(e: &Entry) -> bool {
     let all = asked_by(&e.session);
     all.iter().any(|a| matches!(a, Asked::Go(..)))
+}
+
+/// Whether nothing more is expected from it, so that it needn't take room in the list.
+fn is_done(e: &Entry) -> bool {
+    light(e) == Light::Done && is_resting(e) && asked_by(&e.session).is_empty()
 }
 
 fn light(e: &Entry) -> Light {
@@ -1219,7 +1268,7 @@ mod tests {
         let name = title(&all, &late);
         assert_eq!(name, "#1412 Pay with gift cards");
         all.push(late);
-        let rows = list(&all, &HashSet::new());
+        let rows = list(&all, &HashSet::new(), "");
         assert_eq!(rows.len(), all.len());
         let place = |n: &str| rows.iter().position(|r| r.name == n).unwrap();
         assert!(place(&name) < place("stock-service"));
@@ -1229,8 +1278,8 @@ mod tests {
     #[test]
     fn a_folded_orchestrator_shows_what_hides_under_it() {
         let mut all = entries();
-        let folded = HashSet::from([all[0].session.id.clone()]);
-        let rows = list(&all, &folded);
+        let turned = HashSet::from([all[0].session.id.clone()]);
+        let rows = list(&all, &turned, "");
         assert_eq!(
             (rows[0].light, rows[0].about.as_str()),
             (Light::Waiting, "3 need you")
@@ -1243,9 +1292,9 @@ mod tests {
                 e.session.state = State::Idle;
             }
         }
-        assert_eq!(list(&all, &folded)[0].about, "1 running");
+        assert_eq!(list(&all, &turned, "")[0].about, "1 running");
         all[2].session.state = State::Idle;
-        assert_eq!(list(&all, &folded)[0].about, "Ready");
+        assert_eq!(list(&all, &turned, "")[0].about, "Ready");
     }
 
     #[test]
@@ -1294,23 +1343,63 @@ mod tests {
     fn what_is_put_away_is_last_and_folded() {
         let mut all = entries();
         all[0].session.put_away = true;
-        let mut folded = HashSet::from([PUT_AWAY.to_string()]);
-        let rows = list(&all, &folded);
+        let mut turned = HashSet::new();
+        let rows = list(&all, &turned, "");
         assert_eq!(rows.last().unwrap().name, "Put away (1)");
         assert!(
             rows.iter()
                 .all(|r| r.name != "checkout" && !r.name.contains("#1415"))
         );
-        folded.clear();
+        turned.insert(PUT_AWAY.to_string());
         // The heading is one more.
-        assert_eq!(list(&all, &folded).len(), all.len() + 1);
+        assert_eq!(list(&all, &turned, "").len(), all.len() + 1);
+    }
+
+    #[test]
+    fn done_sessions_fold_into_one_line() {
+        let mut all = entries();
+        let done = Some(Reported {
+            kind: "DONE".into(),
+            summary: String::new(),
+        });
+        // Under "checkout": one that asks, one that works, and one that is done and has its own line.
+        let names = |all: &[Entry], turned: &HashSet<String>, selected: &str| -> Vec<String> {
+            let rows = list(all, turned, selected).into_iter();
+            let under = rows.skip(1).take_while(|r| r.child);
+            under.map(|r| r.name.into()).collect()
+        };
+        let none = HashSet::new();
+        let (asks, works, slow) = (
+            "#1412 Pay with gift cards",
+            title(&all, &all[2]),
+            "why-slow-cart",
+        );
+        assert_eq!(names(&all, &none, ""), [asks, &works, slow]);
+
+        // What asks or works isn't folded even if it has said that it is done.
+        all[1].session.reported = done.clone();
+        all[2].session.reported = done;
+        assert_eq!(names(&all, &none, ""), [asks, &works, slow]);
+
+        all[2].session.state = State::Stopped;
+        assert_eq!(names(&all, &none, ""), [asks, "2 done"]);
+        // The one that is shown stays.
+        let id = all[2].session.id.clone();
+        assert_eq!(names(&all, &none, &id), [asks, &works, "1 done"]);
+
+        let opened = HashSet::from([done_under(&all[0].session.id)]);
+        assert_eq!(names(&all, &opened, ""), [asks, "2 done", &works, slow]);
+        assert_eq!(names(&all, &opened, &id), names(&all, &opened, ""));
+
+        all[2].failed = true;
+        assert_eq!(names(&all, &none, ""), [asks, &works, slow]);
     }
 
     #[test]
     fn a_session_without_its_orchestrator_is_still_shown() {
         let mut all = entries();
         all.remove(0);
-        assert_eq!(list(&all, &HashSet::new()).len(), all.len());
+        assert_eq!(list(&all, &HashSet::new(), "").len(), all.len());
     }
 
     #[test]

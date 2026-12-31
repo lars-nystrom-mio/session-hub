@@ -56,7 +56,6 @@ export component App inherits Window {
     in property <string> runs-with;
     in-out property <bool> settings-open;
     in property <bool> orchestrator;
-    in property <bool> put-away;
     in property <Setup> own;
     in property <Setup> for-sessions;
     in property <[string]> repos;
@@ -64,7 +63,7 @@ export component App inherits Window {
     callback configure(own: Setup, for-sessions: Setup);
     callback add-repo();
     callback remove-repo(int);
-    callback set-put-away(bool);
+    callback set-put-away(id: string, away: bool);
 
     // What the session that is shown has done and has left. No progress when it has no list.
     in property <[StepView]> steps;
@@ -165,6 +164,7 @@ export component App inherits Window {
                 choose(id) => { root.making = false; root.needs-open = false; root.choose(id); input.focus(); }
                 new => { root.needs-open = false; root.begin-new(); }
                 fold(id) => { root.fold(id); }
+                set-put-away(id, away) => { root.set-put-away(id, away); }
             }
             Rectangle {
                 horizontal-stretch: 1;
@@ -262,7 +262,6 @@ export component App inherits Window {
                         orchestrator: root.orchestrator;
                         can-open: root.can-open;
                         to-terminal => { root.to-terminal(); }
-                        put-away: root.put-away;
                         own: root.own;
                         for-sessions: root.for-sessions;
                         repos: root.repos;
@@ -272,7 +271,6 @@ export component App inherits Window {
                         browse => { root.browse(true); }
                         add-repo => { root.add-repo(); }
                         remove-repo(i) => { root.remove-repo(i); }
-                        set-put-away(away) => { root.set-put-away(away); }
                     }
                     HorizontalLayout {
                         vertical-stretch: 1;

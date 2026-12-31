@@ -10,8 +10,11 @@ export struct SessionRow {
     about: string,
     light: Light,
     child: bool,
-    // Not a session, but the heading over the orchestrators that are put away.
+    // Not a session, but the heading over an orchestrator's sessions that are done, or over the orchestrators that are
+    // put away.
     heading: bool,
+    // An orchestrator that is put away.
+    away: bool,
     can-fold: bool,
     folded: bool,
 }
@@ -35,12 +38,34 @@ export component Dot inherits Rectangle {
     background: root.filled ? Lights.color(root.light) : root.behind;
 }
 
+// Three dots that open a menu.
+component More inherits Rectangle {
+    in property <string> about;
+    callback clicked();
+    width: 28px;
+    border-radius: 6.6px;
+    background: touch.has-hover ? Look.edge : transparent;
+    accessible-role: button;
+    accessible-label: "More for " + root.about;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    for i in 3: Rectangle {
+        x: parent.width / 2 - 1.5px + (i - 1) * 5.5px;
+        width: 3px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: touch.has-hover ? Look.text : Look.dim;
+    }
+}
+
 component Row inherits Rectangle {
     in property <SessionRow> s;
     in property <bool> selected;
     callback choose();
     callback fold();
-    height: s.child ? 52px : 65px;
+    callback set-put-away(bool);
+    property <bool> has-menu: !s.child && !s.heading;
+    height: s.child && s.heading ? 37px : s.child ? 52px : 65px;
     accessible-role: button;
     accessible-label: s.name + ", " + s.about;
     accessible-action-default => { if (s.heading) { root.fold(); } else { root.choose(); } }
@@ -66,10 +91,11 @@ component Row inherits Rectangle {
         border-radius: 6.6px;
         background: root.selected ? Look.selected : touch.has-hover ? Look.hover : transparent;
         touch := TouchArea { mouse-cursor: pointer; clicked => { if (s.heading) { root.fold(); } else { root.choose(); } } }
-        if s.child: Dot { x: 37px; y: 13px; light: s.light; }
+        if s.child && s.heading: Chevron { x: 37px; open: !s.folded; }
+        if s.child && !s.heading: Dot { x: 37px; y: 13px; light: s.light; }
         VerticalLayout {
             x: s.child ? 58px : 9px;
-            width: parent.width - self.x - 9px;
+            width: parent.width - self.x - (root.has-menu ? 37px : 9px);
             alignment: center;
             spacing: 2px;
             Text {
@@ -87,6 +113,20 @@ component Row inherits Rectangle {
                 overflow: elide;
             }
         }
+        if root.has-menu: menu := ContextMenuArea {
+            Menu {
+                MenuItem {
+                    title: s.away ? "Take back" : "Put away and end its sessions";
+                    activated => { root.set-put-away(!s.away); }
+                }
+            }
+            more := More {
+                x: parent.width - self.width - 8px;
+                height: 28px;
+                about: s.name;
+                clicked => { menu.show({ x: more.x, y: more.y + more.height }); }
+            }
+        }
     }
 }
 
@@ -95,6 +135,7 @@ export component SessionList inherits Rectangle {
     in property <string> selected;
     callback choose(id: string);
     callback fold(id: string);
+    callback set-put-away(id: string, away: bool);
     callback new();
     in property <string> account;
     in property <string> signed-in-as;
@@ -153,6 +194,7 @@ export component SessionList inherits Rectangle {
                 selected: s.id == root.selected;
                 choose => { root.choose(s.id); }
                 fold => { root.fold(s.id); }
+                set-put-away(away) => { root.set-put-away(s.id, away); }
             }
         }
         if root.account != "": VerticalLayout {
