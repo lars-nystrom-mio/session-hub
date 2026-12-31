@@ -10,7 +10,7 @@ A module adds something playful or personal to the window, such as an animal ins
 
 ## Write one
 
-Copy `example` to `own` and build as usual, with `update.cmd` or `cargo build`. A new, changed or removed `own` is noticed. The environment variable `SESSION_HUB_MODULES` picks another of the folders for a build: `none` leaves yours out, and `example` shows the example.
+Copy `example` to `own` and build as usual, with `update.cmd` or `cargo build`. A new, changed or removed `own` is noticed. If it doesn't build, for example since a new version of the app has changed what modules get, `update.cmd` builds without it and says so. `cargo build` stops at the error. The environment variable `SESSION_HUB_MODULES` picks another of the folders for a build: `none` leaves yours out, and `example` shows the example.
 
 The app needs three files in the folder. The rest is up to you.
 
@@ -48,6 +48,6 @@ To look at it without the hub: `cargo run -- --samples`. The samples have their 
 
 - Change what sessions do or are told. It gets no connection to the hub.
 - Hide, delay, draw or answer permission requests and questions. Its two places are clipped and away from them, and it hears of something only when the window has been told, and of an answer only when it has been sent.
-- Take the app with it when it panics in `hear` or while it starts. One that panics in `hear` is dropped, and the dots come back if it drew the marks. If one panics while it starts, all of them are left out.
+- Take the app with it when it panics in `hear` or while it starts. One that panics in `hear` is dropped, also if it panics again in `Drop`, and the dots come back if it drew the marks. If one panics while it starts, all of them are left out.
 
 This is a boundary and not a lock. Modules are compiled in and run with the app's rights, so one that goes around `hear` can do what the app can, and one that is slow or panics in a timer or a callback of its own disturbs the window. Only build in code that you trust.

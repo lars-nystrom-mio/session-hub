@@ -183,8 +183,16 @@ impl Host {
 
     fn tell(&mut self, what: &Happening) {
         let before = self.modules.len();
-        self.modules
-            .retain_mut(|m| catch_unwind(AssertUnwindSafe(|| m.hear(what))).is_ok());
+        let mut at = 0;
+        while let Some(m) = self.modules.get_mut(at) {
+            if catch_unwind(AssertUnwindSafe(|| m.hear(what))).is_ok() {
+                at += 1;
+            } else {
+                let bad = self.modules.remove(at);
+                // It may panic again when it cleans up after itself.
+                let _ = catch_unwind(AssertUnwindSafe(|| drop(bad)));
+            }
+        }
         if self.modules.len() < before {
             self.show_marks();
         }
@@ -410,6 +418,26 @@ mod tests {
         assert_eq!(heard(&bad), all[..2]);
         assert_eq!(heard(&last), all);
         assert_eq!(host.modules.len(), 2);
+    }
+
+    #[test]
+    fn one_that_panics_again_when_dropped_does_no_harm() {
+        struct Twice;
+        impl Module for Twice {
+            fn hear(&mut self, _: &Happening) {
+                panic!("once");
+            }
+        }
+        impl Drop for Twice {
+            fn drop(&mut self) {
+                panic!("twice");
+            }
+        }
+        let (mut host, [other]) = listeners([""]);
+        host.modules.insert(0, Box::new(Twice));
+        hear(&mut host, Event::Connected);
+        assert_eq!(heard(&other), ["connected"]);
+        assert_eq!(host.modules.len(), 1);
     }
 
     #[test]
