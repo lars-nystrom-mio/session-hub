@@ -344,6 +344,9 @@ impl Window {
         app.on_text_to_copy(|row, whole| {
             with(|w| w.shown().text_to_copy(row as usize, whole)).into()
         });
+        app.on_piece_to_copy(|row, piece| {
+            with(|w| w.shown().piece_to_copy(row as usize, piece as usize)).into()
+        });
         app.on_link(|url| link::open(&url));
     }
 

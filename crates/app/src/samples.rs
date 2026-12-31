@@ -123,6 +123,7 @@ pub fn samples() -> Vec<Sample> {
             translations(),
         ),
         sample("emojis", Orchestrator, None, Idle, emojis()),
+        sample("typed", Orchestrator, None, Idle, typed()),
         sample("long-conversation", Orchestrator, None, Idle, long(LONG)),
         sample("just-started", Orchestrator, None, Stopped, vec![]),
     ]
@@ -1088,6 +1089,25 @@ fn emojis() -> Vec<Item> {
         claude(
             "Merged 🚀\n\n- One sign: 😀 🙂 🐛 🔥 ✅ ❌ ⚠️ ❤️ ✔️\n- Joined: 👩🏽‍💻 👨‍👩‍👧 🏳️‍🌈 🇸🇪 1️⃣\n- Not emojis: ✓ ✔ ✗ ▶ ▾ → ↓ ★ ☐ © 1 #\n\n**Bold 😄** and `code 😄`\n\n```\ntest result: ✅ 12 passed ✓\n```",
         ),
+    ]
+}
+
+/// The person's own Markdown, and what isn't meant as Markdown.
+fn typed() -> Vec<Item> {
+    vec![
+        you(
+            "Also this happened:\n```\n   Compiling slint v1.19.1\nerror[E0432]: unresolved import `crate::needs::asked_by`\n --> C:\\Workspace\\session-hub\\crates\\app\\modules\\own\\hubert\\hears.rs:4:25\n  |\n4 | use crate::needs::{Ask, asked_by};\n  |                         ^^^^^^^^ no `asked_by` in `needs`\n\nThat didn't build. Trying again without your modules in crates\\app\\modules\\own.\n```",
+        ),
+        claude("`asked_by` has moved. I'm mending it."),
+        you(
+            "## Two things\n\n1. **Mend** `hears.rs`\n3. Then *look at* [the docs](https://example.com):\n   - all of them\n\n> It has moved.\n\n```rust\nuse hub_core::asked::Ask;\n```\n\n| File | State |\n|---|---|\n| `hears.rs` | broken |",
+        ),
+        claude("Done."),
+        you(
+            "Look in C:\\Workspace\\.claude for <config> & co.\n    It is src/*.rs, not docs/*.md\n---\nOk?",
+        ),
+        you("```\ncargo test\n```"),
+        you("Yes, *go*"),
     ]
 }
 

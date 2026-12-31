@@ -1,8 +1,8 @@
 //! A conversation as the window's list wants it. What a row looks like is made when the row comes into view.
 use crate::color::colored;
 use crate::feed::{Answered, Change, Feed, Fold, Part, Row, Steps};
-use crate::markdown::Block;
-use crate::{Cell, Line, RowKind, RowView, TableRow, Tone, Went, clock, pictures, words};
+use crate::markdown::{Block, typed};
+use crate::{Cell, Line, Piece, RowKind, RowView, TableRow, Tone, Went, clock, pictures, words};
 use hub_core::conversation::{Item, Kind};
 use hub_core::passed;
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, StyledText, VecModel};
@@ -67,6 +67,14 @@ impl Conversation {
 
     pub fn text_to_copy(&self, row: usize, whole: bool) -> String {
         self.feed.borrow().text_to_copy(row, whole)
+    }
+
+    /// All of the code in this piece of the person's message.
+    pub fn piece_to_copy(&self, row: usize, piece: usize) -> String {
+        match typed(&self.text_to_copy(row, true)).into_iter().nth(piece) {
+            Some(Block::Code { text, .. }) => text,
+            _ => String::new(),
+        }
     }
 
     fn change(&self, f: impl FnOnce(&mut Feed)) {
@@ -172,11 +180,13 @@ fn person_view(feed: &Feed, item: usize, text: &str) -> RowView {
     let passed = passed::unwrap(text);
     let calls = feed.passed_on(item).iter().filter_map(|c| feed.item(*c));
     let went = calls.map(|c| words::of_passing(&c.title, &c.text));
-    let words = shortened(passed.map_or(text, |(words, _)| words));
+    let words = passed.map_or(text, |(words, _)| words);
+    let pieces = pieces(words);
     let own = feed.item(item).map_or(&[][..], |i| &i.pictures);
     RowView {
-        styled: StyledText::from_plain_text(&words),
-        text: words.as_ref().into(),
+        // One piece can be selected as a whole.
+        first: pieces.len() > 1,
+        pieces: model(pieces.into_iter()),
         pictures: model(own.iter().map(|p| pictures::load_small(p))),
         marker: passed
             .map_or(String::new(), |(_, after)| words::of_passed(after))
@@ -187,6 +197,51 @@ fn person_view(feed: &Feed, item: usize, text: &str) -> RowView {
         })),
         ..of_kind(RowKind::Person)
     }
+}
+
+/// The person's words as the blocks in their bubble. Too much text for one row is shown as it is, without its middle.
+fn pieces(words: &str) -> Vec<Piece> {
+    if words.is_empty() {
+        return vec![];
+    }
+    let blocks = typed(words);
+    let code = blocks.iter().map(|b| match b {
+        Block::Code { text, .. } => text.len(),
+        _ => 0,
+    });
+    // The middle of code can be left out without harm to the rest.
+    let (code, shown) = code.fold((0, 0), |(c, s), n| (c + n, s + n.min(SHOWN)));
+    if blocks.is_empty() || words.len() - code > SHOWN || shown > 3 * SHOWN {
+        return vec![Piece {
+            styled: StyledText::from_plain_text(&shortened(words)),
+            kind: RowKind::Text,
+            ..Default::default()
+        }];
+    }
+    let piece = |b: Block| {
+        let b = match b {
+            Block::Code { lang, text, indent } => Block::Code {
+                lang,
+                text: shortened(&text).into(),
+                indent,
+            },
+            b => b,
+        };
+        let r = block_view(&b);
+        Piece {
+            kind: r.kind,
+            styled: r.styled,
+            text: r.text,
+            marker: r.marker,
+            indent: r.indent,
+            level: r.level,
+            quote: r.quote,
+            colored: r.colored,
+            cells: r.cells,
+            lines: r.lines,
+        }
+    };
+    blocks.into_iter().map(piece).collect()
 }
 
 /// What the steps did, and to the right what is going on now.
@@ -495,6 +550,22 @@ mod tests {
         assert!(short.contains(&format!("\n… {} lines not shown …\n", 5000 - kept)));
         let one = shortened(&"å".repeat(9000)).into_owned();
         assert!(one.contains("… 5000 characters not shown …"), "{one}");
+    }
+
+    #[test]
+    fn the_persons_code_loses_its_middle_and_not_its_end() {
+        let log = "line\n".repeat(5000);
+        let c = Conversation::default();
+        let text = format!("See:\n```\n{log}```\n**Why?**");
+        c.replace(vec![Item::new(Kind::User, "", &text)], "");
+        let shown: Vec<Piece> = c.row_data(0).unwrap().pieces.iter().collect();
+        let kinds: Vec<_> = shown.iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, [RowKind::Text, RowKind::Code, RowKind::Text]);
+        assert!(shown[1].text.contains(" not shown …"));
+        assert_eq!(c.piece_to_copy(0, 1), log.trim_end());
+        assert_eq!(c.text_to_copy(0, true), text);
+        assert_eq!(pieces(&log).len(), 1);
+        assert_eq!(pieces("-").len(), 1);
     }
 
     #[test]

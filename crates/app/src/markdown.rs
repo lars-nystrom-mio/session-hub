@@ -1,5 +1,5 @@
 //! Markdown cut into blocks. Slint draws the text inside a block; headings, code, tables and lists are ours.
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 
 #[derive(Debug, PartialEq, Clone)]
@@ -29,8 +29,73 @@ pub fn blocks(src: &str) -> Vec<Block> {
     with_quotes(src).into_iter().map(|(b, _)| b).collect()
 }
 
+/// The blocks of what the person wrote. They may not have thought of it as Markdown, so nothing that they typed goes
+/// missing: a path keeps its backslashes, a tag is shown, a line keeps its indentation and a list its numbers.
+pub fn typed(src: &str) -> Vec<Block> {
+    let all = cut(&guarded(src), true);
+    all.into_iter().map(|(b, _)| b).collect()
+}
+
 /// The blocks, and with the first text in a quote also all that is quoted, without the marks.
 pub fn with_quotes(src: &str) -> Vec<(Block, Option<String>)> {
+    cut(src, false)
+}
+
+fn options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH
+}
+
+/// The person's text with a backslash before what Markdown would take away or change. Code is left as it is.
+fn guarded(src: &str) -> String {
+    let (mut keep, mut lines_under): (Vec<Range<usize>>, Vec<usize>) = (vec![], vec![]);
+    for (e, r) in Parser::new_ext(src, options()).into_offset_iter() {
+        match e {
+            Event::Code(_) | Event::Start(Tag::CodeBlock(_)) => keep.push(r),
+            Event::Start(Tag::Link {
+                link_type: LinkType::Autolink | LinkType::Email,
+                ..
+            }) => keep.push(r),
+            // A line under a text is meant to part it from the next one, not to make it a heading.
+            Event::Start(Tag::Heading { .. }) if !src[r.clone()].starts_with('#') => {
+                let text = src[r.clone()].trim_end();
+                let line = text.rfind('\n').map_or(0, |i| i + 1);
+                let mark = text[line..].find(['-', '=']).unwrap_or(0);
+                lines_under.push(r.start + line + mark);
+            }
+            _ => {}
+        }
+    }
+    let mut keep = keep.into_iter().peekable();
+    let mut out = String::with_capacity(src.len() + 16);
+    let mut before = ' ';
+    for (at, c) in src.char_indices() {
+        while keep.next_if(|r| r.end <= at).is_some() {}
+        let after = &src[at + c.len_utf8()..];
+        let is_kept = keep.peek().is_some_and(|r| r.contains(&at));
+        let guard = !is_kept
+            && match c {
+                '\\' | '<' | '&' => true,
+                // As in `src/*.rs`.
+                '*' if before == '/' => true,
+                // The backslash took away what the mark would do.
+                _ if before == '\\' => c.is_ascii_punctuation(),
+                '!' => after.starts_with('['),
+                // `[a]: b` says where a link goes, and isn't shown.
+                '[' => after
+                    .split_once(']')
+                    .is_some_and(|(_, then)| then.starts_with(':')),
+                _ => lines_under.contains(&at),
+            };
+        if guard {
+            out.push('\\');
+        }
+        out.push(c);
+        before = c;
+    }
+    out
+}
+
+fn cut(src: &str, typed: bool) -> Vec<(Block, Option<String>)> {
     let mut out = vec![];
     let mut quoted: Option<String> = None;
     let mut lists: Vec<Option<u64>> = vec![];
@@ -40,7 +105,7 @@ pub fn with_quotes(src: &str) -> Vec<(Block, Option<String>)> {
     let mut table: Option<Vec<Vec<String>>> = None;
     let mut span: Option<Range<usize>> = None;
 
-    fn inline(src: &str, span: &mut Option<Range<usize>>) -> String {
+    fn inline(src: &str, span: &mut Option<Range<usize>>, indented: bool) -> String {
         let Some(r) = span.take() else {
             return String::new();
         };
@@ -49,10 +114,15 @@ pub fn with_quotes(src: &str) -> Vec<(Block, Option<String>)> {
             .lines()
             .enumerate()
             .map(|(i, l)| {
+                let text = l.trim_start_matches([' ', '\t', '>']);
                 if i == 0 {
-                    l
+                    l.to_string()
+                } else if indented {
+                    // Other spaces would be taken away there.
+                    let before = l[..l.len() - text.len()].replace('\t', "    ");
+                    before.replace(' ', "\u{a0}") + text
                 } else {
-                    l.trim_start_matches([' ', '\t', '>'])
+                    text.to_string()
                 }
             })
             .collect::<Vec<_>>()
@@ -61,8 +131,7 @@ pub fn with_quotes(src: &str) -> Vec<(Block, Option<String>)> {
             .to_string()
     }
 
-    let parser = Parser::new_ext(src, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH);
-    for (e, r) in parser.into_offset_iter() {
+    for (e, r) in Parser::new_ext(src, options()).into_offset_iter() {
         // A tight list item has no paragraph of its own, so its text ends where the next block starts.
         let block_edge = matches!(
             e,
@@ -76,7 +145,7 @@ pub fn with_quotes(src: &str) -> Vec<(Block, Option<String>)> {
             ) | Event::End(TagEnd::Item | TagEnd::Paragraph)
         );
         if block_edge && span.is_some() {
-            let md = inline(src, &mut span);
+            let md = inline(src, &mut span, typed && lists.is_empty() && quote == 0);
             let text = Block::Text {
                 md,
                 indent: lists.len().saturating_sub(1) as i32,
@@ -93,8 +162,10 @@ pub fn with_quotes(src: &str) -> Vec<(Block, Option<String>)> {
             Event::Start(Tag::Item) => {
                 marker = match lists.last_mut() {
                     Some(Some(n)) => {
+                        let own = src[r].split(['.', ')']).next().filter(|_| typed);
+                        let number = own.map_or(n.to_string(), str::to_string);
                         *n += 1;
-                        format!("{}.", *n - 1)
+                        format!("{number}.")
                     }
                     _ => "•".into(),
                 }
@@ -113,7 +184,7 @@ pub fn with_quotes(src: &str) -> Vec<(Block, Option<String>)> {
             }
             Event::Start(Tag::Heading { level, .. }) => heading = level as i32,
             Event::End(TagEnd::Heading(_)) => {
-                let md = inline(src, &mut span);
+                let md = inline(src, &mut span, false);
                 out.push((Block::Heading { md, level: heading }, None));
             }
             Event::Start(Tag::CodeBlock(k)) => {
@@ -139,7 +210,7 @@ pub fn with_quotes(src: &str) -> Vec<(Block, Option<String>)> {
                 table.iter_mut().for_each(|t| t.push(vec![]))
             }
             Event::End(TagEnd::TableCell) => {
-                let cell = inline(src, &mut span);
+                let cell = inline(src, &mut span, false);
                 if let Some(row) = table.as_mut().and_then(|t| t.last_mut()) {
                     row.push(cell)
                 }
@@ -167,6 +238,8 @@ pub fn with_quotes(src: &str) -> Vec<(Block, Option<String>)> {
                 | Tag::Link { .. }
                 | Tag::Image { .. },
             ) => {
+                // The text begins after a backslash that keeps its first sign from being a mark.
+                let r = r.start - usize::from(src[..r.start].ends_with('\\'))..r.end;
                 span = Some(match span {
                     Some(s) => s.start.min(r.start)..s.end.max(r.end),
                     None => r,
@@ -278,5 +351,50 @@ mod tests {
                 indent: 0
             }]
         );
+    }
+
+    #[test]
+    fn what_the_person_typed_stays() {
+        let text = |src: &str| match &typed(src)[..] {
+            [Block::Text { md, .. }] => md.clone(),
+            other => panic!("{other:?}"),
+        };
+        let shown = |src: &str| {
+            let md = text(src);
+            let parsed = Parser::new_ext(&md, options());
+            let parts = parsed.filter_map(|e| match e {
+                Event::Text(t) | Event::Code(t) => Some(t.to_string()),
+                Event::SoftBreak => Some("\n".into()),
+                Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph) => None,
+                other => panic!("{other:?} in {md}"),
+            });
+            parts.collect::<String>().replace('\u{a0}', " ")
+        };
+        for same in [
+            r"C:\Workspace\.claude\_x\*.rs and \\server\[a]\",
+            "a <div class=\"b\"> & &amp; <!-- c -->",
+            "<add key=\"a\" />",
+            "Yes\n    indented\n  less",
+            "Above\n---",
+            "Above\n===",
+            "[Note]: this",
+            "src/*.rs and docs/*.md",
+            r"\*not\* \`code\`",
+            "a_b_c, ~5 to ~7",
+        ] {
+            assert_eq!(shown(same), same);
+        }
+        assert_eq!(text("![x](y)"), "\\![x](y)");
+        assert_eq!(text("**b** `C:\\.a<b>`"), "**b** `C:\\.a<b>`");
+        let numbers = [t("yes", 0, "1."), t("no", 0, "3.")];
+        assert_eq!(typed("1. yes\n3. no"), numbers);
+        let log = "  a\\.b <c>\n\n ^^^ & `d`";
+        let code = Block::Code {
+            lang: "".into(),
+            text: log.into(),
+            indent: 0,
+        };
+        let src = format!("This:\n```\n{log}\n```");
+        assert_eq!(typed(&src), [t("This:", 0, ""), code]);
     }
 }

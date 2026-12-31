@@ -17,11 +17,26 @@ export struct TableRow { header: bool, cells: [Cell] }
 export struct Line { text: string, sign: int }
 // Where the person's message was passed on: what to say, and the session's name.
 export struct Went { text: string, to: string }
+// A block of what the person wrote. The fields are those of a row.
+export struct Piece {
+    kind: RowKind,
+    styled: styled-text,
+    text: string,
+    marker: string,
+    indent: int,
+    level: int,
+    quote: bool,
+    colored: bool,
+    cells: [TableRow],
+    lines: [Line],
+}
 export struct RowView {
     kind: RowKind,
     tone: Tone,
     styled: styled-text,
     text: string,
+    // The person's words, which are drawn in one bubble.
+    pieces: [Piece],
     // The person's, made small.
     pictures: [image],
     // A list item's bullet or number, a code block's language, how a fold went, or how the person's words came here.
@@ -31,7 +46,7 @@ export struct RowView {
     quote: bool,
     // A quote begins here, and can be copied by itself.
     can-take: bool,
-    // The first row of an answer or a message between sessions.
+    // The first row of an answer or a message between sessions, or a message of the person's with several blocks.
     first: bool,
     // `styled` holds the code in colors, and `text` nothing.
     colored: bool,
@@ -69,6 +84,8 @@ component Styled inherits StyledText {
 export component Mono inherits Rectangle {
     in property <string> text;
     in property <color> ink: Look.text;
+    preferred-width: input.preferred-width;
+    min-width: 0px;
     preferred-height: input.preferred-height;
     min-height: input.preferred-height;
     input := TextInput {
@@ -225,20 +242,23 @@ component Box inherits Rectangle {
 
 component Table inherits Rectangle {
     in property <RowView> r;
+    // Its width. It can't be read from the table, since a bubble is as wide as what is in it.
+    in property <length> room;
+    in property <color> edge: Look.line;
     callback link(string);
     border-width: 1px;
-    border-color: Look.line;
+    border-color: root.edge;
     border-radius: 5px;
     clip: true;
     VerticalLayout {
         padding: 1px;
         for t[n] in r.cells: VerticalLayout {
-            if n > 0: Rectangle { height: 1px; background: Look.line; }
-            line := Rectangle {
+            if n > 0: Rectangle { height: 1px; background: root.edge; }
+            Rectangle {
                 background: t.header ? Look.card : transparent;
                 HorizontalLayout {
                     for c in t.cells: VerticalLayout {
-                        width: line.width * c.share;
+                        width: (root.room - 2px) * c.share;
                         padding: 7px;
                         padding-left: 10px;
                         padding-right: 10px;
@@ -250,6 +270,81 @@ component Table inherits Rectangle {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+// A paragraph, or an item in a list.
+component Words inherits HorizontalLayout {
+    in property <string> marker;
+    in property <bool> quote;
+    in property <styled-text> styled;
+    in property <color> bar: Look.line;
+    callback link(string);
+    spacing: 8px;
+    if root.quote: Rectangle { width: 3px; background: root.bar; }
+    if root.marker != "": Text {
+        text: root.marker;
+        color: Look.dim;
+        font-size: Look.size;
+        width: 20px;
+        horizontal-alignment: right;
+    }
+    Styled {
+        text: root.styled;
+        default-color: root.quote ? Look.dim : Look.text;
+        horizontal-stretch: 1;
+        link-clicked(url) => { root.link(url); }
+    }
+}
+
+component Heading inherits Styled {
+    in property <int> level;
+    default-font-size: root.level == 1 ? 22px : root.level == 2 ? 18.7px : 16.5px;
+}
+
+// What the person wrote, as wide as it needs to be.
+component Bubble inherits HorizontalLayout {
+    in property <[Piece]> pieces;
+    in property <length> most;
+    callback link(string);
+    callback copy(int);
+    alignment: end;
+    Rectangle {
+        width: min(content.preferred-width, root.most);
+        background: Look.person;
+        border-radius: 11px;
+        content := VerticalLayout {
+            padding: 11.5px;
+            padding-left: 15.4px;
+            padding-right: 15.4px;
+            spacing: 9px;
+            for p[n] in root.pieces: VerticalLayout {
+                padding-left: p.indent * 24px;
+                if p.kind == RowKind.text: Words {
+                    marker: p.marker;
+                    quote: p.quote;
+                    styled: p.styled;
+                    bar: Look.rail;
+                    link(url) => { root.link(url); }
+                }
+                if p.kind == RowKind.heading: Heading {
+                    level: p.level;
+                    text: p.styled;
+                    link-clicked(url) => { root.link(url); }
+                }
+                if p.kind == RowKind.code || p.kind == RowKind.change: Box {
+                    r: { kind: p.kind, styled: p.styled, text: p.text, marker: p.marker, colored: p.colored, lines: p.lines };
+                    copy => { root.copy(n); }
+                }
+                if p.kind == RowKind.table: Table {
+                    r: { kind: p.kind, cells: p.cells };
+                    room: root.most - 30.8px;
+                    edge: Look.rail;
+                    link(url) => { root.link(url); }
+                }
+                if p.kind == RowKind.rule: Rectangle { height: 1px; background: Look.rail; }
             }
         }
     }
@@ -272,6 +367,8 @@ component Block inherits Rectangle {
     callback open-picture(int);
     // The whole answer or message, or only this block.
     callback copy(whole: bool);
+    // The code in one of the pieces of the person's message.
+    callback copy-piece(int);
     property <bool> box: r.kind == RowKind.code || r.kind == RowKind.change;
     property <bool> fold: r.kind == RowKind.fold;
     // The fold that begins a box, or one that is closed.
@@ -311,7 +408,7 @@ component Block inherits Rectangle {
             }
         }
         if r.pictures.length > 0: Rectangle {
-            height: pictures.height + (r.text == "" ? 0px : 8px);
+            height: pictures.height + (r.pieces.length == 0 ? 0px : 8px);
             pictures := Pictures {
                 x: 0px;
                 y: 0px;
@@ -322,21 +419,11 @@ component Block inherits Rectangle {
                 open(n) => { root.open-picture(n); }
             }
         }
-        // The text is also in `text`, to tell whether there is any.
-        if r.kind == RowKind.person && r.text != "": Rectangle {
-            height: bubble-text.preferred-height + 23px;
-            Rectangle {
-                x: parent.width - self.width;
-                width: min(bubble-text.preferred-width + 32px, parent.width * 85%);
-                background: Look.person;
-                border-radius: 11px;
-                bubble-text := Styled {
-                    x: 15.4px;
-                    y: 11.5px;
-                    width: parent.width - 30.8px;
-                    text: r.styled;
-                }
-            }
+        if r.pieces.length > 0: Bubble {
+            pieces: r.pieces;
+            most: root.column * 85%;
+            link(url) => { root.link(url); }
+            copy(n) => { root.copy-piece(n); }
         }
         for w in r.went: HorizontalLayout {
             alignment: end;
@@ -357,33 +444,23 @@ component Block inherits Rectangle {
             font-size: Look.small;
             wrap: word-wrap;
         }
-        if r.kind == RowKind.text: HorizontalLayout {
-            spacing: 8px;
-            if r.quote: Rectangle { width: 3px; background: Look.line; }
-            if r.marker != "": Text {
-                text: r.marker;
-                color: Look.dim;
-                font-size: Look.size;
-                width: 20px;
-                horizontal-alignment: right;
-            }
-            Styled {
-                text: r.styled;
-                default-color: r.quote ? Look.dim : Look.text;
-                horizontal-stretch: 1;
-                link-clicked(url) => { root.link(url); }
-            }
+        if r.kind == RowKind.text: Words {
+            marker: r.marker;
+            quote: r.quote;
+            styled: r.styled;
             // Room for the button of the quote.
-            if r.quote: Rectangle { width: 24px; }
+            padding-right: r.quote ? 32px : 0px;
+            link(url) => { root.link(url); }
         }
-        if r.kind == RowKind.heading: Styled {
+        if r.kind == RowKind.heading: Heading {
+            level: r.level;
             text: r.styled;
-            default-font-size: r.level == 1 ? 22px : r.level == 2 ? 18.7px : 16.5px;
             link-clicked(url) => { root.link(url); }
         }
         if root.box: Box { r: r; copy => { root.copy(false); } toggle => { root.toggle(); } }
         if r.kind == RowKind.table: Table {
             r: r;
+            room: root.column - root.inset - (root.inset > 0px ? 13px : 0px);
             link(url) => { root.link(url); }
         }
         if r.kind == RowKind.rule: Rectangle { height: 1px; background: Look.line; }
@@ -453,6 +530,14 @@ export component Conversation inherits Rectangle {
     callback open-picture(row: int, picture: int);
     // The full text of a row, or of the whole answer it begins.
     callback text-to-copy(int, whole: bool) -> string;
+    // The code in a piece of the person's message.
+    callback piece-to-copy(row: int, piece: int) -> string;
+    function take(text: string) {
+        clipboard.text = text;
+        clipboard.select-all();
+        clipboard.copy();
+        clipboard.text = "";
+    }
 
     // The view stays at the end while text comes, until the person scrolls up.
     property <bool> follow: true;
@@ -504,11 +589,9 @@ export component Conversation inherits Rectangle {
             go-to(name) => { root.go-to(name); }
             open-picture(n) => { root.open-picture(i, n); }
             copy(whole) => {
-                clipboard.text = root.text-to-copy(i, whole);
-                clipboard.select-all();
-                clipboard.copy();
-                clipboard.text = "";
+                root.take(root.text-to-copy(i, whole));
             }
+            copy-piece(n) => { root.take(root.piece-to-copy(i, n)); }
         }
     }
     // Only a text field can reach the clipboard.
