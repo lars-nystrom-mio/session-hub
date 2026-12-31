@@ -205,6 +205,37 @@ impl Plan {
     }
 }
 
+pub fn in_several_repos(plan: &Plan) -> bool {
+    let repo = plan.items.first().map(|i| &i.repo);
+    plan.items.iter().any(|i| Some(&i.repo) != repo)
+}
+
+/// `#12`. An orchestrator makes up a short name for what has no issue, and nobody else knows it.
+pub fn number(i: &Item) -> Option<String> {
+    let is_number = i.id.bytes().all(|b| b.is_ascii_digit());
+    is_number.then(|| format!("#{}", i.id))
+}
+
+/// An item where others are said to wait for it: its number, with the repository if there are several, or its title.
+pub fn short(plan: &Plan, key: &str) -> String {
+    let Some(i) = plan.item(key) else {
+        return key.into();
+    };
+    match number(i) {
+        Some(_) if in_several_repos(plan) => key.into(),
+        Some(number) => number,
+        None => i.title.clone(),
+    }
+}
+
+/// An item's number as in `short`, and its title. Only the title if it has no number.
+pub fn full_title(plan: &Plan, i: &Item) -> String {
+    match number(i) {
+        Some(_) => format!("{} {}", short(plan, &i.key()), i.title),
+        None => i.title.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,6 +8,7 @@ use crate::log::Log;
 use crate::process::{Output, Process};
 use crate::pulls::{Asker, pause};
 use crate::roles::{MARK, TIDY, after_compact, for_the_person, instructions};
+use crate::slack;
 use crate::store::{KINDS, Message as Said, Record, Report, Store, VERSION};
 use crate::terminal::is_open;
 use crate::timers::Running;
@@ -29,6 +30,7 @@ use hub_core::session::{
     self, Archived, Earlier, Mode, Need, Reported, Role, Session, Setup, State, Update,
 };
 use hub_core::settings::Settings;
+use hub_core::slack::Going;
 pub use hub_core::steps;
 use hub_core::wire::NewSession;
 use hub_core::wire::{Answer as Chosen, Outcome, Request};
@@ -67,6 +69,7 @@ pub struct Config {
     pub idle: Option<Duration>,
     /// How to learn what has become of a pull request.
     pub ask_pull: Asker,
+    pub slack: slack::Place,
 }
 
 #[derive(Debug)]
@@ -108,6 +111,8 @@ type Answer<T> = Result<T, String>;
 
 enum Message {
     Ask(Request, Sender<Outcome>),
+    /// How it goes with Slack.
+    Slack(Going),
     Subscribe(Window),
     /// Whose token is this?
     Role(String, Sender<Option<Role>>),
@@ -167,6 +172,13 @@ impl Hub {
         let (queue, messages) = channel();
         let tools = Tools::listen().map_err(StartError::Io)?;
         tools.serve(&ToolDesk(queue.clone()));
+        let (asks, tells) = (queue.clone(), queue.clone());
+        let desk = slack::Desk {
+            place: config.slack.clone(),
+            data: config.data.clone(),
+            ask: Box::new(move |request| ask(&asks, request)),
+            tell: Box::new(move |going| drop(tells.send(Message::Slack(going)))),
+        };
         let mut inner = Inner {
             log: Log::open(&config.data),
             store: Store::new(&config.data),
@@ -185,10 +197,14 @@ impl Hub {
             asks_pulls: false,
             looked: None,
             tools,
+            slack: slack::start(desk),
+            going: Going::default(),
             lock,
         };
         inner.log.note("hub started");
         inner.load();
+        let follow = slack::follower(&inner.slack);
+        let _ = queue.send(Message::Subscribe(Box::new(follow)));
         let thread = std::thread::spawn(move || {
             inner.go_on();
             inner.tidy();
@@ -202,9 +218,7 @@ impl Hub {
 
     /// Wait for what comes of a request. For `Quit` that is when the hub begins to end.
     pub fn ask(&self, request: Request) -> Outcome {
-        let (tx, rx) = channel();
-        let _ = self.queue.send(Message::Ask(request, tx));
-        rx.recv().unwrap_or(Err("The hub has stopped.".into()))
+        ask(&self.queue, request)
     }
 
     /// Everything there is, and then every change, until `window` gives false.
@@ -221,7 +235,16 @@ impl Hub {
     }
 }
 
+fn ask(queue: &Sender<Message>, request: Request) -> Outcome {
+    let (tx, rx) = channel();
+    let _ = queue.send(Message::Ask(request, tx));
+    rx.recv().unwrap_or(Err("The hub has stopped.".into()))
+}
+
 struct Inner {
+    slack: Sender<slack::News>,
+    /// How it goes with Slack.
+    going: Going,
     log: Log,
     store: Store,
     archive: Archive,
@@ -600,6 +623,20 @@ impl Inner {
                     .and_then(|at| self.take_from_terminal(at, open));
                 let _ = reply.send(back.map(|()| None));
             }
+            // Slack may take its time, so its own thread answers.
+            Message::Ask(Request::Slack { keys }, reply) => {
+                let _ = self.slack.send(slack::News::Keys(keys, reply));
+            }
+            Message::Ask(Request::TrySlack, reply) => {
+                let _ = self.slack.send(slack::News::Try(reply));
+            }
+            Message::Slack(going) => {
+                if going.bad && going != self.going {
+                    self.log.note(&format!("Slack: {}", going.text));
+                }
+                self.going = going.clone();
+                self.tell(&Update::Slack { going });
+            }
             Message::Ask(request, reply) => {
                 let outcome = self.ask(request);
                 // Nobody may be waiting for it any more, which is fine.
@@ -611,6 +648,9 @@ impl Inner {
                 let account = self.account.clone();
                 if (account == Account::default() || window(&Update::Account { account }))
                     && window(&self.told_settings())
+                    && window(&Update::Slack {
+                        going: self.going.clone(),
+                    })
                     && self.sessions.iter().all(|r| window(&r.whole()))
                     && (self.archived.is_empty() || window(&self.told_archived()))
                     && window(&Update::All)
@@ -817,8 +857,8 @@ impl Inner {
                 let at = self.find(&session)?;
                 return self.leave_to_terminal(at).map(Some);
             }
-            // Takes too long for this thread, so `handle` has it.
-            Request::FromTerminal { .. } => {}
+            // These take too long for this thread, so `handle` has them.
+            Request::FromTerminal { .. } | Request::Slack { .. } | Request::TrySlack => {}
             Request::Settings { settings } => self.set_settings(settings)?,
             Request::Ping => {}
             Request::Quit => {
@@ -2971,6 +3011,11 @@ fn is_inside(folder: &Path, outer: &Path) -> bool {
 fn check_settings(s: &Settings) -> Answer<()> {
     if !IDLE_MINUTES.contains(&s.idle_minutes) || !SESSIONS.contains(&s.sessions) {
         return Err("That is outside what the app can use.".into());
+    }
+    // It goes into what is sent to Slack.
+    let user = &s.slack.user;
+    if user.len() > 40 || !user.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("That isn't a member ID. It looks like U012AB3CD.".into());
     }
     match &s.for_new {
         Some(new) => check_setups(&new.own, Some(&new.for_sessions)),

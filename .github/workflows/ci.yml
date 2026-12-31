@@ -50,6 +50,9 @@ jobs:
           retention-days: 14
       # Last, since it builds the app anew.
       - name: The example module still fits
-        run: cargo clippy -p session-hub --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy -p session-hub --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test -p session-hub --locked built_in
         env:
           SESSION_HUB_MODULES: example

@@ -65,6 +65,7 @@ fn run_hub() -> Result<(), Box<dyn Error>> {
         claude_config: None,
         idle: None,
         ask_pull: hub::pulls::ask,
+        slack: Default::default(),
     };
     match Server::start(config, version::VERSION) {
         Ok(server) => server.wait(),

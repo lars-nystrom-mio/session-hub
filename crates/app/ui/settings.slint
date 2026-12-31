@@ -1,6 +1,6 @@
 // The settings of the app as a whole, and what its sessions are told. Rust makes what is shown (settings.rs).
 import { ScrollView } from "std-widgets.slint";
-import { Look, Button } from "look.slint";
+import { Look, Button, Field } from "look.slint";
 import { Heading, Label, Pill, Setup, SetupPicker } from "setup.slint";
 
 export struct Amount { n: int, text: string }
@@ -16,6 +16,14 @@ export struct SettingsView {
     own: Setup,
     for-sessions: Setup,
     chosen: bool,
+    // What goes to Slack: nothing, that something waits, or what it is too.
+    slack: int,
+    // The hub has these keys.
+    slack-bot: bool,
+    slack-app: bool,
+    // How it goes, from the hub.
+    slack-going: string,
+    slack-bad: bool,
 }
 
 component Amounts inherits HorizontalLayout {
@@ -42,6 +50,17 @@ export component SettingsPage inherits Rectangle {
     callback set-new(own: Setup, for-sessions: Setup);
     callback follow-last();
     callback show-told(int);
+    in-out property <string> slack-user;
+    in-out property <string> slack-bot;
+    in-out property <string> slack-app;
+    // What came of the last button there.
+    in property <string> slack-said;
+    in property <bool> slack-failed;
+    callback set-slack(int);
+    callback new-slack-app();
+    callback save-slack();
+    callback try-slack();
+    callback forget-slack();
 
     if !settings.known: Label { text: "Waiting for the hub."; }
     if settings.known: scroll := ScrollView {
@@ -80,6 +99,56 @@ export component SettingsPage inherits Rectangle {
             if settings.chosen: HorizontalLayout {
                 alignment: start;
                 Button { text: "Use the same as the last one instead"; clicked => { root.follow-last(); } }
+            }
+            Rectangle { height: 8px; }
+            Heading { text: "Tell me in Slack when something needs me"; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+                for name[i] in ["Off", "Only that something does", "What it is, and let me answer there"]: Pill {
+                    text: name;
+                    chosen: i == settings.slack;
+                    clicked => { root.set-slack(i); }
+                }
+            }
+            Label {
+                text: settings.slack == 0 ? "Nothing goes to Slack."
+                    : settings.slack == 1 ? "You get a message when something has waited for half a minute. It has no names, and doesn't say what it is about."
+                    : "The question, the plan or the command goes to Slack as text, with buttons. Whoever is signed in there as you can then allow commands on this computer, so make sure that your work is fine with that.";
+            }
+            if settings.slack != 0: VerticalLayout {
+                spacing: 8px;
+                Rectangle { height: 2px; }
+                Label { text: "It needs a Slack app of your own. The button opens Slack with everything filled in. Create it, and install it in your workspace. Then copy these here:"; }
+                HorizontalLayout {
+                    alignment: start;
+                    Button { text: "Create the Slack app"; clicked => { root.new-slack-app(); } }
+                }
+                Label { text: "Your member ID. In Slack: your profile, the three dots, Copy member ID."; }
+                Field { placeholder: "U…"; text <=> root.slack-user; accepted => { root.save-slack(); } }
+                Label { text: "The bot token. On the app's page: OAuth & Permissions."; }
+                Field {
+                    secret: true;
+                    placeholder: settings.slack-bot ? "Saved. Paste another to replace it." : "xoxb-…";
+                    text <=> root.slack-bot;
+                    accepted => { root.save-slack(); }
+                }
+                if settings.slack == 2: Label { text: "The app-level token, for your answers. On the app's page: Basic Information, App-Level Tokens, with the scope connections:write."; }
+                if settings.slack == 2: Field {
+                    secret: true;
+                    placeholder: settings.slack-app ? "Saved. Paste another to replace it." : "xapp-…";
+                    text <=> root.slack-app;
+                    accepted => { root.save-slack(); }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 9px;
+                    Button { text: "Save"; primary: true; clicked => { root.save-slack(); } }
+                    Button { text: "Send a test message"; enabled: settings.slack-bot; clicked => { root.try-slack(); } }
+                    if settings.slack-bot || settings.slack-app: Button { text: "Remove the tokens"; clicked => { root.forget-slack(); } }
+                }
+                if root.slack-said != "": Text { text: root.slack-said; color: root.slack-failed ? Look.bad : Look.text; font-size: Look.size; wrap: word-wrap; }
+                if settings.slack-going != "": Text { text: settings.slack-going; color: settings.slack-bad ? Look.warn : Look.dim; font-size: Look.small; wrap: word-wrap; }
             }
             Rectangle { height: 8px; }
             Heading { text: "What the app tells its sessions"; }

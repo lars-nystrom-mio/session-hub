@@ -1,80 +1,27 @@
 //! What a session asks the person: a permission request, questions with choices, the go for a plan, or a decision on
 //! what it has done.
-use crate::{Choice, Line, NeedView, Question, clock, words};
-use hub_core::conversation::describe_tool;
-use hub_core::plan::{Gate, Item, Plan, Start};
-use hub_core::pull::Pull;
+use crate::{Choice, Line, NeedView, Question, clock};
+use hub_core::asked::{Ask, about, all_of, items, of_request};
 use hub_core::question::Question as Asked;
-use hub_core::session::{Need, Reported, Session, State};
+use hub_core::session::{Need, Session};
 use hub_core::wire::Answer;
 use serde_json::Value;
 use slint::{Model, ModelRc, VecModel};
 use std::collections::BTreeMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 /// The questions of one need, with what the person has picked and written so far.
 pub type Questions = Rc<VecModel<Question>>;
 
-/// Something that waits for the person.
-#[derive(Clone, Copy)]
-pub enum Ask<'a> {
-    Need(&'a Need),
-    /// The orchestrator goes on meanwhile.
-    Question(&'a Asked),
-    Go(&'a Plan, &'a Gate),
-    Review(&'a Reported, Option<&'a Pull>),
+/// What the window needs of it.
+pub trait InWindow {
+    fn questions(&self) -> Questions;
+    /// `more` is how many others wait in the same session.
+    fn view(&self, session: &Session, questions: &Questions, more: usize) -> NeedView;
 }
 
-/// What a session waits for, in the order that it asked.
-pub fn asked_by(session: &Session) -> Vec<Ask<'_>> {
-    let mut all: Vec<_> = session.needs.iter().map(Ask::Need).collect();
-    if let Some(plan) = &session.plan
-        && let Some(gate) = &plan.gate
-    {
-        // After the person has written something it is the orchestrator's turn, as long as it is at it.
-        let at_it = matches!(
-            session.state,
-            State::Working | State::Waiting | State::Queued
-        );
-        if !session.put_away && !(gate.heard && at_it) {
-            all.push(Ask::Go(plan, gate));
-        }
-    }
-    if !session.put_away {
-        all.extend(session.questions.iter().map(Ask::Question));
-    }
-    let review = session.review();
-    all.extend(review.map(|r| Ask::Review(r, session.pull.as_ref())));
-    all.sort_by_key(Ask::since);
-    all
-}
-
-impl Ask<'_> {
-    pub fn since(&self) -> u64 {
-        match self {
-            Ask::Need(n) => n.asked,
-            Ask::Question(q) => q.since,
-            Ask::Go(_, gate) => gate.since,
-            Ask::Review(r, _) => r.at * 1_000_000,
-        }
-    }
-
-    /// A plan that is changed while it waits is another one, since the go is for what the person has seen.
-    pub fn id(&self, session: &Session) -> String {
-        match self {
-            Ask::Need(n) => n.id.clone(),
-            Ask::Question(q) => q.id.clone(),
-            Ask::Go(plan, gate) => {
-                let mut hash = DefaultHasher::new();
-                format!("{:?}{:?}", plan.items, gate.questions).hash(&mut hash);
-                format!("go {} {} {:x}", session.id, gate.since, hash.finish())
-            }
-            Ask::Review(r, _) => format!("review {} {}", session.id, r.at),
-        }
-    }
-
-    pub fn questions(&self) -> Questions {
+impl InWindow for Ask<'_> {
+    fn questions(&self) -> Questions {
         match self {
             Ask::Need(need) => questions(need),
             Ask::Question(q) => Rc::new([with_choices(q)].into_iter().collect()),
@@ -89,8 +36,7 @@ impl Ask<'_> {
         }
     }
 
-    /// `more` is how many others wait in the same session.
-    pub fn view(&self, session: &Session, questions: &Questions, more: usize) -> NeedView {
+    fn view(&self, session: &Session, questions: &Questions, more: usize) -> NeedView {
         let (waited, long) = clock::waited(self.since(), clock::now());
         let view = NeedView {
             waited: waited.into(),
@@ -111,7 +57,7 @@ impl Ask<'_> {
                 title: "Start this plan?".into(),
                 about: plan.title.as_str().into(),
                 plan: true,
-                ..with_lines(items(plan), view)
+                ..with_lines(items(plan).map(plain).collect(), view)
             },
             Ask::Review(r, pull) => NeedView {
                 title: r.summary.as_str().into(),
@@ -140,37 +86,11 @@ pub fn is_ready(questions: &Questions) -> bool {
     answers(questions).is_some()
 }
 
-/// One line for each item, with when it starts.
-fn items(plan: &Plan) -> Vec<Line> {
-    let short = |key: &str| crate::plan::short(plan, key);
-    let one = |i: &Item| {
-        let after: Vec<_> = i.after.iter().map(|a| short(a)).collect();
-        let mut when = match i.start {
-            Start::Now => "starts at once".into(),
-            Start::Later => "starts later".into(),
-            Start::Hold => "held".into(),
-            Start::Skip => "skipped".to_string(),
-        };
-        if !after.is_empty() && matches!(i.start, Start::Now | Start::Later) {
-            when = format!("starts after {}", after.join(", "));
-        } else if !after.is_empty() {
-            when += &format!(", after {}", after.join(", "));
-        }
-        if i.proposed {
-            when += " (suggested order)";
-        }
-        if let Some(q) = i.question {
-            when += &format!(", waits for question {q}");
-        }
-        if !i.reason.is_empty() {
-            when += &format!(", {}", i.reason);
-        }
-        Line {
-            text: format!("{}: {when}", crate::plan::full_title(plan, i)).into(),
-            sign: 0,
-        }
-    };
-    plan.items.iter().map(one).collect()
+fn plain(text: String) -> Line {
+    Line {
+        text: text.into(),
+        sign: 0,
+    }
 }
 
 fn questions(need: &Need) -> Questions {
@@ -268,7 +188,7 @@ fn view_of_need(need: &Need, view: NeedView) -> NeedView {
         // The question says it all.
         return view;
     }
-    let mut title = words::of_request(&need.tool, &need.input);
+    let mut title = of_request(&need.tool, &need.input);
     if let Some(first) = title.get_mut(..1) {
         first.make_ascii_uppercase();
     }
@@ -289,11 +209,7 @@ fn with_lines(lines: Vec<Line>, view: NeedView) -> NeedView {
 
 /// All of the command or change, since the person is about to allow it.
 fn lines(need: &Need) -> Vec<Line> {
-    let input = &need.input;
-    let text = match need.tool.as_str() {
-        "ExitPlanMode" => input["plan"].as_str().unwrap_or("").into(),
-        _ => describe_tool(&need.tool, input),
-    };
+    let text = all_of(need);
     let is_change = matches!(need.tool.as_str(), "Edit" | "Write");
     // A change begins with the path, which has its own place.
     let lines = text.lines().skip(usize::from(is_change));
@@ -316,25 +232,6 @@ fn rows(lines: &[Line]) -> usize {
     lines.iter().map(one).sum()
 }
 
-fn about(need: &Need) -> String {
-    let input = &need.input;
-    let s = |k: &str| input[k].as_str().filter(|t| !t.is_empty());
-    let mut parts: Vec<&str> = vec![];
-    parts.extend(match need.tool.as_str() {
-        "Edit" | "Write" => s("file_path"),
-        "Bash" | "PowerShell" => s("description"),
-        _ => None,
-    });
-    for (key, text) in [
-        ("replace_all", "Every place in the file."),
-        ("run_in_background", "It runs on in the background."),
-        ("dangerouslyDisableSandbox", "Outside the sandbox."),
-    ] {
-        parts.extend((input[key] == true).then_some(text));
-    }
-    parts.join("\n")
-}
-
 fn model<T: Clone + 'static>(all: impl Iterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(all.collect::<VecModel<T>>())
 }
@@ -342,6 +239,8 @@ fn model<T: Clone + 'static>(all: impl Iterator<Item = T>) -> ModelRc<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_core::asked::asked_by;
+    use hub_core::session::State;
     use serde_json::json;
 
     fn need(tool: &str, input: Value) -> Need {
@@ -461,29 +360,5 @@ mod tests {
         let mut over = session.clone();
         over.pull.as_mut().unwrap().state = merged;
         assert!(asked_by(&over).is_empty());
-    }
-
-    #[test]
-    fn a_plan_says_when_each_item_starts() {
-        let plan = json!({"questions":["Q?"],"items":[
-            {"repo":"a","id":"1","title":"One","start":"now"},
-            {"repo":"a","id":"2","title":"Two","start":"later","after":["1"],"proposed":true},
-            {"repo":"a","id":"3","title":"Three","start":"hold","question":1},
-            {"repo":"a","id":"4","title":"Four","start":"skip","reason":"done already"}]});
-        let mut plan = Plan::read(&plan).unwrap();
-        let text =
-            |p: &Plan| -> Vec<String> { items(p).into_iter().map(|l| l.text.into()).collect() };
-        assert_eq!(
-            text(&plan),
-            [
-                "#1 One: starts at once",
-                "#2 Two: starts after #1 (suggested order)",
-                "#3 Three: held, waits for question 1",
-                "#4 Four: skipped, done already"
-            ]
-        );
-        plan.items[3].repo = "b".into();
-        assert!(text(&plan)[3].starts_with("b#4 Four"));
-        assert!(text(&plan)[1].contains("after a#1"));
     }
 }
