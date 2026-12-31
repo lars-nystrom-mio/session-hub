@@ -1,31 +1,48 @@
 //! Saves the window as a picture, so that a program can look at it.
 use crate::App;
-use slint::{ComponentHandle, LogicalSize, Rgba8Pixel, SharedPixelBuffer, Timer};
+use slint::{ComponentHandle, LogicalSize, Rgba8Pixel, SharedPixelBuffer, Timer, Weak};
 use std::path::PathBuf;
 use std::time::Duration;
 
 /// The window on a screen of 3840 pixels at 200%, without the frame.
 const SIZE: LogicalSize = LogicalSize::new(1820.0, 1000.0);
 
-/// Save it when it has been drawn, and end the program.
+/// How often to look if the window has settled, and how many times at most.
+const LOOK: Duration = Duration::from_millis(500);
+const LOOKS: usize = 40;
+
+/// Save it when it has settled, and end the program.
 pub fn take(app: &App, file: PathBuf) {
     app.window().set_size(SIZE);
-    let app = app.as_weak();
     // What has a height that isn't known at first moves a little in the beginning.
-    Timer::single_shot(Duration::from_millis(1500), move || {
-        let app = app.unwrap();
+    look(app.as_weak(), file, vec![], LOOKS);
+}
+
+/// It has settled when two pictures in a row, taken a while apart, are the same.
+fn look(app: Weak<App>, file: PathBuf, before: Vec<u8>, left: usize) {
+    Timer::single_shot(LOOK, move || {
+        let window = app.unwrap();
         // Wherever the mouse happens to be, nothing is drawn as pointed at.
-        let _ = app
+        let _ = window
             .window()
             .dispatch_event_with_result(slint::platform::WindowEvent::PointerExited);
-        let picture = app.window().take_snapshot();
-        let saved = picture.map(|p| std::fs::write(&file, bmp(&p)));
-        if !matches!(saved, Ok(Ok(()))) {
-            eprintln!("No picture: {saved:?}");
-            std::process::exit(1);
+        let now = match window.window().take_snapshot() {
+            Ok(picture) => bmp(&picture),
+            Err(e) => fail(&e),
+        };
+        if now != before && left > 0 {
+            return look(app, file, now, left - 1);
+        }
+        if let Err(e) = std::fs::write(&file, now) {
+            fail(&e);
         }
         let _ = slint::quit_event_loop();
     });
+}
+
+fn fail(why: &dyn std::error::Error) -> ! {
+    eprintln!("No picture: {why}");
+    std::process::exit(1);
 }
 
 /// The simplest kind of picture file, which needs no library.
