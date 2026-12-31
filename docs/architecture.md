@@ -98,6 +98,7 @@ These cost time to find. Keep them in mind when writing the real version.
 - A text's smallest width is its longest word. Set `min-width: 0px`, or a long path pushes the row out of view instead of being broken.
 - A layout with `x` or `width` set no longer gives its parent a height. The window's own layout is set so on purpose: otherwise nothing in it may depend on the window's height.
 - `Path` draws nothing with the software renderer without the feature `software-renderer-path`.
+- Color emojis work with the software renderer, from fonts with bitmaps or with color layers of the first kind (COLR version 0). Fonts are asked in this order: the text's own, the one for emojis, then the ones for the script. Segoe UI Symbol has emojis in black and white, so `main.rs` puts it among the last. Windows has no flags, and shows the country's letters.
 - `StyledText` has no line height, so long answers have tighter lines than in the chosen layout.
 
 ## What the conversation shows

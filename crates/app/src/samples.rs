@@ -105,6 +105,7 @@ pub fn samples() -> Vec<Sample> {
             Terminal,
             translations(),
         ),
+        sample("emojis", Orchestrator, None, Idle, emojis()),
         sample("long-conversation", Orchestrator, None, Idle, long(LONG)),
         sample("just-started", Orchestrator, None, Stopped, vec![]),
     ]
@@ -975,6 +976,16 @@ fn translations() -> Vec<Item> {
         you("Översätt hjälptexterna i kassan till svenska. Behåll tonen: kort och vänlig."),
         claude(
             "Här är de tre första:\n\n1. *Your card was declined* → **Kortet nekades. Prova ett annat kort.**\n2. *Out of stock* → **Slut i lager just nu**\n3. *Something went wrong* → **Något gick fel. Försök igen om en stund.**\n\nSka resten ha samma ton?",
+        ),
+    ]
+}
+
+/// In color where they are emojis, and as plain signs where they are signs.
+fn emojis() -> Vec<Item> {
+    vec![
+        you("Everything is green 😄🎉 Merge it 👍🏽"),
+        claude(
+            "Merged 🚀\n\n- One sign: 😀 🙂 🐛 🔥 ✅ ❌ ⚠️ ❤️ ✔️\n- Joined: 👩🏽‍💻 👨‍👩‍👧 🏳️‍🌈 🇸🇪 1️⃣\n- Not emojis: ✓ ✔ ✗ ▶ ▾ → ↓ ★ ☐ © 1 #\n\n**Bold 😄** and `code 😄`\n\n```\ntest result: ✅ 12 passed ✓\n```",
         ),
     ]
 }

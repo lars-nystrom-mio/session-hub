@@ -36,7 +36,7 @@ use hub_core::conversation::{Item, Kind};
 use hub_core::paths::data_dir;
 use hub_core::session::Update;
 use hub_core::settings::Settings;
-use slint::fontique_012::fontique::GenericFamily;
+use slint::fontique_012::fontique::Script;
 use std::error::Error;
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -112,11 +112,15 @@ fn new_app() -> Result<App, slint::PlatformError> {
 }
 
 /// Windows' usual fonts lack many symbols, such as the triangles of a fold or a check mark in an answer, and Slint
-/// draws nothing for those. Another of its fonts has them.
+/// draws nothing for those. Another of its fonts has them. It has emojis in black and white too, so it must come after
+/// the font with colored ones, which is asked before the fonts for other scripts. The fonts for Chinese are always
+/// asked, whatever the text is.
 fn add_symbols() {
     let mut fonts = slint::fontique_012::shared_collection();
     if let Some(symbols) = fonts.family_id("Segoe UI Symbol") {
-        fonts.append_generic_families(GenericFamily::SansSerif, [symbols].into_iter());
+        let chinese = Script::from_bytes(*b"Hani");
+        let known: Vec<_> = fonts.fallback_families(chinese).collect();
+        fonts.set_fallbacks(chinese, [symbols].into_iter().chain(known));
     }
 }
 
