@@ -2,6 +2,7 @@
 use crate::account::Account;
 use crate::commands::Command;
 use crate::conversation::Item;
+use crate::notes::Note;
 use crate::plan::Plan;
 use crate::settings::{Settings, Told};
 use crate::steps::Step;
@@ -113,11 +114,38 @@ pub struct Session {
     /// What it has done and has left, in its own words.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
+    /// What an orchestrator remembers from one conversation to the next.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+    /// The person has asked to start the conversation afresh. The orchestrator goes through its notes, and then the
+    /// person has the last word.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
+    /// The conversations before this one, the oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<Earlier>,
     /// The person is finished with this orchestrator. It is kept, and comes back if someone writes to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub put_away: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Need>,
+}
+
+impl Session {
+    /// The orchestrator has gone through its notes, and the person can start afresh.
+    pub fn can_start_afresh(&self) -> bool {
+        self.fresh && matches!(self.state, State::Idle | State::Stopped)
+    }
+}
+
+/// A conversation that was ended to start afresh.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Earlier {
+    /// Names its file.
+    pub n: u32,
+    /// When it began and ended, in seconds since 1970. It began at 0 when nobody knows.
+    pub from: u64,
+    pub to: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

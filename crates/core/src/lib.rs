@@ -3,6 +3,7 @@ pub mod account;
 pub mod claude;
 pub mod commands;
 pub mod conversation;
+pub mod notes;
 pub mod passed;
 pub mod paths;
 pub mod plan;

@@ -48,9 +48,19 @@ pub struct Record {
     /// How many times in a row a hub has gone on with a turn without the turn ever finishing.
     #[serde(default)]
     pub resumed: u32,
+    /// Claude Code's id for the conversation, once the session has been started afresh. Until then it is the session's.
+    #[serde(default)]
+    pub conversation: Option<String>,
     /// How long Claude Code's transcript was when the session was opened in a terminal. What comes after is new.
     #[serde(default)]
     pub transcript_length: u64,
+}
+
+impl Record {
+    /// What Claude Code calls the conversation.
+    pub fn conversation(&self) -> &str {
+        self.conversation.as_ref().unwrap_or(&self.session.id)
+    }
 }
 
 /// What a report can be about. The delivery skills in claude-skills use the same words.
@@ -117,6 +127,22 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
             Err(e) => Err(e),
         }
+    }
+
+    /// Put a conversation aside, and give the number that it can be read with.
+    pub fn put_aside(&self, id: &str) -> io::Result<u32> {
+        let mut free = (1..).filter(|n| !self.earlier_of(id, *n).exists());
+        let n = free.next().expect("there are not that many");
+        std::fs::rename(self.conversation_of(id), self.earlier_of(id, n))?;
+        Ok(n)
+    }
+
+    pub fn earlier(&self, id: &str, n: u32) -> io::Result<Vec<Item>> {
+        File::open(self.earlier_of(id, n)).map(read_items)
+    }
+
+    fn earlier_of(&self, id: &str, n: u32) -> PathBuf {
+        self.folder_of(id).join(format!("earlier-{n}.jsonl"))
     }
 
     pub fn append(&self, id: &str, items: &[Item]) -> io::Result<()> {
@@ -246,6 +272,9 @@ mod tests {
                 plan: None,
                 item: None,
                 steps: vec![],
+                notes: vec![],
+                fresh: false,
+                earlier: vec![],
                 put_away: false,
                 needs: vec![],
             },
@@ -264,6 +293,7 @@ mod tests {
             in_turn: true,
             unanswered: vec!["hi".into()],
             resumed: 1,
+            conversation: None,
             transcript_length: 0,
         }
     }

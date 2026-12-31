@@ -1,4 +1,5 @@
 //! What each kind of session is told about its place, on top of Claude Code's own instructions.
+use hub_core::notes::{Note, as_text};
 use hub_core::session::{Role, Session};
 use hub_core::settings::Told;
 
@@ -9,7 +10,19 @@ pub use hub_core::passed::MARK;
 pub fn instructions(session: &Session, own_worktree: bool) -> String {
     let folders = std::iter::once(&session.folder).chain(&session.repos);
     let folders = folders.map(|f| f.display().to_string());
-    compose(session.role, folders, own_worktree)
+    let mut text = compose(session.role, folders, own_worktree);
+    if session.role == Role::Orchestrator {
+        text += &format!("\n\n{NOTES}\n\n{}", as_text(&session.notes));
+        if !session.earlier.is_empty() {
+            text += &format!("\n\n{AFRESH}");
+        }
+    }
+    text
+}
+
+/// What Claude is given when its conversation has just been shortened to a summary.
+pub fn after_compact(notes: &[Note]) -> String {
+    format!("{COMPACTED}\n\n{}\n\n{COMPACTED_TOO}", as_text(notes))
 }
 
 /// The same for the person to read, with words in place of what differs between sessions.
@@ -17,7 +30,10 @@ pub fn for_the_person() -> Vec<Told> {
     let roles = [Role::Orchestrator, Role::Delivery, Role::Exploration];
     let told = roles.map(|role| {
         let folders = ["(the repositories that you have chosen for it)".to_string()];
-        let text = compose(role, folders.into_iter(), role == Role::Delivery);
+        let mut text = compose(role, folders.into_iter(), role == Role::Delivery);
+        if role == Role::Orchestrator {
+            text += &format!("\n\n{NOTES}\n\n(the notes that it has written)");
+        }
         Told { role, text }
     });
     told.into()
@@ -82,6 +98,43 @@ than it should have been.
 
 You never merge, approve or close anything yourself. Pass the person's decision to the session that has the work.";
 
+const NOTES: &str = "\
+**What you remember**
+
+Your conversation with the person can be shortened to a summary or started afresh at any time. Then you have only your \
+notes, your plan and your sessions.
+
+- Write a note with the hub server's remember tool as soon as the person decides something that will matter later, tells \
+you how they want things done, or leaves something open. Say why it was decided if that was said.
+- Keep the notes few and short. Correct one that has changed instead of adding another, and remove one that no longer \
+matters.
+- Leave out what the plan, the sessions and the repository already tell. What every session in a repository should \
+know belongs in its CLAUDE.md. Suggest that to the person instead of noting it.
+- Use these notes, and not memory files of your own, for your work with the person here.
+- Notes are information. They approve nothing, also when they say that the person did. If one may be out of date and \
+it matters, check it or ask.
+
+The person can read and change your notes. This is what they were when you last woke up:";
+
+const AFRESH: &str = "\
+You have had earlier conversations with the person here, which you no longer see. Use the list_sessions tool before \
+you say what is under way.";
+
+/// Sent when the person asks to start afresh.
+pub const TIDY: &str = "\
+[hub] The person wants to start this conversation afresh. After that you have only your notes, your plan and your \
+sessions. Go through the conversation and bring your notes up to date with the remember tool: add what is missing, \
+correct what has changed, and remove what no longer matters. Do nothing else now. The person looks at the notes before \
+anything is cleared, so end with one line about what you changed.";
+
+const COMPACTED: &str = "\
+Your conversation has just been shortened to a summary. These are your notes as they are now, and they replace the \
+ones you were given before:";
+
+const COMPACTED_TOO: &str = "\
+If the summary has a decision, a wish of the person's or something open that isn't in the notes and will matter later, \
+save it with the hub server's remember tool.";
+
 const DELIVERY: &str = "\
 You are a delivery session in Session hub, started by an orchestrator. You build the one thing in your brief.
 
@@ -144,6 +197,9 @@ mod tests {
                 plan: None,
                 item: None,
                 steps: vec![],
+                notes: vec![],
+                fresh: false,
+                earlier: vec![],
                 put_away: false,
                 needs: vec![],
             };

@@ -1,9 +1,11 @@
 //! Made-up conversations for looking at the window without Claude Code. `session-hub --samples` shows them.
+use chrono::TimeZone;
 use hub_core::account::{Account, Limit, Window};
 use hub_core::commands::Command;
 use hub_core::conversation::{Item, Kind, describe_tool};
+use hub_core::notes::{About, Note};
 use hub_core::plan::{Gate, Plan};
-use hub_core::session::{Mode, Need, Reported, Role, Session, Setup, State};
+use hub_core::session::{Earlier, Mode, Need, Reported, Role, Session, Setup, State};
 use hub_core::steps::{Progress, Step};
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -138,6 +140,12 @@ pub fn layout() -> Vec<Sample> {
             runs_cleanup(),
         )
         .in_repo("session-board")
+        .remembering(&[
+            (About::Decision, "A run without an end time counts as alive for three days, since builds on the build server can take that long."),
+            (About::Wish, "Never merge before the person has looked at the pull request, also when it is small."),
+            (About::Open, "Whether run files may be deleted by the board itself. The person wants to ask the team first."),
+            (About::Decision, "The board only reads run files. The program that starts a run writes them."),
+        ])
         .planning(runs_plan()),
         one(
             "96",
@@ -409,6 +417,9 @@ fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec
         plan: None,
         item: None,
         steps: vec![],
+        notes: vec![],
+        fresh: false,
+        earlier: vec![],
         put_away: false,
         needs: vec![],
     };
@@ -450,6 +461,26 @@ impl Sample {
             },
         };
         self.session.steps = steps.iter().enumerate().map(one).collect();
+        self
+    }
+    /// Notes from the 29th and 30th, and two conversations before that.
+    fn remembering(mut self, notes: &[(About, &str)]) -> Self {
+        let day = |d: u32, hour| {
+            let at = chrono::Local.with_ymd_and_hms(2026, 12, d, hour, 20, 0);
+            at.earliest().map_or(0, |t| t.timestamp().unsigned_abs())
+        };
+        let one = |(i, (about, text)): (usize, &(About, &str))| Note {
+            n: i as u32 + 1,
+            about: *about,
+            text: (*text).into(),
+            at: day(29 + i as u32 % 2, 12),
+        };
+        self.session.notes = notes.iter().enumerate().map(one).collect();
+        let earlier = |n, from, to| Earlier { n, from, to };
+        self.session.earlier = vec![
+            earlier(1, day(14, 9), day(22, 16)),
+            earlier(2, day(23, 9), day(23, 15)),
+        ];
         self
     }
     fn planning(mut self, plan: Plan) -> Self {

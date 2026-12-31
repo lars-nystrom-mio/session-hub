@@ -15,6 +15,7 @@
 //! | `die` | ends in the middle of the turn, with something on stderr |
 //! | `call` | uses one of the hub's tools: `call report {"kind":"DONE",…}` |
 //! | `/compact` | replaces what was said with a summary |
+//! | `notes` | says what it was given when it was compacted |
 //! | `count` | says how many messages the person has sent in the whole conversation |
 //!
 //! In a message that the hub passes on, the first word after the heading counts.
@@ -40,6 +41,9 @@ struct Claude {
     /// The file with the hub's address and this session's token.
     mcp: Option<String>,
     input: Receiver<Value>,
+    /// Called when the conversation has been compacted, if the hub asked for it, and what it answered.
+    hook: Option<String>,
+    given: String,
     /// Messages that came during a turn. They get turns of their own afterwards.
     queued: Vec<String>,
 }
@@ -112,6 +116,8 @@ fn main() {
         transcript,
         mcp: value("--mcp-config"),
         input,
+        hook: None,
+        given: String::new(),
         queued: vec![],
     };
     while let Some(text) = claude.next_message() {
@@ -144,6 +150,11 @@ impl Claude {
         }
         let q = &v["request"];
         let kind = q["subtype"].as_str().unwrap_or("");
+        if kind == "initialize" {
+            let hook = &q["hooks"]["SessionStart"][0];
+            assert!(hook.is_null() || hook["matcher"] == "compact");
+            self.hook = hook["hookCallbackIds"][0].as_str().map(Into::into);
+        }
         let answer = match kind {
             "initialize" => json!({"commands":[
                 {"name":"compact","description":"Free up context","argumentHint":"<instructions>","builtin":true},
@@ -231,6 +242,7 @@ impl Claude {
             }
             "/compact" => {
                 self.out(json!({"type":"system","subtype":"status","status":"compacting"}));
+                self.call_hook();
                 self.out(
                     json!({"type":"system","subtype":"compact_boundary","compact_metadata":
                     {"trigger":"manual","pre_tokens":167_007,"post_tokens":11_608}}),
@@ -247,6 +259,7 @@ impl Claude {
                 eprintln!("the stand-in was told to die");
                 std::process::exit(3);
             }
+            "notes" => self.say_all(&self.given.clone()),
             "count" => {
                 let all = std::fs::read_to_string(&self.transcript).unwrap_or_default();
                 let mine = all
@@ -265,6 +278,28 @@ impl Claude {
                     "errors":["[ede_diagnostic] result_type=user"],"terminal_reason":"aborted_streaming"}));
             }
             Err(Cut::InputClosed) => std::process::exit(0),
+        }
+    }
+
+    /// Ask the hub what Claude should know after a compact.
+    fn call_hook(&mut self) {
+        let Some(hook) = self.hook.clone() else {
+            return;
+        };
+        let input = json!({"hook_event_name":"SessionStart","source":"compact"});
+        self.out(
+            json!({"type":"control_request","request_id":"hook-1","request":
+            {"subtype":"hook_callback","callback_id":hook,"input":input}}),
+        );
+        while let Ok(v) = self.input.recv() {
+            if v["type"] != "control_response" {
+                self.receive(&v);
+                continue;
+            }
+            let output = &v["response"]["response"]["hookSpecificOutput"];
+            assert_eq!(output["hookEventName"], "SessionStart");
+            self.given = output["additionalContext"].as_str().unwrap_or("").into();
+            return;
         }
     }
 

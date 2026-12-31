@@ -140,6 +140,10 @@ fn tools_for(role: Role) -> Value {
              approval only gets through this way.",
         )
     };
+    let about = || {
+        json!({"type":"string","enum":["decision","wish","open"],
+            "description":"decision: what was decided. wish: how the person wants things done. open: not settled yet."})
+    };
     let steps = tool(
         "steps",
         "Show the person how far your own work has come, as a short list. Each call replaces the whole list, and one \
@@ -220,6 +224,18 @@ fn tools_for(role: Role) -> Value {
                 "questions":{"type":"array","items":{"type":"string"},
                     "description":"What the person has to answer along with the go"},
                 "clear":{"type":"boolean","description":"Remove the plan"}})
+        ),
+        tool(
+            "remember",
+            "Change your notes, which you keep when the conversation is shortened or started afresh. The person can \
+             read and change them too. The answer is the notes as they are now.",
+            &["add", "change", "remove"],
+            json!({"add":{"type":"array","items":{"type":"object","required":["about","text"],"properties":{
+                    "about":about(),"text":text("One thing, in a sentence or two that can be understood alone")}}},
+                "change":{"type":"array","items":{"type":"object","required":["n","text"],"properties":{
+                    "n":{"type":"integer","description":"The note's number"},"about":about(),
+                    "text":text("All of its new text")}}},
+                "remove":{"type":"array","items":{"type":"integer"},"description":"The numbers of notes to remove"}})
         ),
         steps,
     ])

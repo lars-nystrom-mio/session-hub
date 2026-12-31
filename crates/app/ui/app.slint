@@ -2,12 +2,13 @@ import { Look, Button, Field } from "look.slint";
 import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line, Went } from "conversation.slint";
 import { NeedCard, NeedsPage, NeedView, Question, Choice } from "needs.slint";
 import { NewOrchestrator, Settings, Setup } from "setup.slint";
+import { MemoryPage, FreshCard, NoteGroup, NoteView, EarlierView } from "memory.slint";
 import { SettingsPage, SettingsView, Amount, Paragraph } from "settings.slint";
 import { PlanPanel, PlanRow, RailPart } from "plan.slint";
 import { Steps, StepView, StepLight } from "steps.slint";
 import { CommandMenu, Hit } from "menu.slint";
 import { SessionList, SessionRow, Light } from "list.slint";
-export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph }
+export { Look, RowView, RowKind, Tone, Cell, TableRow, Line, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView }
 
 // The layout is in docs/design.
 export component App inherits Window {
@@ -55,7 +56,7 @@ export component App inherits Window {
     callback show-told(int);
 
     // Something else than a session is shown.
-    property <bool> on-a-page: root.needs-open || root.making || root.app-settings-open;
+    property <bool> on-a-page: root.needs-open || root.making || root.app-settings-open || root.memory-open;
 
     // The session that is shown.
     in property <string> name;
@@ -81,6 +82,21 @@ export component App inherits Window {
     callback add-repo();
     callback remove-repo(int);
     callback set-put-away(id: string, away: bool);
+
+    // What the orchestrator that is shown remembers, and its earlier conversations.
+    in-out property <bool> memory-open;
+    in property <[NoteGroup]> notes;
+    in property <int> notes-count;
+    in property <[EarlierView]> earlier;
+    in property <bool> fresh;
+    in property <bool> tidying;
+    callback write-note(n: int, about: string, text: string);
+    callback clear();
+    callback afresh(go: bool);
+    // An earlier conversation is shown in place of the current one: when it was.
+    in property <string> earlier-shown;
+    callback read-earlier(n: int);
+    callback leave-earlier();
 
     // What the session that is shown has done and has left. No progress when it has no list.
     in property <[StepView]> steps;
@@ -175,14 +191,14 @@ export component App inherits Window {
                 sessions: root.sessions;
                 account: root.account;
                 signed-in-as: root.signed-in-as;
-                selected: root.on-a-page ? "" : root.selected;
+                selected: root.on-a-page && !root.memory-open ? "" : root.selected;
                 needs: root.needs.length;
                 needs-shown: root.needs-open;
                 settings-shown: root.app-settings-open;
-                show-settings => { root.making = false; root.needs-open = false; root.open-app-settings(); }
-                show-needs => { root.making = false; root.app-settings-open = false; root.needs-open = true; }
-                choose(id) => { root.making = false; root.needs-open = false; root.app-settings-open = false; root.choose(id); input.focus(); }
-                new => { root.needs-open = false; root.begin-new(); }
+                show-settings => { root.memory-open = false; root.making = false; root.needs-open = false; root.open-app-settings(); }
+                show-needs => { root.memory-open = false; root.making = false; root.app-settings-open = false; root.needs-open = true; }
+                choose(id) => { root.memory-open = false; root.making = false; root.needs-open = false; root.app-settings-open = false; root.choose(id); input.focus(); }
+                new => { root.memory-open = false; root.needs-open = false; root.begin-new(); }
                 fold(id) => { root.fold(id); }
                 set-put-away(id, away) => { root.set-put-away(id, away); }
             }
@@ -228,6 +244,19 @@ export component App inherits Window {
                     submit(id) => { root.submit(id); }
                     pick(id, q, o) => { root.pick(id, q, o); }
                     write(id, q, text) => { root.write(id, q, text); }
+                }
+                if root.memory-open: MemoryPage {
+                    name: root.name;
+                    groups: root.notes;
+                    earlier: root.earlier;
+                    problem: root.problem;
+                    fresh: root.fresh;
+                    tidying: root.tidying;
+                    close => { root.memory-open = false; input.focus(); }
+                    write(n, about, text) => { root.write-note(n, about, text); }
+                    clear => { root.clear(); }
+                    afresh(go) => { root.afresh(go); }
+                    read(n) => { root.read-earlier(n); }
                 }
                 if root.app-settings-open: SettingsPage {
                     settings: root.app-settings;
@@ -278,6 +307,10 @@ export component App inherits Window {
                                     chosen: root.settings-open;
                                     clicked => { root.settings-open = !root.settings-open; }
                                 }
+                            }
+                            if root.orchestrator: VerticalLayout {
+                                alignment: center;
+                                Button { text: "Memory"; clicked => { root.memory-open = true; } }
                             }
                             if root.orchestrator: VerticalLayout {
                                 alignment: center;
@@ -345,6 +378,38 @@ export component App inherits Window {
                                     go-to(name) => { root.go-to(name); }
                                     text-to-copy(i, whole) => { root.text-to-copy(i, whole) }
                                 }
+                                if root.fresh && root.earlier-shown == "": HorizontalLayout {
+                                    vertical-stretch: 0;
+                                    padding-left: middle.left;
+                                    padding-right: middle.width - middle.left - middle.wide;
+                                    padding-top: 8px;
+                                    padding-bottom: 13px;
+                                    FreshCard {
+                                        can-look: true;
+                                        notes: root.notes-count;
+                                        go => { root.afresh(true); }
+                                        look => { root.memory-open = true; }
+                                        keep => { root.afresh(false); }
+                                    }
+                                }
+                                if root.earlier-shown != "": HorizontalLayout {
+                                    padding: 14px;
+                                    padding-left: middle.left;
+                                    padding-right: middle.width - middle.left - middle.wide;
+                                    spacing: 12px;
+                                    Text {
+                                        text: "An earlier conversation, " + root.earlier-shown + ".";
+                                        color: Look.dim;
+                                        font-size: Look.size;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Button { text: "Back to the current one"; primary: true; clicked => { root.leave-earlier(); } }
+                                    }
+                                }
                                 if root.need.id != "": HorizontalLayout {
                                     vertical-stretch: 0;
                                     padding-left: middle.left;
@@ -381,7 +446,7 @@ export component App inherits Window {
                                         root.send(text);
                                     }
                                 }
-                                if root.in-terminal: HorizontalLayout {
+                                if root.in-terminal && root.earlier-shown == "": HorizontalLayout {
                                     padding: 14px;
                                     padding-left: middle.left;
                                     padding-right: middle.width - middle.left - middle.wide;
@@ -400,8 +465,9 @@ export component App inherits Window {
                                     }
                                 }
                                 composer := Rectangle {
-                                    visible: !root.in-terminal;
-                                    height: root.in-terminal ? 0px : input.height + 17.6px;
+                                    property <bool> gone: root.in-terminal || root.earlier-shown != "";
+                                    visible: !self.gone;
+                                    height: self.gone ? 0px : input.height + 17.6px;
                                     input := Field {
                                         x: middle.left;
                                         y: 0px;
@@ -409,7 +475,7 @@ export component App inherits Window {
                                         // Grows with the text, up to a point.
                                         height: clamp(self.wanted, 69px, 290px);
                                         single-line: false;
-                                        enabled: !root.in-terminal;
+                                        enabled: !composer.gone;
                                         text <=> root.draft;
                                         placeholder: root.orchestrator ? "Write to the orchestrator" : "Write to this session";
                                         key-pressed(e) => {
@@ -433,7 +499,7 @@ export component App inherits Window {
                                         width: self.min-width;
                                         text: root.sending ? "Sending" : "Send";
                                         primary: true;
-                                        enabled: !root.sending && !root.in-terminal;
+                                        enabled: !root.sending && !composer.gone;
                                         clicked => { root.send(root.draft); }
                                     }
                                 }

@@ -14,6 +14,20 @@ pub struct Command {
     pub aliases: Vec<String>,
 }
 
+const CLEAR: &str = "clear";
+/// Claude Code's other names for it.
+const CLEAR_TOO: [&str; 2] = ["reset", "new"];
+
+/// Whether a message is the command that starts afresh. `known` are the commands there are, since a skill of the
+/// person's own may have one of its other names.
+pub fn is_clear(text: &str, known: &[Command]) -> bool {
+    let first = text.split_whitespace().next().unwrap_or("");
+    let Some(name) = first.strip_prefix('/') else {
+        return false;
+    };
+    name == CLEAR || CLEAR_TOO.contains(&name) && known.iter().all(|c| c.name != name)
+}
+
 /// The commands in Claude Code's answer to `initialize`. With `-p` it leaves out most that need a terminal.
 pub fn commands_of(answer: &Value) -> Vec<Command> {
     let all = answer["commands"].as_array().into_iter().flatten();
@@ -23,14 +37,19 @@ pub fn commands_of(answer: &Value) -> Vec<Command> {
 fn command_of(v: &Value) -> Option<Command> {
     let s = |k: &str| v[k].as_str().unwrap_or("");
     let name = s("name");
-    // `clear` gives the conversation a new id, which the hub doesn't follow. `color` and `focus` change how a terminal
-    // looks. The others are Claude Code's own.
-    let no_use = matches!(
-        name,
-        "" | "clear" | "color" | "focus" | "workflow-launch-exec"
-    );
+    // `color` and `focus` change how a terminal looks. The others are Claude Code's own.
+    let no_use = matches!(name, "" | "color" | "focus" | "workflow-launch-exec");
     if no_use || name.starts_with('_') || s("description").starts_with("(removed)") {
         return None;
+    }
+    if name == CLEAR {
+        // The hub does this itself.
+        return Some(Command {
+            name: name.into(),
+            about: "Start the conversation afresh. What was said is kept to read".into(),
+            hint: String::new(),
+            aliases: CLEAR_TOO.map(Into::into).into(),
+        });
     }
     let about = v["menuDescription"].as_str().unwrap_or(s("description"));
     let aliases = v["aliases"].as_array().into_iter().flatten();
@@ -74,7 +93,15 @@ mod tests {
             about: "Short".into(),
             ..Command::default()
         };
-        assert_eq!(all, [compact, tidy]);
+        assert_eq!(all[1].name, "clear");
+        assert_eq!([&all[0], &all[2]], [&compact, &tidy]);
+        assert!(is_clear("/clear", &all) && is_clear(" /new name", &all));
+        assert!(!is_clear("/cleared", &all) && !is_clear("clear", &all));
+        let own = Command {
+            name: "new".into(),
+            ..Command::default()
+        };
+        assert!(!is_clear("/new", &[own]));
         assert_eq!(commands_of(&json!({})), []);
     }
 }

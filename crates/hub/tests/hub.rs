@@ -7,6 +7,7 @@ use hub::terminal::InTerminal;
 use hub_core::account::Account;
 use hub_core::claude::transcript_in;
 use hub_core::conversation::{Item, Kind};
+use hub_core::notes::{About, Note};
 use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
 use hub_core::settings::{ForNew, Settings};
 use hub_core::wire::{Answer, NewSession, Request};
@@ -1001,7 +1002,7 @@ fn commands_are_known_before_the_first_message_and_while_asleep() {
     let id = create(&hub, session_in(&folder)).unwrap();
     let session = id.clone();
     hub.ask(Request::Wake { session }).unwrap();
-    assert_eq!(told_commands(&first), ["compact", "tidy"]);
+    assert_eq!(told_commands(&first), ["compact", "clear", "tidy"]);
     window.until("awake", |w| w.state == State::Idle);
     // The process that was woken takes the first message.
     send(&hub, &id, "count").unwrap();
@@ -1009,7 +1010,7 @@ fn commands_are_known_before_the_first_message_and_while_asleep() {
     quit(&hub);
 
     let hub = hub_in(&folder);
-    assert_eq!(told_commands(&updates(&hub)), ["compact", "tidy"]);
+    assert_eq!(told_commands(&updates(&hub)), ["compact", "clear", "tidy"]);
     quit(&hub);
 }
 
@@ -1218,6 +1219,140 @@ fn session(hub: &Hub, name: &str) -> Session {
         _ => None,
     });
     found.unwrap()
+}
+
+fn note(n: u32, text: &str) -> Note {
+    let (about, text) = (About::Decision, text.into());
+    Note {
+        n,
+        about,
+        text,
+        at: 0,
+    }
+}
+
+#[test]
+fn an_orchestrator_starts_afresh_with_its_notes() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    let name = "Beställningar";
+    let write = |n, text: &str| {
+        let session = id.clone();
+        hub.ask(Request::Note {
+            session,
+            note: note(n, text),
+        })
+    };
+    let afresh = |hub: &Hub, go| {
+        let session = id.clone();
+        hub.ask(Request::Afresh { session, go })
+    };
+    assert!(send(&hub, &id, "/clear").unwrap_err().contains("nothing"));
+    let add = json!({"add":[{"about":"decision","text":"Round per row"},{"about":"open","text":"Who tests?"}]});
+    send(&hub, &id, &call("remember", add)).unwrap();
+    window.until("remembered", |w| {
+        w.state == State::Idle && w.items.len() > 1
+    });
+    assert!(afresh(&hub, true).unwrap_err().contains("Wait"));
+    send(&hub, &id, "slow").unwrap();
+    assert!(send(&hub, &id, "/clear").unwrap_err().contains("Wait"));
+    let session_id = id.clone();
+    hub.ask(Request::Interrupt {
+        session: session_id,
+    })
+    .unwrap();
+    window.until("interrupted", |w| {
+        w.state == State::Idle && w.last().text == "Interrupted"
+    });
+
+    // It is asked to go through its notes, and the person can still change their mind.
+    send(&hub, &id, "/clear").unwrap();
+    assert!(session(&hub, name).fresh);
+    window.until("asked", |w| w.last().text.starts_with("You said: [hub]"));
+    window.until("ready", |w| w.state == State::Idle);
+    afresh(&hub, false).unwrap();
+    assert!(!session(&hub, name).fresh);
+    send(&hub, &id, "/clear").unwrap();
+    window.until("asked", |w| w.state == State::Working);
+    window.until("ready", |w| w.state == State::Idle);
+
+    write(1, "Round the total").unwrap();
+    write(2, "").unwrap();
+    write(0, "Ask before merging").unwrap();
+    assert!(write(9, "x").unwrap_err().contains("gone"));
+    let before = window.items.len();
+    afresh(&hub, true).unwrap();
+    window.until("afresh", |w| w.items.len() == 1);
+    assert_eq!(
+        window.last().text,
+        "Started afresh with 2 notes from before."
+    );
+    let now = session(&hub, name);
+    assert_eq!((now.fresh, now.earlier.len()), (false, 1));
+
+    // The process that is still ending has nothing to do with the new conversation.
+    send(&hub, &id, "count").unwrap();
+    window.until_said("You have sent 1 messages.");
+    let role = folder.0.join(format!("data/sessions/{id}/role.txt"));
+    let role = std::fs::read_to_string(role).unwrap();
+    assert!(role.contains("): Round the total\n") && role.contains("): Ask before merging"));
+    assert!(role.contains("earlier conversations") && !role.contains("Who tests?"));
+
+    quit(&hub);
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    send(&hub, &id, "count").unwrap();
+    window.until_said("You have sent 2 messages.");
+    let earlier = |n| {
+        let session = id.clone();
+        hub.ask(Request::Earlier { session, which: n })
+    };
+    let said: Vec<Item> = serde_json::from_str(&earlier(1).unwrap().unwrap()).unwrap();
+    assert_eq!(said.len(), before);
+    assert!(earlier(2).is_err());
+    quit(&hub);
+}
+
+#[test]
+fn a_compact_leaves_the_notes() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    // Written after the process has started, so only the hub knows it.
+    let add = json!({"add":[{"about":"wish","text":"Short answers"}]});
+    for text in [&call("remember", add), "/compact", "notes"] {
+        let before = window.items.len();
+        send(&hub, &id, text).unwrap();
+        window.until("done", |w| {
+            w.state == State::Idle && w.items.len() > before + 1
+        });
+    }
+    assert!(window.last().text.contains("): Short answers\n"));
+    quit(&hub);
+}
+
+#[test]
+fn a_session_starts_over_from_its_brief() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on_only(&hub, "one");
+    send(&hub, &id, &start("one", "exploration", "tool")).unwrap();
+    window.until_said("It says **Hello**.");
+    let child = session(&hub, "one").id;
+    send(&hub, &child, "/clear").unwrap();
+    window.until("afresh", |w| w.items.len() == 1);
+    send(&hub, &child, "count").unwrap();
+    // The brief and this.
+    window.until("answered", |w| {
+        w.items
+            .iter()
+            .any(|i| i.text == "You have sent 2 messages.")
+    });
+    quit(&hub);
 }
 
 #[test]

@@ -3,6 +3,7 @@
 //! Everything here runs on the window's own thread. What comes from the hub on other threads is handed over to it
 //! with `later`.
 use crate::kept::Kept;
+use crate::memory;
 use crate::menu::Menu;
 use crate::needs::{Ask as Asked, Questions, asked_by};
 use crate::plan::{self, Row, Worker};
@@ -16,6 +17,7 @@ use hub::client::Event;
 use hub::terminal::InTerminal;
 use hub_core::account::{Account, Window as Period};
 use hub_core::conversation::{Item, Kind};
+use hub_core::notes::Note;
 use hub_core::session::{Mode, Need, Role, Session, Setup, State, Update};
 use hub_core::settings::{ForNew, Settings, Told};
 use hub_core::steps::{now, progress};
@@ -74,6 +76,8 @@ pub struct Window {
     plan: (Vec<Row>, Vec<Row>),
     /// How much of a session's list of steps is shown, where the person has chosen.
     steps: HashMap<String, Shown>,
+    /// An earlier conversation of the session that is shown, in place of the current one.
+    earlier: Option<Rc<Conversation>>,
     kept: Kept,
     /// Where `kept` is saved.
     file: Option<PathBuf>,
@@ -114,6 +118,7 @@ impl Window {
             to_open: None,
             plan: Default::default(),
             steps: HashMap::new(),
+            earlier: None,
             kept,
             file,
         };
@@ -168,6 +173,27 @@ impl Window {
             with(|w| {
                 let session = id.into();
                 w.request(Request::PutAway { session, away }, Window::done);
+            });
+        });
+        app.on_write_note(|n, about, text| with(|w| w.write_note(n, &about, &text)));
+        app.on_clear(|| {
+            with(|w| {
+                let session = w.selected.clone();
+                let text = "/clear".into();
+                w.request(Request::Send { session, text }, Window::done);
+            });
+        });
+        app.on_afresh(|go| {
+            with(|w| {
+                let session = w.selected.clone();
+                w.request(Request::Afresh { session, go }, Window::done);
+            });
+        });
+        app.on_read_earlier(|n| with(|w| w.read_earlier(n as u32)));
+        app.on_leave_earlier(|| {
+            with(|w| {
+                let id = w.selected.clone();
+                w.choose(&id);
             });
         });
         app.on_written(|_| {
@@ -334,6 +360,9 @@ impl Window {
     }
 
     fn shown(&self) -> Rc<Conversation> {
+        if let Some(earlier) = &self.earlier {
+            return earlier.clone();
+        }
         let at = self.find(&self.selected);
         at.map(|at| self.entries[at].conversation.clone())
             .unwrap_or_default()
@@ -341,7 +370,7 @@ impl Window {
 
     /// Keep the end in view if it was.
     fn grew(&self, id: &str) {
-        if self.selected == id {
+        if self.selected == id && self.earlier.is_none() {
             self.app.unwrap().invoke_grew();
         }
     }
@@ -360,6 +389,9 @@ impl Window {
             app.set_draft(self.drafts.remove(&id).unwrap_or_default().into());
             app.set_problem("".into());
         }
+        self.earlier = None;
+        app.set_earlier_shown("".into());
+        app.set_memory_open(false);
         app.set_selected(id.into());
         app.set_rows(self.entries[at].conversation.clone().into());
         app.invoke_show_end();
@@ -381,6 +413,12 @@ impl Window {
             "needs" => app.set_needs_open(true),
             "new" => self.begin_new(),
             "settings" => self.open_settings(),
+            "fresh" | "memory" => {
+                let at = self.find(&self.selected).unwrap();
+                self.entries[at].session.fresh = true;
+                self.show_session();
+                app.set_memory_open(state == "memory");
+            }
             // The last one first, since opening moves what is below.
             "fold-open" => {
                 [3, 1].iter().for_each(|row| self.shown().toggle(*row));
@@ -411,9 +449,53 @@ impl Window {
         app.set_for_sessions(setup_view(s.for_sessions.as_ref().unwrap_or(&s.setup)));
         let repos: Vec<SharedString> = all_repos(s).iter().map(|f| path_text(f)).collect();
         app.set_repos(ModelRc::new(VecModel::from(repos)));
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.map_or(0, |d| d.as_secs());
+        app.set_notes(memory::groups(&s.notes, now));
+        app.set_notes_count(s.notes.len() as i32);
+        app.set_earlier(memory::earlier(&s.earlier, now));
+        app.set_fresh(s.can_start_afresh());
+        app.set_tidying(s.fresh);
         self.show_steps();
         self.show_need();
         self.show_plan();
+    }
+
+    fn write_note(&self, n: i32, about: &str, text: &str) {
+        let note = Note {
+            n: n as u32,
+            about: memory::about(about),
+            text: text.into(),
+            // The hub knows better.
+            at: 0,
+        };
+        let session = self.selected.clone();
+        self.request(Request::Note { session, note }, Window::done);
+    }
+
+    fn read_earlier(&self, n: u32) {
+        let session = self.selected.clone();
+        let id = session.clone();
+        self.request(Request::Earlier { session, which: n }, move |w, outcome| {
+            let items = outcome.as_ref().ok().and_then(|o| o.as_deref());
+            let items = items.and_then(|i| serde_json::from_str(i).ok());
+            if let Some(items) = items.filter(|_| w.selected == id) {
+                w.show_earlier(items, n);
+            }
+            w.done(outcome);
+        });
+    }
+
+    fn show_earlier(&mut self, items: Vec<Item>, n: u32) {
+        let app = self.app.unwrap();
+        let conversation = Rc::new(Conversation::default());
+        conversation.replace(items, "");
+        let when = app.get_earlier().iter().find(|e| e.n == n as i32);
+        app.set_earlier_shown(when.map(|e| e.when).unwrap_or_default());
+        app.set_memory_open(false);
+        app.set_rows(conversation.clone().into());
+        self.earlier = Some(conversation);
+        app.invoke_show_end();
     }
 
     fn show_steps(&self) {
@@ -1235,7 +1317,7 @@ fn is_done(e: &Entry) -> bool {
 }
 
 fn light(e: &Entry) -> Light {
-    if waits_for_go(e) {
+    if waits_for_go(e) || e.session.can_start_afresh() {
         return Light::Waiting;
     }
     match e.session.state {
@@ -1317,6 +1399,9 @@ fn is_resting(e: &Entry) -> bool {
 fn state_in_words(e: &Entry) -> String {
     if e.session.needs.is_empty() && waits_for_go(e) {
         return "Plan waits for your go".into();
+    }
+    if e.session.can_start_afresh() {
+        return "Ready to start afresh".into();
     }
     let reported = e.session.reported.as_ref().map(|r| r.kind.as_str());
     match e.session.state {

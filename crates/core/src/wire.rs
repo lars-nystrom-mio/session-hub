@@ -2,6 +2,7 @@
 //!
 //! The window's first line is the token from `hub.json`. The hub answers `Hello`, then sends every session whole and
 //! every change after that. Each request gets a reply with its number.
+use crate::notes::Note;
 use crate::session::{Role, Setup, Update};
 use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,12 @@ pub enum Request {
         session: String,
         answers: Vec<String>,
     },
+    /// Write, change or remove one of an orchestrator's notes. `n` 0 is a new one, and no text removes it.
+    Note { session: String, note: Note },
+    /// After `/clear` in an orchestrator: start afresh with the notes as they are, or keep going.
+    Afresh { session: String, go: bool },
+    /// The reply is what was said in an earlier conversation, as JSON. Not `n`, which is the request's own number.
+    Earlier { session: String, which: u32 },
     /// End an orchestrator with its sessions and set it aside, or take it back.
     #[serde(rename = "put away")]
     PutAway { session: String, away: bool },
@@ -138,6 +145,10 @@ mod tests {
                 session: "s".into(),
                 need: "n".into(),
                 answer: Answer::Choose([("Which?".into(), "A, B".into())].into()),
+            },
+            Request::Earlier {
+                session: "s".into(),
+                which: 1,
             },
             Request::Create(NewSession {
                 name: "n".into(),

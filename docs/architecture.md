@@ -40,6 +40,10 @@ A delivery gets a git worktree in `.claude/worktrees` of the repository, on the 
 
 An orchestrator keeps its plan in its record, through a tool. While the plan waits for the person's go the hub starts no deliveries for it. The person gives the go with a button, or in words that the orchestrator reads. It can't lift the wait before the person has said something. When the orchestrator clears the plan, it stays in view as it ended until there is a new one, unless nothing was started from it. A session belongs to the item that it was started for. A delivery that was started before the plan, or without an item, belongs to the one that its name points out.
 
+An orchestrator also keeps short notes in its record, through a tool: what was decided, how the person wants things done, and what is still open. The person can change them. They are part of what the orchestrator is told when its process starts, and it gets them again after a compact, through a hook, since a summary may have lost them.
+
+`/clear` is the hub's own, and never reaches Claude Code. The orchestrator first goes through its notes, and the person sees them and says go. Then the process ends, and the next message starts a new conversation with a new id, so the id of a conversation is kept apart from the id of the session, which its folder and its sessions go by. What was said moves to `earlier-<n>.jsonl` and can be read in the window. The plan and the sessions stay. Another session has no notes, and starts over from its brief.
+
 Every session can keep a short list of its own steps in its record, also through a tool. It writes the whole list each time. Claude Code's own task tools aren't used: on newer models they are off unless `CLAUDE_CODE_ENABLE_TODO_TOOLS` or `--allowedTools` turns them on, and then they are hidden until the model searches for them.
 
 `hub.log` names sessions by the start of their id. Their names are the person's words, and error output may quote the conversation.
