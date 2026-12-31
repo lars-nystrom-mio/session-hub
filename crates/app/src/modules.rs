@@ -244,13 +244,15 @@ mod tests {
     }
 
     fn session(id: &str) -> Session {
-        let any = crate::samples::samples().remove(0).session;
-        Session {
-            id: id.into(),
-            state: State::Idle,
-            reported: None,
-            ..any
-        }
+        let session = serde_json::json!({
+            "id": id,
+            "name": id,
+            "role": "delivery",
+            "folder": "",
+            "setup": {"model": "sonnet", "mode": "manual"},
+            "state": "idle",
+        });
+        serde_json::from_value(session).unwrap()
     }
 
     fn whole(id: &str) -> Event {
