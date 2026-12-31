@@ -2,7 +2,7 @@
 
 Desktop app for running several Claude Code orchestrators in parallel, each with its own delivery and exploration sessions. Built in Rust and Slint.
 
-**Status:** most of the first version is written: several orchestrators with their sessions, plans and one list of what needs you. It has been run on Linux and under Wine, not yet on Windows. A trial has shown that the approach works on Windows with a Claude subscription, and the first version for real work is planned as [milestones](https://github.com/lars-nystrom-mio/session-hub/milestones) and [issues](https://github.com/lars-nystrom-mio/session-hub/issues). Until then, [session-board](https://github.com/lars-nystrom-mio/session-board) is what to use.
+**Status:** most of the first version is written: several orchestrators with their sessions, plans and one list of what needs you. It runs on Windows with a Claude subscription. What is left is planned as [milestones](https://github.com/lars-nystrom-mio/session-hub/milestones) and [issues](https://github.com/lars-nystrom-mio/session-hub/issues). Until the first version is done, [session-board](https://github.com/lars-nystrom-mio/session-board) is what to use.
 
 ## Build and run on Windows
 
@@ -38,3 +38,7 @@ To look at the window with made-up conversations, without Claude Code: `cargo ru
 - **Milestones** are versions. An issue without a milestone is an idea for later.
 - **Issues** are one pull request each, with a "Done when" list. "Blocked by" links give the order, and `/gh-orchestrate-delivery` reads them.
 - **Labels** say which part: `hub`, `window` or `skills`. `decision` means it waits for an answer, not for code.
+
+## License
+
+[MIT](LICENSE). The window is made with [Slint](https://slint.dev), used under its [royalty-free license](https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md).

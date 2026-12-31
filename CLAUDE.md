@@ -50,4 +50,6 @@ For a change to the window, also run it with the sample conversations (`cargo ru
 
 Work is planned as GitHub issues and milestones. One issue is one pull request, which closes it with `Closes #n`. Follow-ups become issues, not TODO comments.
 
+Write issues, pull requests, commits and sample content as if anyone can read them: nothing about the owner's employer, colleagues, accounts, computers or private plans. Say "the owner", not a name.
+
 Claude may squash-merge its own pull requests here once CI is green and no question to the owner is open. The exception is what sessions are told about their role (`crates/hub/src/roles.rs`): the owner approves every change to that text, so show the exact wording before and after, and wait. On the owner's PC, work in a git worktree, never in the clone itself.
