@@ -114,16 +114,19 @@ class Scratch:
         if hasattr(self, "model"):
             self.model.shutdown()
             self.model.server_close()
-        # The key goes also when the rest is kept.
-        unwanted = self.folder / "claude/settings.json" if self.keep else self.folder
+        # The key goes also when the rest is kept. In a terminal it has been approved too.
+        with_key = [self.folder / "claude" / name for name in ("settings.json", ".claude.json")]
+        unwanted = with_key if self.keep else [self.folder]
         for _ in range(50):
             # Windows holds on to the files of a process for a moment after its end.
-            remove(unwanted)
-            if not unwanted.exists():
+            for path in unwanted:
+                remove(path)
+            unwanted = [path for path in unwanted if path.exists()]
+            if not unwanted:
                 break
             time.sleep(0.2)
         else:
-            print(f"Could not remove {unwanted}. Remove it by hand.", file=sys.stderr)
+            print("Could not remove these. Remove them by hand:", *unwanted, file=sys.stderr)
         if self.keep:
             print(f"Kept: {self.folder}")
 

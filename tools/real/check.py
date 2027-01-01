@@ -3,6 +3,7 @@
   cargo build --locked && python tools/real/check.py [--keep]
 """
 import json
+import re
 import subprocess
 import sys
 
@@ -22,6 +23,13 @@ def has(lines, kind, text):
     """Whether a transcript has a message with exactly this text."""
     content = [line["message"]["content"] for line in lines if line["type"] == kind]
     return any(c == text or isinstance(c, list) and any(b.get("text") == text for b in c) for c in content)
+
+
+def names(folder, requests):
+    """Whether they have the folder's path, with any slashes, and with the drive in any way."""
+    asked = re.sub(r"[\\/]+", "/", json.dumps(requests, ensure_ascii=False))
+    path = folder.as_posix().removeprefix(folder.drive)
+    return re.search(re.escape(path) + r"(?!\w)", asked, re.IGNORECASE)
 
 
 def show(lines):
@@ -82,7 +90,5 @@ with Scratch(keep="--keep" in sys.argv[1:]) as scratch:
     in_a_terminal(scratch, *through_a_hub(scratch))
     by_itself(scratch)
     check("every request had the made-up key", scratch.model.requests and not scratch.model.refused)
-    home = json.dumps(str(scratch.real_home), ensure_ascii=False)[1:-1].lower()
-    asked = json.dumps(scratch.model.requests, ensure_ascii=False).lower()
-    check("none of them names the person's own folder", home not in asked)
+    check("none of them names the person's own folder", not names(scratch.real_home, scratch.model.requests))
 sys.exit(1 if failed else 0)
