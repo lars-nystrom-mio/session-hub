@@ -3281,7 +3281,7 @@ impl Inner {
                 .filter_map(Value::as_str)
                 .collect();
             r.record.unanswered.retain(|u| !given.contains(&&*u.id));
-        } else {
+        } else if !self.quitting {
             // Those that wait for the next process haven't been seen by this one.
             let answered = r.record.unanswered.len().saturating_sub(r.waiting.len());
             r.record.unanswered.drain(..answered);
@@ -3344,6 +3344,11 @@ impl Inner {
         }
         self.note(at, &format!("had a message without a turn, {state}"));
         self.save(at);
+        if state != "completed" {
+            let why = "Claude Code put it aside. Send it again if it still matters.";
+            let title = "A message did not reach Claude";
+            self.add(at, vec![Item::new(Kind::Error, title, why)]);
+        }
         if over {
             self.set_state(at, State::Idle);
             self.tell_if_silent(at);

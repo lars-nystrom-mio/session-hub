@@ -1548,8 +1548,10 @@ fn a_message_that_gets_no_turn_is_not_waited_for() {
     let mut window = Window::on(&hub);
     let id = create(&hub, session_in(&folder)).unwrap();
     send(&hub, &id, "withdrawn").unwrap();
-    window.until("working", |w| w.state == State::Working);
-    window.until("idle", |w| w.state == State::Idle);
+    let title = "A message did not reach Claude";
+    window.until("told", |w| {
+        w.state == State::Idle && w.items.iter().any(|i| i.title == title)
+    });
     // Nor behind a turn.
     send(&hub, &id, "slow").unwrap();
     window.until("writing", |w| !w.live.is_empty());
@@ -2737,8 +2739,13 @@ fn a_plan_waits_for_the_persons_go() {
     assert!(go(&["again"]).is_err());
 
     let mut ask = |tool: &str, input: serde_json::Value, answer: &str| {
+        // What the deliveries are heard of may come in between, and is answered before it is idle.
+        let before = window.items.len();
         send(&hub, &id, &call(tool, input)).unwrap();
-        answered(&mut window, answer);
+        window.until(answer, |w| {
+            let mut new = w.items.iter().skip(before);
+            w.state == State::Idle && new.any(|i| i.text.contains(answer))
+        });
     };
     ask("start_session", delivery("other#1"), "There is no other#1");
     // The plan that it had written down still has the question, so this is a new one.

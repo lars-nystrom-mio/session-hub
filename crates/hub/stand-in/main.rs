@@ -21,7 +21,7 @@
 //! | `/compact` | replaces what was said with a summary |
 //! | `notes` | says what it was given when it was compacted |
 //! | `instructions` | says the instructions that it goes by |
-//! | `withdrawn` | is taken out of the line, and gets no turn |
+//! | `withdrawn` | is taken out of the line, and gets no turn. Not seen from Claude Code, which has the word for it |
 //! | `count` | says how many messages the person has sent in the whole conversation |
 //!
 //! A conversation keeps the instructions that it has at its first request, also when it is resumed with others, until it
