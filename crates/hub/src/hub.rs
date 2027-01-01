@@ -2177,6 +2177,13 @@ impl Inner {
             };
             let length = self.transcript_length(conversation);
             let new = self.said_since(conversation, from);
+            // Claude Code counts from nothing again after a /clear.
+            let before = match from {
+                0 => Some(0),
+                _ => self.cost_in(conversation, from),
+            };
+            let costs = before.zip(self.cost_in(conversation, u64::MAX));
+            let cost = costs.map_or(0, |(before, after)| after.saturating_sub(before));
             if cleared {
                 // Claude Code may have no transcript of the last one, or one that nothing was said in.
                 let unused = new.is_empty() && i + 1 == went.conversations.len();
@@ -2194,11 +2201,14 @@ impl Inner {
                     },
                 )?;
             }
+            let r = &mut self.sessions[at];
+            r.record.transcript_length = length;
+            if cost > 0 {
+                r.record.figures.count(|c| c.cost += cost);
+            }
             if new.is_empty() {
                 continue;
             }
-            let r = &mut self.sessions[at];
-            r.record.transcript_length = length;
             if r.is_child() {
                 let said =
                     |i: &&Item| i.kind == Kind::User && !is_for_the_terminal(&i.text, &r.commands);

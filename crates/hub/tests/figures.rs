@@ -99,6 +99,26 @@ impl Trial {
         self.hub = Hub::start(config(&self.folder)).unwrap();
     }
 
+    /// Open it in a terminal, type this there, and close it.
+    fn type_there(&self, lines: &str) {
+        let session = self.id.clone();
+        let run = self.hub.ask(Request::ToTerminal { session });
+        let run: InTerminal = serde_json::from_str(&run.unwrap().unwrap()).unwrap();
+        self.own(|r| r.session.state == State::Terminal);
+        let mut c = std::process::Command::new(&run.program);
+        c.args(&run.args).current_dir(&run.folder);
+        c.env("CLAUDE_CONFIG_DIR", run.config.as_ref().unwrap());
+        let mut child = c.stdin(std::process::Stdio::piped()).spawn().unwrap();
+        writeln!(child.stdin.take().unwrap(), "{lines}").unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    fn take_back(&self) -> Record {
+        let session = self.id.clone();
+        self.hub.ask(Request::FromTerminal { session }).unwrap();
+        self.own(|r| r.session.state == State::Stopped)
+    }
+
     fn archive(&self) {
         let (session, away) = (self.id.clone(), true);
         self.hub.ask(Request::PutAway { session, away }).unwrap();
@@ -209,16 +229,8 @@ fn a_conversation_begun_in_a_terminal_gets_the_newest() {
     t.store().save(&record).unwrap();
     t.restart();
 
-    let session = t.id.clone();
-    let run = t.hub.ask(Request::ToTerminal { session }).unwrap().unwrap();
-    let run: InTerminal = serde_json::from_str(&run).unwrap();
+    t.type_there("/clear\nafter");
     assert!(t.told().starts_with("The old text."));
-    let mut c = std::process::Command::new(&run.program);
-    c.args(&run.args).current_dir(&run.folder);
-    c.env("CLAUDE_CONFIG_DIR", run.config.as_ref().unwrap());
-    let mut child = c.stdin(std::process::Stdio::piped()).spawn().unwrap();
-    writeln!(child.stdin.take().unwrap(), "/clear\nafter").unwrap();
-    assert!(child.wait().unwrap().success());
     let note = Note {
         n: 0,
         about: About::Wish,
@@ -227,8 +239,7 @@ fn a_conversation_begun_in_a_terminal_gets_the_newest() {
     };
     let session = t.id.clone();
     t.hub.ask(Request::Note { session, note }).unwrap();
-    let session = t.id.clone();
-    t.hub.ask(Request::FromTerminal { session }).unwrap();
+    t.take_back();
 
     // And keeps it, with the notes as they are now.
     for n in 2..=3 {
@@ -407,6 +418,34 @@ fn what_was_used_in_a_terminal_is_counted() {
     assert_eq!(cost(&t.own(|r| r.session.state == State::Stopped)), 350);
     t.send(&t.id, "hello");
     assert_eq!(cost(&t.own(turns(2))), 351);
+    t.quit();
+}
+
+#[test]
+fn what_was_used_around_a_clear_in_a_terminal_is_counted_once() {
+    let mut t = Trial::new();
+    t.send(&t.id, "dear");
+    t.own(turns(1));
+    // Before it, between two of them, and after.
+    t.type_there("dear\nhello\n/clear\ndear\n/clear\nhello\nhello");
+    assert_eq!(cost(&t.take_back()), 303);
+    t.send(&t.id, "hello");
+    assert_eq!(cost(&t.own(turns(2))), 304);
+    t.quit();
+    t.restart();
+    t.send(&t.id, "hello");
+    assert_eq!(cost(&t.own(turns(3))), 305);
+
+    // Nothing is said after the last one, so the next conversation is new.
+    t.type_there("hello\n/clear");
+    assert_eq!(cost(&t.take_back()), 306);
+    t.send(&t.id, "dear");
+    assert_eq!(cost(&t.own(turns(4))), 406);
+    // And without any.
+    t.type_there("hello");
+    assert_eq!(cost(&t.take_back()), 407);
+    t.send(&t.id, "hello");
+    assert_eq!(cost(&t.own(turns(5))), 408);
     t.quit();
 }
 

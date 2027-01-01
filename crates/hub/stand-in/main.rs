@@ -195,14 +195,30 @@ fn in_a_terminal(
             assert!(child.wait().unwrap().success());
         }
     };
-    let keep = |transcript: &PathBuf, kind: &str, text: &str| {
+    let write = |transcript: &PathBuf, line: Value| {
         let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(transcript);
-        let line = json!({"type":kind,"message":{"role":kind,"content":text}});
         writeln!(file.unwrap(), "{line}").unwrap();
     };
+    let keep = |transcript: &PathBuf, kind: &str, text: &str| {
+        write(
+            transcript,
+            json!({"type":kind,"message":{"role":kind,"content":text}}),
+        );
+    };
+    let cost_of = |transcript: &PathBuf| {
+        let said = std::fs::read_to_string(transcript);
+        said.map_or(0.0, |s| cost_in(&s))
+    };
+    // Each conversation has a total of its own, which is written when the person leaves it.
+    let leave = |transcript: &PathBuf, cost: f64| {
+        if transcript.exists() {
+            write(transcript, json!({"type":"cost-state","totalCostUSD":cost}));
+        }
+    };
+    let mut cost = cost_of(&transcript);
     hook("SessionStart", ("source", "resume"), &session);
     let mut cleared = false;
     for line in std::io::stdin().lines().map_while(Result::ok) {
@@ -211,8 +227,10 @@ fn in_a_terminal(
             cleared = other.is_none();
             let why = if cleared { "clear" } else { "resume" };
             hook("SessionEnd", ("reason", why), &session);
+            leave(&transcript, cost);
             session = other.unwrap_or_else(|| Uuid::new_v4().to_string());
             transcript.set_file_name(format!("{session}.jsonl"));
+            cost = cost_of(&transcript);
             hook("SessionStart", ("source", why), &session);
             continue;
         }
@@ -226,9 +244,11 @@ fn in_a_terminal(
             keep(&transcript, "assistant", &format!("The hub said: {text}"));
             continue;
         }
+        cost += if line == "dear" { 1.0 } else { 0.01 };
         keep(&transcript, "user", &line);
         keep(&transcript, "assistant", &format!("You typed: {line}"));
     }
+    leave(&transcript, cost);
     hook("SessionEnd", ("reason", "prompt_input_exit"), &session);
 }
 
