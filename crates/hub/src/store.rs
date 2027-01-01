@@ -122,9 +122,9 @@ pub struct Record {
     /// For an orchestrator: the notes and folders that it has been told of. `None` until its conversation begins.
     #[serde(default)]
     pub known: Option<Known>,
-    /// The last that it was told of what the person had changed there.
+    /// What it was told of changes there, as far as Claude's transcript didn't have it when a turn last ended.
     #[serde(default)]
-    pub telling: Option<Telling>,
+    pub telling: Vec<Telling>,
     /// What it has under way between turns.
     #[serde(default)]
     pub running: Running,
@@ -423,7 +423,7 @@ mod tests {
             begun_there: false,
             unheard: vec![],
             known: None,
-            telling: None,
+            telling: vec![],
             running: Running::default(),
             figures: Figures::default(),
         }

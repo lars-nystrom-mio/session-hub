@@ -585,7 +585,9 @@ fn the_log_has_no_conversation() {
     send(&hub, &id, "secret plans").unwrap();
     window.until_said("You said: secret plans");
     send(&hub, &id, "die").unwrap();
-    window.until("dead", |w| w.state == State::Stopped);
+    window.until("dead", |w| {
+        w.state == State::Stopped && w.last().kind == Kind::Error
+    });
     quit(&hub);
     let log = std::fs::read_to_string(folder.0.join("data").join("hub.log")).unwrap();
     for what in [
@@ -1931,19 +1933,10 @@ fn a_change_is_told_once_also_when_the_hub_ends_in_between() {
     assert_eq!((told("): First"), told("): Second")), (1, 1));
     assert_eq!(told_with(&hub, &mut window, &id, "hello").0, NOTHING);
 
-    // Stopped before Claude had written the message down, it is told again.
     quit(&hub);
     let record = folder.0.join(format!("data/sessions/{id}/session.json"));
     let text = std::fs::read_to_string(&record).unwrap();
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    v["telling"]["text"] = "never given".into();
-    std::fs::write(&record, v.to_string()).unwrap();
-    let hub = hub_in(&folder);
-    let mut window = Window::on(&hub);
-    window.until("there", |w| !w.items.is_empty());
-    let (again, _) = told_with(&hub, &mut window, &id, "hello");
-    assert!(again[0].contains("): First") && again[0].contains("): Second"));
-    quit(&hub);
 
     // An older hub left nothing about it.
     v.as_object_mut()
@@ -1957,6 +1950,87 @@ fn a_change_is_told_once_also_when_the_hub_ends_in_between() {
     write_note(&hub, &id, 2, "");
     assert!(told_with(&hub, &mut window, &id, "hello").0[0].contains("- Removed 2 "));
     quit(&hub);
+}
+
+#[test]
+fn a_change_that_was_lost_on_the_way_is_told_again() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    told_with(&hub, &mut window, &id, "hello");
+    write_note(&hub, &id, 0, "For a while");
+    told_with(&hub, &mut window, &id, "hello");
+    send(&hub, &id, "permission").unwrap();
+    window.until("asked", |w| !w.needs.is_empty());
+    send(&hub, &id, "die").unwrap();
+    write_note(&hub, &id, 1, "");
+    send(&hub, &id, "never read").unwrap();
+    window.until("told", |w| w.last().text.contains("- Removed 1 "));
+    let request = Request::Answer {
+        session: id.clone(),
+        need: window.needs[0].id.clone(),
+        answer: Answer::Refuse,
+        pictures: vec![],
+    };
+    hub.ask(request).unwrap();
+    window.until("dead", |w| {
+        w.state == State::Stopped && w.last().kind == Kind::Error
+    });
+    let (told, _) = told_with(&hub, &mut window, &id, "hello");
+    assert!(told[0].contains("- Removed 1 "));
+    assert_eq!(told_with(&hub, &mut window, &id, "hello").0, NOTHING);
+    quit(&hub);
+}
+
+#[test]
+fn a_message_that_is_sent_again_has_no_old_news() {
+    for given_up in [false, true] {
+        let folder = Folder::new();
+        let hub = hub_in(&folder);
+        let id = create(&hub, session_in(&folder)).unwrap();
+        let mut window = Window::on(&hub);
+        told_with(&hub, &mut window, &id, "hello");
+        send(&hub, &id, "permission").unwrap();
+        window.until("asked", |w| !w.needs.is_empty());
+        write_note(&hub, &id, 0, "Older");
+        write_note(&hub, &id, 0, "Another");
+        send(&hub, &id, "waits").unwrap();
+        write_note(&hub, &id, 1, "Newer");
+        // As the files are if the computer stops here.
+        let record = folder.0.join(format!("data/sessions/{id}/session.json"));
+        let transcript = transcript_in(&folder.0.join("claude/projects"), &id).unwrap();
+        let files = [record, transcript].map(|f| (std::fs::read_to_string(&f).unwrap(), f));
+        quit(&hub);
+        for (text, file) in &files {
+            std::fs::write(file, text).unwrap();
+        }
+        let [(record, file), _] = &files;
+        if given_up {
+            let mut v: serde_json::Value = serde_json::from_str(record).unwrap();
+            v["resumed"] = 3.into();
+            std::fs::write(file, v.to_string()).unwrap();
+        }
+        let hub = hub_in(&folder);
+        let mut window = Window::on(&hub);
+        if given_up {
+            window.until("there", |w| !w.items.is_empty());
+            told_with(&hub, &mut window, &id, "on");
+        } else {
+            window.until("on again", |w| {
+                w.state == State::Idle && w.last().text == "You said: waits"
+            });
+        }
+        let transcript = transcript_in(&folder.0.join("claude/projects"), &id).unwrap();
+        let given = hub_core::claude::messages_given(&transcript).unwrap();
+        let told: Vec<_> = given.iter().filter(|g| g.contains("Added")).collect();
+        let [told] = &told[..] else {
+            panic!("{given:#?}")
+        };
+        assert!(told.contains("): Newer\n") && told.contains("): Another\n"));
+        assert!(!told.contains("Older"));
+        quit(&hub);
+    }
 }
 
 #[test]

@@ -1151,8 +1151,7 @@ impl Inner {
             None => record.unanswered.insert(0, said.clone()),
         }
         let before = record.known.replace(now).unwrap_or_default();
-        let before = record.telling.take().map_or(before, |t| t.before);
-        record.telling = Some(Telling {
+        record.telling.push(Telling {
             text: text.clone(),
             before,
         });
@@ -1160,34 +1159,43 @@ impl Inner {
         self.add(at, vec![Item::new(Kind::Report, "", text)]);
     }
 
+    /// What an orchestrator was told of such changes that Claude hasn't written down yet, the oldest first.
+    fn on_its_way(&self, at: usize) -> Vec<Telling> {
+        let record = &self.sessions[at].record;
+        if record.telling.is_empty() {
+            return vec![];
+        }
+        let transcript = transcript_in(&self.projects(), record.conversation());
+        let given = transcript.and_then(|t| messages_given(&t).ok());
+        let given = given.unwrap_or_default();
+        let has = |t: &&Telling| !given.iter().any(|g| g.contains(&t.text));
+        record.telling.iter().filter(has).cloned().collect()
+    }
+
     /// An orchestrator's process starts. A new conversation is given its notes and folders as they are. One that Claude
-    /// has from before keeps those that it began with, and may never have got the last that it was told.
+    /// has from before keeps those that it began with. What never reached it is taken back, and is news again.
     fn recall(&mut self, at: usize, resume: bool) {
+        let lost = self.on_its_way(at);
         let r = &mut self.sessions[at];
         r.began_with = r.record.session.repos.clone();
         if r.is_child() {
             return;
         }
-        let record = &self.sessions[at].record;
+        let record = &mut r.record;
+        record.telling.clear();
+        // These messages are sent again, and by then something else may be true.
+        for said in &mut record.unanswered {
+            for t in &lost {
+                if let Some(own) = said.text.strip_suffix(&t.text) {
+                    said.text = own.trim_end().into();
+                }
+            }
+        }
+        record.unanswered.retain(|u| u.text != CUT_OFF);
         if !resume || record.begun_there && record.known.is_none() {
-            let now = Known::now(&record.session);
-            let record = &mut self.sessions[at].record;
-            (record.known, record.telling) = (Some(now), None);
-            return self.save(at);
-        }
-        let Some(telling) = &record.telling else {
-            return;
-        };
-        let has = |t: &String| t.contains(&telling.text);
-        if record.unanswered.iter().any(|u| has(&u.text)) {
-            return; // it is sent again if it has to be
-        }
-        let transcript = transcript_in(&self.projects(), record.conversation());
-        let given = transcript.and_then(|t| messages_given(&t).ok());
-        let given = given.is_some_and(|all| all.iter().any(has));
-        let record = &mut self.sessions[at].record;
-        if let Some(lost) = record.telling.take().filter(|_| !given) {
-            record.known = Some(lost.before);
+            record.known = Some(Known::now(&record.session));
+        } else if let Some(first) = lost.into_iter().next() {
+            record.known = Some(first.before);
         }
         self.save(at);
     }
@@ -1328,7 +1336,7 @@ impl Inner {
             begun_there: false,
             unheard: vec![],
             known: None,
-            telling: None,
+            telling: vec![],
             running: Running::default(),
             figures: Figures::default(),
         };
@@ -1439,7 +1447,7 @@ impl Inner {
         r.record.conversation = Some(new.conversation);
         r.record.transcript_length = 0;
         r.record.begun_there = new.begun_there;
-        (r.record.known, r.record.telling) = (None, None);
+        (r.record.known, r.record.telling) = (None, vec![]);
         r.record.in_turn = false;
         r.record.unanswered.clear();
         let to = now() / 1_000_000;
@@ -2573,11 +2581,16 @@ impl Inner {
             r.write(&json!({"type":"control_response","response":
                 {"subtype":"success","request_id":id,"response":output}}));
             // From here on Claude Code goes by the instructions that the process was started with.
-            r.record.known = Some(Known {
+            let given = Known {
                 folders: r.began_with.clone(),
                 ..Known::now(&r.record.session)
-            });
-            r.record.telling = None;
+            };
+            let mut waits = self.on_its_way(at);
+            let record = &mut self.sessions[at].record;
+            let known = record.known.get_or_insert_with(|| given.clone());
+            known.refresh(given.clone(), &waits);
+            waits.iter_mut().for_each(|t| t.before = given.clone());
+            record.telling = waits;
             self.save(at);
             return;
         }
@@ -2721,12 +2734,15 @@ impl Inner {
             }
             (Role::Orchestrator, "remember") => {
                 let at = now() / 1_000_000;
+                let new = notes::change(&self.sessions[me].record.session.notes, &call.input, at)?;
+                let waits = self.on_its_way(me);
                 let record = &mut self.sessions[me].record;
                 let old = &record.session.notes;
-                let new = notes::change(old, &call.input, at)?;
-                let before = record.telling.as_mut().map(|t| &mut t.before);
-                for known in record.known.iter_mut().chain(before) {
-                    known.follow(old, &new);
+                if let Some(known) = &mut record.known {
+                    known.follow(old, &new, &waits);
+                }
+                for t in &mut record.telling {
+                    t.before.follow(old, &new, &[]);
                 }
                 let all = as_text(&new);
                 record.session.notes = new;
@@ -3208,6 +3224,7 @@ impl Inner {
             c.turns += 1;
             c.cost += cost;
         });
+        self.sessions[at].record.telling = self.on_its_way(at);
         let aborted = how.is_some_and(|h| h.starts_with("aborted"));
         // Messages that came during the turn and get one of their own.
         let queued = v["queued_turn_count"].as_u64().unwrap_or(0) as usize;
