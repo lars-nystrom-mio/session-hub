@@ -1093,7 +1093,8 @@ impl Inner {
                 let transcript =
                     transcript_in(&self.projects(), self.sessions[at].record.conversation());
                 let given = transcript.and_then(|t| messages_given(&t).ok());
-                for g in given.unwrap_or_default() {
+                // The newest first, since the same may have been said before.
+                for g in given.into_iter().flatten().rev() {
                     let sent: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
                     texts.drain(made_of(&g, &sent));
                 }

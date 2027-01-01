@@ -2020,6 +2020,8 @@ fn changes_told_in_messages_that_become_one_are_told_once() {
         write_note(&hub, &id, 0, change);
         send(&hub, &id, text).unwrap();
     }
+    // The same was said before, in a message of its own.
+    send(&hub, &id, "hello").unwrap();
     let request = Request::Answer {
         session: id.clone(),
         need: first.clone(),
@@ -2030,7 +2032,7 @@ fn changes_told_in_messages_that_become_one_are_told_once() {
     window.until("asked again", |w| {
         w.needs.first().is_some_and(|n| n.id != first)
     });
-    // Claude has all three, in one message.
+    // Claude has all four, in one message.
     quit(&hub);
     let hub = hub_in(&folder);
     let mut window = Window::on(&hub);
