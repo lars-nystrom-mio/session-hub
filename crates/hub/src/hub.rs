@@ -50,9 +50,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-/// When the hooks in a terminal didn't tell it all.
-const CLEARED_UNKNOWN: &str = "The conversation was cleared in the terminal, but the app can't tell which one came after \
-                               it. So it goes on with this one. `claude --resume` in the same folder lists the others.";
+/// When the hooks in a terminal didn't tell it all, or nothing.
+const NOT_TOLD: &str = "Claude Code didn't tell the app all that happened in the terminal. If the conversation was \
+                        cleared there, what came after isn't here. `claude --resume` in the same folder lists it.";
 /// How long a session gets to end by itself. Claude Code saves its transcript meanwhile.
 const TIME_TO_END: Duration = Duration::from_secs(8);
 
@@ -149,6 +149,25 @@ enum Message {
     Pulls(Vec<(String, String, Answer<Status>)>),
     /// Whether this session is still open in a terminal, for the window that wants it back.
     Looked(String, Answer<Vec<String>>, Sender<Outcome>),
+}
+
+/// The conversation that a session goes on with when the one before it is put aside.
+struct Afresh {
+    conversation: String,
+    /// It began in a terminal, where things have been said in it.
+    begun_there: bool,
+    /// The session's steps were written in it already.
+    keeps_steps: bool,
+}
+
+impl Default for Afresh {
+    fn default() -> Self {
+        Afresh {
+            conversation: Uuid::new_v4().to_string(),
+            begun_there: false,
+            keeps_steps: false,
+        }
+    }
 }
 
 /// Takes updates until it says no.
@@ -837,7 +856,7 @@ impl Inner {
                     session.fresh = false;
                     self.changed(at);
                 } else if session.can_start_afresh() && !on_its_way {
-                    self.start_afresh(at, Uuid::new_v4().to_string())?;
+                    self.start_afresh(at, Afresh::default())?;
                 } else {
                     return Err("Wait until the orchestrator has gone through its notes.".into());
                 }
@@ -979,9 +998,7 @@ impl Inner {
         bring_up_to_date(&mut record);
         record.figures.called_off(&record.session);
         // An earlier hub didn't write it down.
-        if record.gate_in.is_none() {
-            record.gate_from = record.gate_from.max(record.transcript_length);
-        }
+        record.gate_from = record.gate_from.max(record.transcript_length);
         let id = &record.session.id;
         let commands = self.store.commands(id);
         let last = self.store.last_of(id, 1).first().map(|i| i.kind);
@@ -1086,19 +1103,20 @@ impl Inner {
         }
         texts.extend(waiting);
         // It may have been stopped before it got its brief.
-        let begun_there = known.is_some() && self.sessions[at].record.begun_there;
-        let brief = &self.sessions[at].record.brief;
-        if (known == Some(false) || begun_there)
+        let record = &self.sessions[at].record;
+        let brief = &record.brief;
+        let given = || {
+            let transcript = transcript_in(&self.projects(), record.conversation());
+            let given = transcript.and_then(|t| messages_given(&t).ok());
+            given.is_some_and(|all| all.iter().any(|g| g.ends_with(brief)))
+        };
+        if (known == Some(false) || known.is_some() && record.begun_there && !given())
             && !brief.is_empty()
             && !texts.iter().any(|t| t.text.ends_with(brief))
         {
             texts.insert(0, self.brief_for(at));
         }
         texts.iter().for_each(|t| self.say(at, t));
-        if begun_there {
-            self.sessions[at].record.begun_there = false;
-            self.save(at);
-        }
         if self.sessions[at].record.session.needs.is_empty() {
             let nothing = texts.is_empty();
             self.set_state(at, if nothing { State::Idle } else { State::Working });
@@ -1236,7 +1254,8 @@ impl Inner {
             conversation: None,
             transcript_length: 0,
             gate_from: 0,
-            gate_in: None,
+            gate_later: vec![],
+            steps_in: None,
             begun_there: false,
             unheard: vec![],
             running: Running::default(),
@@ -1321,7 +1340,7 @@ impl Inner {
             return Err("There is nothing to clear yet.".into());
         }
         if r.is_child() {
-            return self.start_afresh(at, Uuid::new_v4().to_string());
+            return self.start_afresh(at, Afresh::default());
         }
         self.sessions[at].record.session.fresh = true;
         let sent = self.send(at, Kind::Report, TIDY);
@@ -1333,7 +1352,7 @@ impl Inner {
 
     /// Put the conversation aside and begin a new one. The next message starts it, and a session that an orchestrator
     /// started gets its brief again with it.
-    fn start_afresh(&mut self, at: usize, conversation: String) -> Answer<()> {
+    fn start_afresh(&mut self, at: usize, new: Afresh) -> Answer<()> {
         let id = self.sessions[at].record.session.id.clone();
         let items = self.store.conversation(&id);
         let n = self.store.put_aside(&id);
@@ -1345,14 +1364,18 @@ impl Inner {
         r.last = None;
         r.live.clear();
         r.record.running = Running::default();
-        r.record.conversation = Some(conversation);
-        r.record.begun_there = false;
+        // All at once, so that a hub that ends here doesn't leave the next one with half of it.
+        r.record.conversation = Some(new.conversation);
+        r.record.transcript_length = 0;
+        r.record.begun_there = new.begun_there;
         r.record.in_turn = false;
         r.record.unanswered.clear();
         let to = now() / 1_000_000;
         let session = &mut r.record.session;
         session.earlier.push(Earlier { n, from, to });
-        session.steps.clear();
+        if !new.keeps_steps {
+            session.steps.clear();
+        }
         session.fresh = false;
         self.save(at);
         let whole = self.sessions[at].whole();
@@ -1525,10 +1548,12 @@ impl Inner {
         }
         self.sessions[me].record.session.plan = new;
         if first && self.sessions[me].record.session.state == State::Terminal {
-            let went = self.went(me).conversations.pop();
-            let length = went.as_ref().map_or(0, |c| self.transcript_length(c));
+            let went = self.went(me).conversations.into_iter();
+            let mut lengths = went.map(|c| (self.transcript_length(&c), c));
+            let own = lengths.next().map_or(0, |(length, _)| length);
+            let later = lengths.map(|(length, c)| (c, length)).collect();
             let record = &mut self.sessions[me].record;
-            (record.gate_in, record.gate_from) = (went, length);
+            (record.gate_from, record.gate_later) = (own, later);
         }
         self.changed(me);
         self.follow_plan(me);
@@ -2045,7 +2070,8 @@ impl Inner {
         let length = self.transcript_length(self.sessions[at].record.conversation());
         let r = &mut self.sessions[at];
         (r.record.transcript_length, r.record.gate_from) = (length, length);
-        r.record.gate_in = None;
+        r.record.gate_later.clear();
+        r.record.steps_in = None;
         // What becomes of its timers there isn't known.
         r.record.running = Running::default();
         self.note(at, "is left to a terminal");
@@ -2096,11 +2122,16 @@ impl Inner {
         if record.session.state != State::Terminal {
             return false;
         }
-        let gate_in = record.gate_in.as_deref().unwrap_or(record.conversation());
         let all = self.went(at).conversations;
-        let since = all.iter().skip_while(|c| *c != gate_in).enumerate();
-        let mut since = since.map(|(i, c)| (c, if i == 0 { record.gate_from } else { 0 }));
-        since.any(|(c, from)| has_the_person(&self.said_since(c, from)))
+        let heard = |(i, c): (usize, &String)| {
+            let later = record.gate_later.iter().find(|(l, _)| l == c);
+            let from = match i {
+                0 => record.gate_from,
+                _ => later.map_or(0, |(_, length)| *length),
+            };
+            has_the_person(&self.said_since(c, from))
+        };
+        all.iter().enumerate().any(heard)
     }
 
     /// Find out on another thread whether a session is still open in a terminal.
@@ -2136,24 +2167,38 @@ impl Inner {
             gate.heard |= heard;
         }
         self.note(at, "is back from a terminal");
+        let keeps_steps = self.sessions[at].record.steps_in.as_ref() == went.conversations.last();
         for (i, conversation) in went.conversations.iter().enumerate() {
             let cleared = i > 0;
-            if cleared {
-                self.start_afresh(at, conversation.clone())?;
-                self.sessions[at].record.transcript_length = 0;
-            }
-            let new = self.said_since(conversation, self.sessions[at].record.transcript_length);
+            let from = if cleared {
+                0
+            } else {
+                self.sessions[at].record.transcript_length
+            };
             let length = self.transcript_length(conversation);
-            let r = &mut self.sessions[at];
-            r.record.transcript_length = length;
+            let new = self.said_since(conversation, from);
+            if cleared {
+                // Claude Code may have no transcript of the last one, or one that nothing was said in.
+                let unused = new.is_empty() && i + 1 == went.conversations.len();
+                let usual = Afresh::default();
+                self.start_afresh(
+                    at,
+                    Afresh {
+                        conversation: if unused {
+                            usual.conversation
+                        } else {
+                            conversation.clone()
+                        },
+                        begun_there: !new.is_empty(),
+                        keeps_steps,
+                    },
+                )?;
+            }
             if new.is_empty() {
-                if cleared {
-                    // Claude Code may have no transcript of it, or one that nothing was said in.
-                    r.record.conversation = Some(Uuid::new_v4().to_string());
-                }
                 continue;
             }
-            r.record.begun_there |= cleared;
+            let r = &mut self.sessions[at];
+            r.record.transcript_length = length;
             if r.is_child() {
                 let said =
                     |i: &&Item| i.kind == Kind::User && !is_for_the_terminal(&i.text, &r.commands);
@@ -2166,11 +2211,8 @@ impl Inner {
             self.save(at);
         }
         if went.lost {
-            self.note(
-                at,
-                "was cleared in a terminal, and what came after is not known",
-            );
-            self.add(at, vec![Item::new(Kind::Note, "", CLEARED_UNKNOWN)]);
+            self.note(at, "did things in a terminal that are not known");
+            self.add(at, vec![Item::new(Kind::Note, "", NOT_TOLD)]);
         }
         self.set_state(at, State::Stopped);
         self.pass_on_reports(at);
@@ -2571,7 +2613,11 @@ impl Inner {
         let Session { name, role, .. } = self.sessions[me].record.session.clone();
         match (role, call.tool.as_str()) {
             (_, "steps") => {
-                self.sessions[me].record.session.steps = steps::read(&call.input)?;
+                let steps = steps::read(&call.input)?;
+                let there = self.sessions[me].record.session.state == State::Terminal;
+                let steps_in = there.then(|| self.went(me).conversations.pop()).flatten();
+                let record = &mut self.sessions[me].record;
+                (record.session.steps, record.steps_in) = (steps, steps_in);
                 self.changed(me);
                 Ok("The person sees the list.".into())
             }
@@ -3076,6 +3122,8 @@ impl Inner {
             let answered = record.unanswered.len().saturating_sub(left);
             record.unanswered.drain(..answered);
             record.in_turn = left > 0;
+            // It has its instructions and its brief.
+            record.begun_there = false;
             if v["is_error"] != true {
                 record.resumed = 0;
             }

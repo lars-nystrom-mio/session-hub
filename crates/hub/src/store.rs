@@ -106,10 +106,13 @@ pub struct Record {
     /// The same when its plan began to wait for a go there.
     #[serde(default)]
     pub gate_from: u64,
-    /// Which conversation that was in, when it had been cleared there before. Otherwise it is the session's.
+    /// And how long the transcripts were then of the conversations that `/clear` had begun there.
     #[serde(default)]
-    pub gate_in: Option<String>,
-    /// The conversation began with a `/clear` in a terminal, and hasn't been given a message by the hub since.
+    pub gate_later: Vec<(String, u64)>,
+    /// The conversation in a terminal that the steps were written in.
+    #[serde(default)]
+    pub steps_in: Option<String>,
+    /// The conversation began with a `/clear` in a terminal, and hasn't had a turn from the hub since.
     #[serde(default)]
     pub begun_there: bool,
     /// For an orchestrator: what became of its sessions when it couldn't be told.
@@ -408,7 +411,8 @@ mod tests {
             conversation: None,
             transcript_length: 0,
             gate_from: 0,
-            gate_in: None,
+            gate_later: vec![],
+            steps_in: None,
             begun_there: false,
             unheard: vec![],
             running: Running::default(),

@@ -146,7 +146,8 @@ pub fn hear(file: &Path, from: impl Read) -> io::Result<()> {
 pub struct Went {
     /// The one that was opened there, and those that `/clear` began after it.
     pub conversations: Vec<String>,
-    /// Something was cleared, and what came after it isn't known for certain.
+    /// Something may have been cleared, and what came after it isn't known. Also when nothing was told at all, as with
+    /// hooks that are turned off.
     pub lost: bool,
 }
 
@@ -158,7 +159,9 @@ pub fn went(file: &Path, opened: &str) -> Went {
         .map(|l| serde_json::from_str(l).ok())
         .collect();
     let mut conversations = vec![opened.to_string()];
-    let mut lost = false;
+    // Claude Code tells of the one that it opens before anything else.
+    let begins = |h: &Heard| !h.ends && h.conversation == opened;
+    let mut lost = !all.iter().flatten().any(begins);
     for (i, heard) in all.iter().enumerate() {
         let Some(heard) = heard else { continue };
         let id = &heard.conversation;
@@ -227,7 +230,7 @@ mod tests {
     #[test]
     fn each_clear_is_followed() {
         let ids = |all: &[&str]| all.iter().map(|i| i.to_string()).collect::<Vec<_>>();
-        assert_eq!(after(&[]), (ids(&[A]), false));
+        assert_eq!(after(&[(START, "resume", A)]), (ids(&[A]), false));
         let mut told = vec![
             (START, "resume", A),
             (END, "clear", A),
@@ -266,6 +269,7 @@ mod tests {
     #[test]
     fn what_is_missing_is_not_guessed() {
         let only_a = (vec![A.to_string()], true);
+        assert_eq!(after(&[]), only_a);
         let start = (START, "resume", A);
         assert_eq!(after(&[start, (START, "clear", B)]), only_a);
         assert_eq!(after(&[start, (END, "clear", A)]), only_a);
