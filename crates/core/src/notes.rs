@@ -29,6 +29,20 @@ pub struct Note {
     pub at: u64,
 }
 
+/// As the orchestrator reads it.
+impl std::fmt::Display for Note {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let about = match self.about {
+            About::Decision => "decision",
+            About::Wish => "wish",
+            About::Open => "open",
+        };
+        let day = DateTime::from_timestamp(self.at.try_into().unwrap_or(0), 0).unwrap_or_default();
+        let day = day.with_timezone(&Local).format("%Y-%m-%d");
+        write!(f, "{} ({about}, {day}): {}", self.n, self.text)
+    }
+}
+
 /// An orchestrator's change to its notes: all of it, or none and what is wrong with it.
 pub fn change(notes: &[Note], input: &Value, at: u64) -> Result<Vec<Note>, String> {
     let list = |k: &str| match &input[k] {
@@ -115,16 +129,7 @@ fn text(v: &Value) -> Result<String, String> {
 
 /// As the orchestrator reads them.
 pub fn as_text(notes: &[Note]) -> String {
-    let one = |n: &Note| {
-        let about = match n.about {
-            About::Decision => "decision",
-            About::Wish => "wish",
-            About::Open => "open",
-        };
-        let day = DateTime::from_timestamp(n.at.try_into().unwrap_or(0), 0).unwrap_or_default();
-        let day = day.with_timezone(&Local).format("%Y-%m-%d");
-        format!("- {} ({about}, {day}): {}", n.n, n.text)
-    };
+    let one = |n: &Note| format!("- {n}");
     match notes {
         [] => "(none yet)".into(),
         _ => notes.iter().map(one).collect::<Vec<_>>().join("\n"),

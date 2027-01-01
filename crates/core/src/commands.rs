@@ -28,6 +28,13 @@ pub fn is_clear(text: &str, known: &[Command]) -> bool {
     name == CLEAR || CLEAR_TOO.contains(&name) && known.iter().all(|c| c.name != name)
 }
 
+/// Whether Claude Code takes a message for a command or a skill. What comes after the name is then its arguments.
+pub fn is_command(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or("");
+    // Otherwise it is a path.
+    first.strip_prefix('/').is_some_and(|n| !n.contains('/'))
+}
+
 /// Whether a message is a command that only a terminal has, such as `/exit`. It says nothing to Claude. `known` are the
 /// commands that work in the app.
 pub fn is_for_the_terminal(text: &str, known: &[Command]) -> bool {

@@ -20,7 +20,11 @@
 //! | `call` | uses one of the hub's tools: `call report {"kind":"DONE",…}` |
 //! | `/compact` | replaces what was said with a summary |
 //! | `notes` | says what it was given when it was compacted |
+//! | `instructions` | says the instructions that it goes by |
 //! | `count` | says how many messages the person has sent in the whole conversation |
+//!
+//! A conversation keeps the instructions that it has at its first request, also when it is resumed with others, until it
+//! is compacted. They are kept in the transcript, in a form that is the stand-in's own.
 //!
 //! Each turn costs a cent, and `dear` a dollar. The total runs on within a process. One that ends by itself writes it to
 //! the transcript, and the next one goes on from the last that was written there, also after another that was killed.
@@ -55,6 +59,10 @@ struct Claude {
     /// Called when the conversation has been compacted, if the hub asked for it, and what it answered.
     hook: Option<String>,
     given: String,
+    /// The instructions that this process was started with.
+    instructions: String,
+    /// Those that the conversation goes by, once it has had its first request.
+    kept: Option<String>,
     /// Messages that came during a turn. They get turns of their own afterwards.
     queued: Vec<Value>,
     /// When the timer goes off that it has set itself.
@@ -142,6 +150,7 @@ fn main() {
         }
     });
     let before = std::fs::read_to_string(&transcript).unwrap_or_default();
+    let instructions = value("--append-system-prompt-file").map(std::fs::read_to_string);
     let job = before.contains("Scheduled recurring job");
     let mut claude = Claude {
         session,
@@ -152,6 +161,8 @@ fn main() {
         input,
         hook: None,
         given: String::new(),
+        instructions: instructions.and_then(Result::ok).unwrap_or_default(),
+        kept: last_in(&before, "system-prompt").and_then(|v| v["text"].as_str().map(Into::into)),
         queued: vec![],
         cost: cost_in(&before),
         wakes: job.then(|| Instant::now() + Duration::from_millis(900)),
@@ -164,10 +175,15 @@ fn main() {
 
 /// What the last process that ended by itself wrote.
 fn cost_in(transcript: &str) -> f64 {
+    let last = last_in(transcript, "cost-state");
+    last.and_then(|v| v["totalCostUSD"].as_f64()).unwrap_or(0.0)
+}
+
+/// The last line of this type.
+fn last_in(transcript: &str, kind: &str) -> Option<Value> {
     let all = transcript.lines().rev();
     let mut all = all.filter_map(|l| serde_json::from_str::<Value>(l).ok());
-    let last = all.find(|v| v["type"] == "cost-state");
-    last.and_then(|v| v["totalCostUSD"].as_f64()).unwrap_or(0.0)
+    all.find(|v| v["type"] == kind)
 }
 
 fn refuse(why: &str) -> ! {
@@ -351,6 +367,9 @@ impl Claude {
         self.keep(
             json!({"type":"user","message":{"role":"user","content":written(content, text)}}),
         );
+        if self.kept.is_none() {
+            self.keep_instructions();
+        }
         let pictures = content.as_array().into_iter().flatten();
         let pictures: Vec<&str> = pictures
             .filter_map(|b| b["source"]["data"].as_str())
@@ -397,6 +416,7 @@ impl Claude {
             "/compact" => {
                 self.out(json!({"type":"system","subtype":"status","status":"compacting"}));
                 self.call_hook();
+                self.keep_instructions();
                 self.out(
                     json!({"type":"system","subtype":"compact_boundary","compact_metadata":
                     {"trigger":"manual","pre_tokens":167_007,"post_tokens":11_608}}),
@@ -420,6 +440,7 @@ impl Claude {
                 std::process::exit(3);
             }
             "notes" => self.say_all(&self.given.clone()),
+            "instructions" => self.say_all(&self.kept.clone().unwrap_or_default()),
             "count" => {
                 let all = std::fs::read_to_string(&self.transcript).unwrap_or_default();
                 let mine = all
@@ -446,6 +467,11 @@ impl Claude {
                 std::process::exit(0)
             }
         }
+    }
+
+    fn keep_instructions(&mut self) {
+        self.keep(json!({"type":"system-prompt","text":self.instructions}));
+        self.kept = Some(self.instructions.clone());
     }
 
     /// Ask the hub what Claude should know after a compact.

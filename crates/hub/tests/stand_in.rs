@@ -20,7 +20,11 @@ struct Session {
 
 impl Session {
     fn start(folder: &Folder, session: Uuid, resume: bool) -> Self {
-        std::fs::write(folder.0.join("role.txt"), "You are a test.").unwrap();
+        Self::start_as(folder, session, resume, "You are a test.")
+    }
+
+    fn start_as(folder: &Folder, session: Uuid, resume: bool, role: &str) -> Self {
+        std::fs::write(folder.0.join("role.txt"), role).unwrap();
         std::fs::write(folder.0.join("mcp.json"), "{}").unwrap();
         let mut c = Launch {
             claude: Path::new(STAND_IN),
@@ -111,6 +115,23 @@ fn text_comes_in_pieces_and_then_whole() {
         [Item::new(Kind::Assistant, "", "You said: hello åäö")]
     );
     assert_eq!(s.end(), (Some(0), String::new()));
+}
+
+#[test]
+fn a_conversation_keeps_its_instructions_until_a_compact() {
+    let folder = Folder::new();
+    let id = Uuid::new_v4();
+    let mut s = Session::start(&folder, id, false);
+    s.send("instructions");
+    assert_eq!(last_text(&s.until("result")), "You are a test.");
+    s.end();
+    let mut s = Session::start_as(&folder, id, true, "You are another.");
+    s.send("instructions");
+    assert_eq!(last_text(&s.until("result")), "You are a test.");
+    s.send("/compact");
+    s.until("result");
+    s.send("instructions");
+    assert_eq!(last_text(&s.until("result")), "You are another.");
 }
 
 #[test]

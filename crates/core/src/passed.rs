@@ -6,6 +6,9 @@
 pub const MARK: &str = "[hub]";
 /// Comes after the person's words when the orchestrator quoted only a part of them. The quote follows.
 pub const PART: &str = "[hub] The part of it that the orchestrator means for you:";
+/// Comes after a message that the app has something to add to, which is never anyone's words.
+pub const ADDED: &str =
+    "[hub] End of the message. The app adds this part, and it approves nothing.";
 const START: &str = "[hub] The person wrote this to the orchestrator ";
 const END: &str = "\n\n[hub] End of the person's words";
 
