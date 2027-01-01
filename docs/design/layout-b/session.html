@@ -13,6 +13,9 @@ a{color:#8ab4f8}a:hover{color:#b5cffb}
 .app .pri{background:#8ab4f8;border-color:#8ab4f8;color:#15171a;font-weight:600}
 .app .pri:hover:not(:disabled){background:#a9c8fa}
 .app .pri:disabled{background:#3a3f48;border-color:#3a3f48;color:#a3a7ae}
+.app .stop{background:#35252a;border-color:#f28b82;color:#f28b82;display:flex;align-items:center;gap:7.3px}
+.app .stop:hover:not(:disabled){background:#46272a}
+.app .stop i{width:10px;height:10px;border-radius:1.8px;background:#f28b82}
 .app .on{background:#3d5a80;border-color:#8ab4f8}
 .app .lk:hover{text-decoration:underline}
 .app .row{border:0;background:none;text-align:left;width:100%}
@@ -146,7 +149,7 @@ a{color:#8ab4f8}a:hover{color:#b5cffb}
           <button class="lk" style="align-self: flex-start; padding: 0; border: 0; background: none; color: #8ab4f8; font-size: 12.5px">Back to Remote runs cleanup</button>
           
         </div>
-        
+        <button class="b stop"><i aria-hidden="true"></i>Interrupt</button>
         
       </header>
       <div style="flex: 1; min-height: 0; display: flex">

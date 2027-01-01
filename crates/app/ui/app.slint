@@ -8,6 +8,7 @@ import { PlanPanel, PlanRow, RailPart } from "plan.slint";
 import { Steps, StepView, StepLight } from "steps.slint";
 import { CommandMenu, Hit } from "menu.slint";
 import { Pictures, Pasting } from "pictures.slint";
+import { InterruptDialog } from "interrupt.slint";
 import { SessionList, SessionRow, Light, Lights, PullView, RowHeight } from "list.slint";
 export { Look, Pasting, RowView, RowKind, Tone, Cell, TableRow, Line, Piece, SessionRow, Light, PullView, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView, HitView }
 export { RowHeight }
@@ -67,7 +68,7 @@ export component App inherits Window {
     in property <bool> slack-failed;
     // For a notification.
     public function open-session(id: string) { root.leave-pages(); root.choose(id); input.focus(); }
-    public function open-needs() { root.leave-pages(); root.needs-open = true; root.look-at-needs(); }
+    public function open-needs() { root.call-off-interrupt(); root.leave-pages(); root.needs-open = true; root.look-at-needs(); }
     function leave-pages() { root.memory-open = false; root.making = false; root.needs-open = false; root.app-settings-open = false; }
     callback set-notify(bool);
     callback set-slack(int);
@@ -92,7 +93,29 @@ export component App inherits Window {
     callback show-parent();
     in property <bool> busy;
     in property <bool> in-terminal;
+    // Asks first, and then it is `interrupt`.
+    callback ask-interrupt();
     callback interrupt();
+    callback keep-working();
+    // The person has chosen to interrupt it, and it hasn't stopped yet.
+    in property <bool> stopping;
+    out property <bool> asks-to-interrupt: interrupting.is-open;
+    public function show-interrupt() { interrupting.open(); }
+    // There is nothing to ask about any more.
+    public function call-off-interrupt() {
+        if (interrupting.is-open) {
+            interrupting.close();
+            root.back-to-writing();
+        }
+    }
+    // Enter may be on its way to the dialog that just closed, and must not send what is written.
+    property <bool> too-late;
+    function back-to-writing() {
+        root.too-late = true;
+        // It may be running since another time.
+        late.restart();
+        if (!root.on-a-page) { input.focus(); }
+    }
     in property <bool> can-open;
     callback to-terminal();
     callback from-terminal();
@@ -380,7 +403,13 @@ export component App inherits Window {
                             }
                             if root.busy: VerticalLayout {
                                 alignment: center;
-                                Button { text: "Interrupt"; clicked => { root.interrupt(); } }
+                                Button {
+                                    text: root.stopping ? "Stopping…" : "Interrupt";
+                                    stops: !root.stopping;
+                                    ink: Look.dim;
+                                    // Also while it stops, in case it doesn't.
+                                    clicked => { root.ask-interrupt(); }
+                                }
                             }
                             if root.pull.text != "": VerticalLayout {
                                 alignment: center;
@@ -580,6 +609,14 @@ export component App inherits Window {
                                         placeholder: root.orchestrator ? "Write to the orchestrator" : "Write to this session";
                                         paste-other => { Pasting.paste(root.selected) }
                                         key-pressed(e) => {
+                                            if (interrupting.is-open) {
+                                                return interrupting.key(e);
+                                            }
+                                            // One that is held down may have been meant for what was here before.
+                                            if ((e.text == Key.Return && !e.modifiers.shift && (e.repeat || root.too-late))
+                                                || (e.text == Key.Escape && e.repeat)) {
+                                                return accept;
+                                            }
                                             if (menu.key(e, self.text) == EventResult.accept) {
                                                 return accept;
                                             }
@@ -587,8 +624,8 @@ export component App inherits Window {
                                                 root.send(self.text);
                                                 return accept;
                                             }
-                                            if (e.text == Key.Escape && root.busy) {
-                                                root.interrupt();
+                                            if (e.text == Key.Escape && root.busy && !root.on-a-page) {
+                                                root.ask-interrupt();
                                                 return accept;
                                             }
                                             reject
@@ -629,5 +666,16 @@ export component App inherits Window {
                 }
             }
         }
+    }
+
+    late := Timer { interval: 1s; running: root.too-late; triggered => { root.too-late = false; } }
+    interrupting := InterruptDialog {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        name: root.name;
+        interrupt => { root.back-to-writing(); root.interrupt(); }
+        keep => { input.focus(); root.keep-working(); }
     }
 }
