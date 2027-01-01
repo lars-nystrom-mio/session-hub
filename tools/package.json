@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "What look.mjs needs. Nothing of it goes into the app.",
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}

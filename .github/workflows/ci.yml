@@ -43,9 +43,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
       # The window beside the chosen look, with Windows' own fonts. See CLAUDE.md.
-      - run: npm install --no-save --no-package-lock playwright@1.66.1
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+      - run: npm ci --prefix tools
       - run: cargo build --locked
       - run: node tools/look.mjs
       - uses: actions/upload-artifact@v7

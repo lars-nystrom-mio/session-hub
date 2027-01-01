@@ -3,8 +3,8 @@
 //
 //   cargo build && node tools/look.mjs [state ...]
 //
-// Needs Playwright with Chromium, or Edge on Windows. On Linux also xvfb-run, and the font Selawik, which has the
-// widths of Windows' Segoe UI: https://github.com/microsoft/Selawik/releases
+// Needs Playwright (npm ci --prefix tools) with Chromium, or Edge on Windows. On Linux also xvfb-run, and the font
+// Selawik, which has the widths of Windows' Segoe UI: https://github.com/microsoft/Selawik/releases
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

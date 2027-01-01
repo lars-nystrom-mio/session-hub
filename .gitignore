@@ -1,3 +1,4 @@
 /target
 /node_modules
+/tools/node_modules
 /crates/app/modules/own
