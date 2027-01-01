@@ -16,7 +16,7 @@
 //! | `beyond` | the plan is used up, and it goes on at extra cost |
 //! | `dear` | a turn that costs much more than the others |
 //! | `late` | costs a dollar more after the turn has ended |
-//! | `die` | ends in the middle of the turn, with something on stderr |
+//! | `die`, `/die` | ends in the middle of the turn, with something on stderr |
 //! | `call` | uses one of the hub's tools: `call report {"kind":"DONE",…}` |
 //! | `/compact` | replaces what was said with a summary |
 //! | `notes` | says what it was given when it was compacted |
@@ -24,7 +24,12 @@
 //! | `count` | says how many messages the person has sent in the whole conversation |
 //!
 //! A conversation keeps the instructions that it has at its first request, also when it is resumed with others, until it
-//! is compacted. They are kept in the transcript, in a form that is the stand-in's own.
+//! is compacted. The first request after that writes down new ones. They are kept in the transcript, in a form that is
+//! the stand-in's own.
+//!
+//! Messages that wait when a turn ends become one message, with a line break between them. One that begins with `/`
+//! stays by itself. Claude Code gives Claude a message that comes during a tool call in the same turn, which the
+//! stand-in doesn't, and its `queued_turn_count` only counts messages with the `origin` of a person (#151).
 //!
 //! Each turn costs a cent, and `dear` a dollar. The total runs on within a process. One that ends by itself writes it to
 //! the transcript, and the next one goes on from the last that was written there, also after another that was killed.
@@ -63,7 +68,7 @@ struct Claude {
     instructions: String,
     /// Those that the conversation goes by, once it has had its first request.
     kept: Option<String>,
-    /// Messages that came during a turn. They get turns of their own afterwards.
+    /// Messages that came during a turn. They get one of their own afterwards.
     queued: Vec<Value>,
     /// When the timer goes off that it has set itself.
     wakes: Option<Instant>,
@@ -150,6 +155,7 @@ fn main() {
         }
     });
     let before = std::fs::read_to_string(&transcript).unwrap_or_default();
+    let compacted = before.rfind("\"compact_boundary\"").unwrap_or(0);
     let instructions = value("--append-system-prompt-file").map(std::fs::read_to_string);
     let job = before.contains("Scheduled recurring job");
     let mut claude = Claude {
@@ -162,7 +168,8 @@ fn main() {
         hook: None,
         given: String::new(),
         instructions: instructions.and_then(Result::ok).unwrap_or_default(),
-        kept: last_in(&before, "system-prompt").and_then(|v| v["text"].as_str().map(Into::into)),
+        kept: last_in(&before[compacted..], "system-prompt")
+            .and_then(|v| v["text"].as_str().map(Into::into)),
         queued: vec![],
         cost: cost_in(&before),
         wakes: job.then(|| Instant::now() + Duration::from_millis(900)),
@@ -287,7 +294,12 @@ impl Claude {
                 }
             }
         }
-        Some(self.queued.remove(0))
+        let mut next = self.queued.remove(0);
+        let alone = |v: &Value| said_in(v).is_some_and(|t| t.starts_with('/'));
+        while !alone(&next) && self.queued.first().is_some_and(|q| !alone(q)) {
+            next = joined(next, self.queued.remove(0));
+        }
+        Some(next)
     }
 
     /// Handle a line that isn't an answer to a request of ours. True when it interrupts the turn.
@@ -416,8 +428,8 @@ impl Claude {
             "/compact" => {
                 self.out(json!({"type":"system","subtype":"status","status":"compacting"}));
                 self.call_hook();
-                self.keep_instructions();
-                self.out(
+                self.kept = None;
+                self.both(
                     json!({"type":"system","subtype":"compact_boundary","compact_metadata":
                     {"trigger":"manual","pre_tokens":167_007,"post_tokens":11_608}}),
                 );
@@ -434,7 +446,7 @@ impl Claude {
                 self.cost += 1.0;
                 return drop(said);
             }
-            "die" => {
+            "die" | "/die" => {
                 self.stream("I was about to");
                 eprintln!("the stand-in was told to die");
                 std::process::exit(3);
@@ -704,6 +716,27 @@ impl Claude {
             let _ = writeln!(f, "{v}");
         }
     }
+}
+
+/// Two messages that waited at the same time, as Claude Code 2.1.358 makes one of them.
+fn joined(one: Value, other: Value) -> Value {
+    if let (Some(a), Some(b)) = (one.as_str(), other.as_str()) {
+        return json!(format!("{a}\n{b}"));
+    }
+    let blocks = |v: Value| match v {
+        Value::Array(all) => all,
+        text => vec![json!({"type":"text","text":text})],
+    };
+    let (mut all, more) = (blocks(one), blocks(other));
+    if let (Some(a), Some(_)) = (
+        all.last().and_then(|b| b["text"].as_str()),
+        more[0]["text"].as_str(),
+    ) {
+        let text = format!("{a}\n");
+        all.last_mut().unwrap()["text"] = text.into();
+    }
+    all.extend(more);
+    json!(all)
 }
 
 /// A message as the transcript has it. A command is taken apart, but not something that only begins with a path.
