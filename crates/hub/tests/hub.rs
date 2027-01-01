@@ -1959,27 +1959,48 @@ fn a_change_that_was_lost_on_the_way_is_told_again() {
     let id = create(&hub, session_in(&folder)).unwrap();
     let mut window = Window::on(&hub);
     told_with(&hub, &mut window, &id, "hello");
+    // Claude dies before it gets to the message that tells of this.
+    let lose = |window: &mut Window, change: &dyn Fn(), line: &str| {
+        send(&hub, &id, "permission").unwrap();
+        window.until("asked", |w| !w.needs.is_empty());
+        send(&hub, &id, "die").unwrap();
+        change();
+        send(&hub, &id, "never read").unwrap();
+        window.until("told", |w| w.last().text.contains(line));
+        let request = Request::Answer {
+            session: id.clone(),
+            need: window.needs[0].id.clone(),
+            answer: Answer::Refuse,
+            pictures: vec![],
+        };
+        hub.ask(request).unwrap();
+        window.until("dead", |w| {
+            w.state == State::Stopped && w.last().kind == Kind::Error
+        });
+        let (told, _) = told_with(&hub, window, &id, "hello");
+        assert!(told[0].contains(line));
+        assert_eq!(told_with(&hub, window, &id, "hello").0, NOTHING);
+    };
     write_note(&hub, &id, 0, "For a while");
     told_with(&hub, &mut window, &id, "hello");
-    send(&hub, &id, "permission").unwrap();
-    window.until("asked", |w| !w.needs.is_empty());
-    send(&hub, &id, "die").unwrap();
-    write_note(&hub, &id, 1, "");
-    send(&hub, &id, "never read").unwrap();
-    window.until("told", |w| w.last().text.contains("- Removed 1 "));
-    let request = Request::Answer {
-        session: id.clone(),
-        need: window.needs[0].id.clone(),
-        answer: Answer::Refuse,
-        pictures: vec![],
-    };
-    hub.ask(request).unwrap();
-    window.until("dead", |w| {
-        w.state == State::Stopped && w.last().kind == Kind::Error
-    });
-    let (told, _) = told_with(&hub, &mut window, &id, "hello");
-    assert!(told[0].contains("- Removed 1 "));
-    assert_eq!(told_with(&hub, &mut window, &id, "hello").0, NOTHING);
+    lose(
+        &mut window,
+        &|| write_note(&hub, &id, 1, ""),
+        "- Removed 1 ",
+    );
+
+    // The same words have been told before.
+    let other = folder.0.join("other");
+    std::fs::create_dir(&other).unwrap();
+    set_repos(&hub, &id, &[&other]);
+    told_with(&hub, &mut window, &id, "hello");
+    set_repos(&hub, &id, &[]);
+    told_with(&hub, &mut window, &id, "hello");
+    lose(
+        &mut window,
+        &|| set_repos(&hub, &id, &[&other]),
+        "- Added: ",
+    );
     quit(&hub);
 }
 

@@ -1133,7 +1133,7 @@ impl Inner {
     /// Have the first of these messages tell an orchestrator what the person has changed in its notes and folders. It
     /// comes last in the message, since one that begins with the hub's mark is never the person's.
     fn add_news(&mut self, at: usize, texts: &mut [Said]) {
-        let record = &mut self.sessions[at].record;
+        let record = &self.sessions[at].record;
         let now = Known::now(&record.session);
         let Some(text) = record.known.as_ref().and_then(|k| k.news(&now)) else {
             return;
@@ -1143,6 +1143,8 @@ impl Inner {
         let Some(said) = texts.iter_mut().find(fits) else {
             return;
         };
+        let after = self.given(at).len();
+        let record = &mut self.sessions[at].record;
         let old = said.clone();
         said.text = format!("{}\n\n{text}", old.text.trim_end());
         // So that the next hub sends the same if Claude never got it.
@@ -1153,6 +1155,7 @@ impl Inner {
         let before = record.known.replace(now).unwrap_or_default();
         record.telling.push(Telling {
             text: text.clone(),
+            after,
             before,
         });
         self.save(at);
@@ -1165,11 +1168,24 @@ impl Inner {
         if record.telling.is_empty() {
             return vec![];
         }
-        let transcript = transcript_in(&self.projects(), record.conversation());
+        let (given, mut from) = (self.given(at), 0);
+        for (i, t) in record.telling.iter().enumerate() {
+            from = from.max(t.after);
+            let left = given.iter().skip(from);
+            let Some(place) = left.map(|g| g.contains(&t.text)).position(|has| has) else {
+                return record.telling[i..].to_vec();
+            };
+            from += place + 1;
+        }
+        vec![]
+    }
+
+    /// The messages that Claude has written down.
+    fn given(&self, at: usize) -> Vec<String> {
+        let conversation = self.sessions[at].record.conversation();
+        let transcript = transcript_in(&self.projects(), conversation);
         let given = transcript.and_then(|t| messages_given(&t).ok());
-        let given = given.unwrap_or_default();
-        let has = |t: &&Telling| !given.iter().any(|g| g.contains(&t.text));
-        record.telling.iter().filter(has).cloned().collect()
+        given.unwrap_or_default()
     }
 
     /// An orchestrator's process starts. A new conversation is given its notes and folders as they are. One that Claude

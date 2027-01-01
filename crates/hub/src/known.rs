@@ -18,6 +18,8 @@ pub struct Known {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Telling {
     pub text: String,
+    /// How many messages the transcript had then. The same may have been told before.
+    pub after: usize,
     /// What to go back to if it was.
     pub before: Known,
 }
@@ -55,8 +57,12 @@ impl Known {
                 self.set(n, find(&old.notes, n));
             }
         }
-        if on_its_way.iter().any(|t| t.before.folders != old.folders) {
-            self.folders = old.folders;
+        if let Some(Telling { before, .. }) = on_its_way.first() {
+            let (had, has) = (&before.folders, old.folders);
+            self.folders.retain(|f| !had.contains(f) || has.contains(f));
+            let new = has.into_iter().filter(|f| !had.contains(f));
+            let new: Vec<_> = new.filter(|f| !self.folders.contains(f)).collect();
+            self.folders.extend(new);
         }
     }
 
@@ -189,6 +195,7 @@ mod tests {
         // A message that still waits says that 3 was changed and a folder added.
         let waits = Telling {
             text: String::new(),
+            after: 0,
             before: before(),
         };
         let mut told = before();
@@ -205,13 +212,17 @@ mod tests {
         assert!(text.contains("): From itself") && !text.contains("Its own too"));
 
         let mut known = told.clone();
+        // The process doesn't know of `stays`, which was told before.
         let began = Known {
-            folders: before().folders,
+            folders: vec!["old-shop".into()],
             ..now.clone()
         };
         known.refresh(began.clone(), &waits);
-        assert_eq!(known.folders, told.folders);
-        assert_eq!(known.news(&now).unwrap(), text);
+        let folders: [PathBuf; 2] = ["old-shop".into(), "new".into()];
+        assert_eq!(known.folders, folders);
+        let again = known.news(&now).unwrap();
+        assert!(again.contains("): From itself") && again.contains("- Added: stays"));
+        assert!(!again.contains("Its own too"));
         known.refresh(began.clone(), &[]);
         assert_eq!(known, began);
     }
