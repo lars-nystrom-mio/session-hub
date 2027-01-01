@@ -33,6 +33,12 @@ rustfmt --check --edition 2024 crates/app/modules/none/mod.rs crates/app/modules
 SESSION_HUB_MODULES=example cargo clippy -p session-hub --all-targets --locked -- -D warnings
 ```
 
+Leftover merge markers stop CI too. This prints the file and line of each one in the files git follows, and nothing when there are none:
+
+```
+git grep -nIE '^(<{7}|>{7})([[:space:]]|$)'
+```
+
 CI runs the same on Windows. From Linux, `cargo clippy --target x86_64-pc-windows-msvc` checks the Windows-only code without linking.
 
 The hub's tests run against a stand-in for Claude Code, `crates/hub/stand-in`, which needs no sign-in. The first word of a message picks what it does. When Claude Code turns out to behave differently, change the stand-in first.
