@@ -112,6 +112,8 @@ export component App inherits Window {
     property <bool> too-late;
     function back-to-writing() {
         root.too-late = true;
+        // It may be running since another time.
+        late.restart();
         if (!root.on-a-page) { input.focus(); }
     }
     in property <bool> can-open;
@@ -666,7 +668,7 @@ export component App inherits Window {
         }
     }
 
-    Timer { interval: 1s; running: root.too-late; triggered => { root.too-late = false; } }
+    late := Timer { interval: 1s; running: root.too-late; triggered => { root.too-late = false; } }
     interrupting := InterruptDialog {
         x: 0px;
         y: 0px;

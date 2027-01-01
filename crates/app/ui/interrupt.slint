@@ -19,6 +19,8 @@ export component InterruptDialog inherits Rectangle {
     public function open() {
         root.is-open = true;
         root.too-soon = true;
+        // It may be running since another time.
+        soon.restart();
         keys.focus();
     }
     public function close() {
@@ -47,7 +49,7 @@ export component InterruptDialog inherits Rectangle {
 
     visible: root.is-open;
     background: #000000a0;
-    Timer { interval: 400ms; running: root.too-soon; triggered => { root.too-soon = false; } }
+    soon := Timer { interval: 400ms; running: root.too-soon; triggered => { root.too-soon = false; } }
     // Clicks beside it do nothing, so that a double-click on the button doesn't close it again.
     TouchArea { scroll-event(e) => { accept } }
     Rectangle {

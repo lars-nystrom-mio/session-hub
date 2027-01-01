@@ -2832,6 +2832,29 @@ mod tests {
             assert_eq!(w.asked(), []);
             pass(1500);
         }
+        // Each time counts from its own beginning, also when they come close together.
+        for _ in 0..2 {
+            w.press(ESC);
+            pass(300);
+            w.press(ENTER);
+            assert!(w.is_open());
+            pass(300);
+            w.is_now(State::Idle);
+            w.is_now(State::Working);
+        }
+        pass(700);
+        w.press(ENTER);
+        assert_eq!(w.asked(), []);
+        pass(1500);
+        // So does Enter in a dialog that is opened again at once.
+        w.press(ESC);
+        pass(300);
+        w.press(ESC);
+        w.press(ESC);
+        pass(200);
+        w.press(ENTER);
+        assert!(w.is_open());
+        w.press(ESC);
         // Another session is shown, such as from a notification.
         w.press(ESC);
         pass(500);
