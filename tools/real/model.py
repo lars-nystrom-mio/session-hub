@@ -8,8 +8,10 @@ The person's last message picks what it does:
 import json
 import re
 import secrets
+import sys
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -25,8 +27,10 @@ class Model(ThreadingHTTPServer):
         self.refused = 0  # how many came without the key
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
-    def handle_error(self, *_):
-        pass  # Claude Code hung up, as it does when it is interrupted or ended.
+    def handle_error(self, *about):
+        # Claude Code hangs up when it is interrupted or ended.
+        if not isinstance(sys.exception(), ConnectionError):
+            super().handle_error(*about)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -53,7 +57,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, error("not_found_error"))
         asked = json.loads(body)
         self.server.requests.append(asked)
-        block = answer(asked)
+        try:
+            block = answer(asked)
+        except Exception:
+            # Claude Code would try again for minutes if the connection was only dropped.
+            traceback.print_exc()
+            return self.reply(400, error("invalid_request_error"))
         message = {
             "id": f"msg_{time.time_ns()}", "type": "message", "role": "assistant", "model": asked["model"],
             "content": [block], "stop_reason": "tool_use" if block["type"] == "tool_use" else "end_turn",
@@ -112,14 +121,14 @@ def texts(content):
 
 def answer(asked):
     content = [m for m in asked["messages"] if m["role"] == "user"][-1]["content"]
-    said = "\n".join(texts(content)).strip()
+    # An older message that got no answer can come before it. After a tool's result there is often none.
+    said = (texts(content) or [""])[-1].strip()
     if "create a detailed summary" in json.dumps(content).lower():
         return {"type": "text", "text": "<summary>A made-up summary.</summary>"}
     if re.search("^slow", said, re.M):
         time.sleep(2)
     call = re.search(r"^tool (\S+) (?=\{)", said, re.M)
-    has_run = isinstance(content, list) and any(b["type"] == "tool_result" for b in content)
-    if call and not has_run:
+    if call:
         given, _ = json.JSONDecoder(strict=False).raw_decode(said[call.end():])
         return {"type": "tool_use", "id": f"toolu_{time.time_ns()}", "name": call[1], "input": given}
     return {"type": "text", "text": "Answer: " + said[:60]}

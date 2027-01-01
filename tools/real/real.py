@@ -1,4 +1,5 @@
 """The real Claude Code, by itself, under a real hub or in a terminal, with a made-up model. See README.md."""
+import contextlib
 import ctypes
 import json
 import os
@@ -6,6 +7,7 @@ import queue
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -113,16 +115,31 @@ class Scratch:
             self.model.shutdown()
             self.model.server_close()
         # The key goes also when the rest is kept.
-        (self.folder / "claude/settings.json").unlink(missing_ok=True)
-        if self.keep:
-            return print(f"Kept: {self.folder}")
+        unwanted = self.folder / "claude/settings.json" if self.keep else self.folder
         for _ in range(50):
             # Windows holds on to the files of a process for a moment after its end.
-            shutil.rmtree(self.folder, ignore_errors=True)
-            if not self.folder.exists():
-                return
+            remove(unwanted)
+            if not unwanted.exists():
+                break
             time.sleep(0.2)
-        print(f"Could not remove {self.folder}. Remove it by hand.", file=sys.stderr)
+        else:
+            print(f"Could not remove {unwanted}. Remove it by hand.", file=sys.stderr)
+        if self.keep:
+            print(f"Kept: {self.folder}")
+
+
+def remove(path):
+    """Remove what can be removed of a file or a folder, also what git has made read-only."""
+    def again(_, part, __):
+        with contextlib.suppress(OSError):
+            os.chmod(part, stat.S_IWRITE)
+            os.unlink(part)
+
+    if path.is_dir():
+        shutil.rmtree(path, onexc=again)
+    else:
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
 
 
 class Job:
@@ -340,11 +357,12 @@ class Terminal:
         self.process.write(text)
         time.sleep(0.5)  # Otherwise Enter counts as pasted, and only breaks the line.
         self.process.write("\r")
+        self.came = time.monotonic()
         self.quiet()
 
     def text(self):
         """All that was drawn, without colors and places. What was drawn again is there again."""
-        return re.sub(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b.", "", self.output)
+        return re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b.", "", self.output)
 
     def end(self):
         self.process.write("/exit")

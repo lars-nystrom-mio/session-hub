@@ -1,6 +1,6 @@
 # Testing with the real Claude Code
 
-The hub's tests run against a stand-in, which does what we believe that Claude Code does. These tools show what it really does: they run the Claude Code that is installed, with a made-up model on the same computer. No sign-in is needed and no plan is used. Windows only, and CI doesn't run them.
+The hub's tests run against a stand-in, which does what we believe that Claude Code does. These tools show what it really does: they run the Claude Code that is installed, with a made-up model on the same computer. No sign-in is needed and no plan is used. They need Windows and Python 3.12 or later, and CI doesn't run them.
 
 ```
 cargo build --locked && python tools/real/check.py

@@ -82,7 +82,7 @@ with Scratch(keep="--keep" in sys.argv[1:]) as scratch:
     in_a_terminal(scratch, *through_a_hub(scratch))
     by_itself(scratch)
     check("every request had the made-up key", scratch.model.requests and not scratch.model.refused)
-    home = json.dumps(str(scratch.real_home))[1:-1].lower()
+    home = json.dumps(str(scratch.real_home), ensure_ascii=False)[1:-1].lower()
     asked = json.dumps(scratch.model.requests, ensure_ascii=False).lower()
     check("none of them names the person's own folder", home not in asked)
 sys.exit(1 if failed else 0)
