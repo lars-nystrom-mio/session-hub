@@ -28,7 +28,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 const VERSION: u32 = 1;
 const CONTENTS: &str = "archive.json";
 /// Written each time a process starts. The second has a token.
-const NOT_KEPT: [&str; 2] = ["role.txt", "mcp.json"];
+const NOT_KEPT: [&str; 4] = ["role.txt", "mcp.json", "hooks.json", "heard.jsonl"];
 
 type Answer<T> = Result<T, String>;
 

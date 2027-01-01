@@ -3,6 +3,7 @@
 //!
 //! - `session-hub hub` is the hub. The window starts it when none is running.
 //! - `session-hub quit` ends the hub, every session in it and the open windows. Work under way goes on when a hub starts again.
+//! - `session-hub heard <file>` is for Claude Code in a terminal, which tells it there when a conversation is cleared.
 //! - `session-hub figures [days | first day [last day]]` prints how the work went, per version of what sessions are told.
 //!   It is the last seven days unless something else is asked for. `figures.cmd` shows it in a terminal.
 //! - `session-hub --samples [name]` shows made-up conversations, for working on the window. `layout/orchestrator` and
@@ -58,6 +59,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     match args.next().as_deref() {
         Some("hub") => run_hub(),
         Some("quit") => quit_hub(),
+        Some("heard") => {
+            // Claude Code would show an error in the terminal, where nobody can do anything about it.
+            let file = args.next().unwrap_or_default();
+            let _ = hub::terminal::hear(file.as_ref(), std::io::stdin());
+            Ok(())
+        }
         Some("figures") => {
             let (from, to) = period(&args.collect::<Vec<_>>())?;
             print!("{}", hub::figures::summary(&data_dir(), &from, &to));
@@ -73,6 +80,7 @@ fn run_hub() -> Result<(), Box<dyn Error>> {
         data: data_dir(),
         claude: None,
         claude_config: None,
+        program: None,
         idle: None,
         ask_pull: hub::pulls::ask,
         slack: Default::default(),

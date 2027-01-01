@@ -54,6 +54,8 @@ An orchestrator also keeps short notes in its record, through a tool: what was d
 
 `/clear` is the hub's own, and never reaches Claude Code. The orchestrator first goes through its notes, and the person sees them and says go. Then the process ends, and the next message starts a new conversation with a new id, so the id of a conversation is kept apart from the id of the session, which its folder and its sessions go by. What was said moves to `earlier-<n>.jsonl` and can be read in the window. The plan and the sessions stay. Another session has no notes, and starts over from its brief.
 
+In a terminal `/clear` is Claude Code's own, and begins a conversation with a new id. Claude Code runs this program through hooks there (`session-hub heard`), which writes the ids down in `heard.jsonl` in the session's folder. When the session is taken back the hub follows them from the conversation that it left (`went` in `terminal.rs`), and the rest is as with the app's own `/clear`, except that nobody has gone through the notes. It gets the newest instructions, the notes and a brief with the next message. Only what the hooks told for certain is followed: a conversation that the person went to with `/resume` or `/branch` isn't the session's, nor is one that began when that was cleared. When something is missing, or the hooks are turned off, the session goes on with the conversation that it had and says so.
+
 An orchestrator can search what it no longer has in front of it, through a tool: its earlier conversations, and the current one up to where it was last compacted. Its sessions' reports are part of those. The person can search the earlier ones in the window. There is no index: the files are read at each search.
 
 Every session can keep a short list of its own steps in its record, also through a tool. It writes the whole list each time. Claude Code's own task tools aren't used: on newer models they are off unless `CLAUDE_CODE_ENABLE_TODO_TOOLS` or `--allowedTools` turns them on, and then they are hidden until the model searches for them.
@@ -90,9 +92,10 @@ A session can say in a report what made its work harder. That is text, so it is 
 
 `cost` in those counts is what each day's turns would have cost at the API's prices, in millionths of a dollar. The window adds it up: for an orchestrator with its sessions under its name, and for all sessions today at the bottom of the list. An archive keeps its own sum, so that what was archived today counts too.
 
-Claude Code says at the end of each turn what the whole conversation has cost, and not what the turn did, so the hub counts the difference. When a process ends by itself it writes the total to the transcript, as a `cost-state` line, and the next one goes on from the last such line. One that was killed wrote none, so the next goes on from an older total, or from 0. That is why the hub reads that line each time it resumes a conversation, and doesn't go by the last total that it heard. What ran on in the background after the last turn is counted when the process has ended, from the same line. What was used in a terminal is the difference between the lines before and after.
+Claude Code says at the end of each turn what the whole conversation has cost, and not what the turn did, so the hub counts the difference. When a process ends by itself it writes the total to the transcript, as a `cost-state` line, and the next one goes on from the last such line. One that was killed wrote none, so the next goes on from an older total, or from 0. That is why the hub reads that line each time it resumes a conversation, and doesn't go by the last total that it heard. What ran on in the background after the last turn is counted when the process has ended, from the same line. What was used in a terminal is the difference between the lines before and after. A `/clear` there writes the line, and the new conversation counts from 0, so each conversation that is followed adds its own.
 
 - A turn counts for the day that it ends on, in the PC's time zone, and what was used in a terminal for the day that the session comes back.
+- Use in a conversation that isn't followed from the terminal isn't in the sums, nor in one that the person left again with `/resume` to go back to the one before the `/clear`.
 - Use from before the hub counted it isn't in the sums, and neither is a turn that was cut off before its end. In a transcript with no such line in its last 64 MB the first turn after a resume isn't counted either.
 
 ## Slack
@@ -115,6 +118,7 @@ These cost time to find. Keep them in mind when writing the real version.
 - Remove `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the environment, or the session is billed to the key instead of the subscription.
 - Never pass `--bare`: it ignores the subscription's sign-in.
 - Pass the role's instructions and the MCP settings as files. `claude.cmd` can't take line breaks in an argument, and a token on the command line is visible to other programs.
+- Claude Code writes down the system prompt of a conversation's first request and uses it from then on, until a compact. What `--append-system-prompt-file` says at a later start is ignored. `--system-prompt-snapshot off` writes nothing down. The terminal has it, so that what begins there gets its instructions from the hub's next start.
 - Use `--resume` only when a transcript exists, otherwise `--session-id`.
 - Permission requests and questions arrive as `can_use_tool` control requests when `--permission-prompt-tool stdio` is set.
 - Set `alwaysLoad` for the hub in the MCP settings. Otherwise Claude Code hides the tools until the model searches for them.
@@ -139,6 +143,7 @@ These cost time to find. Keep them in mind when writing the real version.
 
 **Two writers**
 - Two processes must never write one conversation. Wait for the old one to end before resuming or opening a terminal, and hold a lock file so that only one hub runs.
+- After `/clear` in a terminal, the new conversation's transcript doesn't say which one it came after. `session_id` in its lines is the one that the process began with, also when the person has been in another since. Only the hooks tell: `SessionEnd` with the reason `clear`, and then `SessionStart` with the source `clear`. Run through a shell, some of them were lost. With `args` the program is run directly, and none were.
 - `claude agents --json --all` lists the sessions that are open in terminals, each with a `pid`. One that still asks whether to trust a folder isn't listed yet.
 
 **Losing things**
