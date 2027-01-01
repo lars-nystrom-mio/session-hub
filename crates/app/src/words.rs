@@ -1,6 +1,8 @@
 //! Tool calls and messages between sessions, said in a few words for the line they fold to.
+use crate::Light;
 use hub_core::conversation::{CUT_OFF, LOST};
 use hub_core::passed;
+use hub_core::pull::{Pull, PullState, Review};
 use hub_core::session::Archived;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -221,6 +223,19 @@ pub fn of_passed(after: &str) -> String {
 }
 
 /// What stands under the name of an orchestrator in a zip file.
+/// A pull request with how it is, if that is known, and the color for it.
+pub fn of_pull(p: &Pull) -> (String, Light) {
+    let (how, light) = match (p.state, p.review) {
+        (Some(PullState::Merged), _) => ("Merged", Light::Done),
+        (Some(PullState::Closed), _) => ("Closed", Light::Off),
+        (_, Some(Review::Approved)) => ("Approved", Light::Done),
+        (_, Some(Review::Changes)) => ("Changes asked for", Light::Waiting),
+        (Some(PullState::Open), None) => ("Open", Light::Working),
+        (None, None) => return (format!("PR {}", p.number()), Light::Working),
+    };
+    (format!("PR {} · {how}", p.number()), light)
+}
+
 pub fn of_archived(a: &Archived, now: u64) -> String {
     match a {
         a if !a.problem.is_empty() => format!("Not brought back: {}", a.problem),

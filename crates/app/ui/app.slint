@@ -8,8 +8,8 @@ import { PlanPanel, PlanRow, RailPart } from "plan.slint";
 import { Steps, StepView, StepLight } from "steps.slint";
 import { CommandMenu, Hit } from "menu.slint";
 import { Pictures, Pasting } from "pictures.slint";
-import { SessionList, SessionRow, Light, RowHeight } from "list.slint";
-export { Look, Pasting, RowView, RowKind, Tone, Cell, TableRow, Line, Piece, SessionRow, Light, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView, HitView }
+import { SessionList, SessionRow, Light, Lights, PullView, RowHeight } from "list.slint";
+export { Look, Pasting, RowView, RowKind, Tone, Cell, TableRow, Line, Piece, SessionRow, Light, PullView, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView, HitView }
 export { RowHeight }
 export { Slots } from "modules.slint";
 
@@ -96,6 +96,7 @@ export component App inherits Window {
     callback from-terminal();
     // What it runs with, in a few words.
     in property <string> runs-with;
+    in property <PullView> pull;
     in-out property <bool> settings-open;
     in property <bool> orchestrator;
     in property <Setup> own;
@@ -378,6 +379,10 @@ export component App inherits Window {
                                 alignment: center;
                                 Button { text: "Interrupt"; clicked => { root.interrupt(); } }
                             }
+                            if root.pull.text != "": VerticalLayout {
+                                alignment: center;
+                                Button { text: root.pull.text; ink: Lights.color(root.pull.light); clicked => { root.link(root.pull.url); } }
+                            }
                             VerticalLayout {
                                 alignment: center;
                                 Button {
@@ -613,6 +618,7 @@ export component App inherits Window {
                             go: root.go;
                             open(id) => { root.choose(id); input.focus(); }
                             early(item) => { root.start-early(item); }
+                            link(url) => { root.link(url); }
                             submit(id) => { root.submit(id); }
                             write(id, q, text) => { root.write(id, q, text); }
                         }

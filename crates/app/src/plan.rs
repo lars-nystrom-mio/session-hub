@@ -1,6 +1,8 @@
 //! An orchestrator's plan as the panel shows it: each item with what it waits for and how far it is.
-use crate::{Light, PlanRow, RailPart};
+use crate::words::of_pull;
+use crate::{Light, PlanRow, PullView, RailPart};
 use hub_core::plan::{Item, Plan, Start, in_several_repos, number, short};
+use hub_core::pull::Pull;
 use slint::{ModelRc, VecModel};
 
 /// The session that works on an item.
@@ -10,6 +12,34 @@ pub struct Worker {
     pub light: Light,
     /// Its state in a few words.
     pub about: String,
+    pub pull: PullRow,
+}
+
+/// A session's pull request. Empty when it has none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PullRow {
+    pub text: String,
+    pub light: Light,
+    pub url: String,
+}
+
+impl PullRow {
+    pub fn of(pull: Option<&Pull>) -> Self {
+        let Some(p) = pull else {
+            return Self::default();
+        };
+        let (text, light) = of_pull(p);
+        let url = p.url.clone();
+        PullRow { text, light, url }
+    }
+
+    pub fn view(&self) -> PullView {
+        PullView {
+            text: self.text.as_str().into(),
+            light: self.light,
+            url: self.url.as_str().into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -28,6 +58,7 @@ pub struct Row {
     pub key: String,
     /// Empty when no session works on it.
     pub session: String,
+    pub pull: PullRow,
     pub rail: Vec<RailPart>,
 }
 
@@ -57,6 +88,7 @@ pub fn rows(
                 about: repo(&w.about),
                 light: w.light,
                 session: w.id.clone(),
+                pull: w.pull.clone(),
                 skipped: false,
                 ..row
             };
@@ -173,6 +205,7 @@ pub fn model(rows: &[Row]) -> ModelRc<PlanRow> {
         waits: r.waits,
         key: r.key.as_str().into(),
         session: r.session.as_str().into(),
+        pull: r.pull.view(),
         rail: ModelRc::new(VecModel::from(r.rail.clone())),
     };
     ModelRc::new(rows.iter().map(one).collect::<VecModel<_>>())
@@ -195,6 +228,7 @@ mod tests {
             id: "s1".into(),
             light: Light::Done,
             about: "Done: ok".into(),
+            pull: PullRow::default(),
         })
     }
 

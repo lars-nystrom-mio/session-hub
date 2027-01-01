@@ -1,6 +1,7 @@
 // What a session asks the person, above the message box. Rust makes it (needs.rs).
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Look, Button, Field } from "look.slint";
+import { Lights, PullView } from "list.slint";
 import { Line, Mono } from "conversation.slint";
 import { Pictures, Pasting } from "pictures.slint";
 
@@ -20,9 +21,9 @@ export struct NeedView {
     rows: int,
     // The go for a plan. `lines` are its items.
     plan: bool,
-    // Something to decide on, which `link` leads to if it is a pull request.
+    // Something to decide on, such as this pull request.
     review: bool,
-    link: string,
+    pull: PullView,
     // Such as "Waited 2 h". Empty at first.
     waited: string,
     long: bool,
@@ -217,10 +218,11 @@ export component NeedCard inherits Rectangle {
                 vertical-alignment: center;
             }
             if root.asks && !need.plan: Button { text: "Answer"; primary: true; enabled: root.can-submit; clicked => { root.submit(); } }
-            if need.link != "": Button { text: "Open the pull request"; primary: true; clicked => { root.link(need.link); } }
+            if need.pull.url != "": Button { text: "Open the pull request"; primary: true; clicked => { root.link(need.pull.url); } }
             if need.review: Button { text: "Take it off the list"; clicked => { root.seen(); } }
             if !root.asks && !need.plan && !need.review: Button { text: "Allow once"; primary: true; clicked => { root.allow(); } }
             if !need.plan && !need.review: Button { text: root.asks ? "Don't answer" : "Refuse"; clicked => { root.refuse(); } }
+            if need.pull.text != "": Text { text: need.pull.text; color: Lights.color(need.pull.light); font-size: Look.size; vertical-alignment: center; }
             if root.listed: Button { text: need.plan ? "Open the plan" : "Open the conversation"; clicked => { root.open(); } }
         }
     }

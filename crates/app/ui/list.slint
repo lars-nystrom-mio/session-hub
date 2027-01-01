@@ -9,6 +9,8 @@ import { OnRow } from "@on-row";
 
 // `waiting` is for the person, and `paused` for something that the session has under way itself.
 export enum Light { off, ready, done, working, paused, waiting, failed }
+// A pull request with how it is. Empty when there is none.
+export struct PullView { text: string, light: Light, url: string }
 export struct SessionRow {
     id: string,
     name: string,

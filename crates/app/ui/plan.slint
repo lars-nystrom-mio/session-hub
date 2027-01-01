@@ -1,7 +1,7 @@
 // An orchestrator's plan, to the right of its conversation. Rust makes the rows (plan.rs).
 import { ScrollView } from "std-widgets.slint";
 import { Look, Button } from "look.slint";
-import { Light, Lights, Dot } from "list.slint";
+import { Light, Lights, Dot, PullView } from "list.slint";
 import { NeedCard, NeedView } from "needs.slint";
 
 // A piece of a line from one item to another that waits for it. The lines run in lanes beside the dots.
@@ -15,6 +15,8 @@ export struct PlanRow {
     skipped: bool,
     // The id of the session that works on it, or nothing.
     session: string,
+    // That session's pull request.
+    pull: PullView,
     // It waits for others only, and the person can have it start anyway.
     waits: bool,
     key: string,
@@ -25,6 +27,7 @@ component Item inherits Rectangle {
     in property <PlanRow> r;
     callback open();
     callback early();
+    callback link(string);
     property <bool> opens: r.session != "";
     // Where the dot is, and the lines meet it.
     property <length> middle: root.height / 2;
@@ -109,12 +112,27 @@ component Item inherits Rectangle {
             font-size: Look.size;
             overflow: elide;
         }
-        Text {
-            text: r.about;
-            color: Lights.color(r.light);
-            font-size: 14.3px;
-            font-weight: r.light == Light.waiting ? 600 : 400;
-            overflow: elide;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: r.about;
+                color: Lights.color(r.light);
+                font-size: 14.3px;
+                font-weight: r.light == Light.waiting ? 600 : 400;
+                overflow: elide;
+                horizontal-stretch: 1;
+                min-width: 0px;
+            }
+            if r.pull.text != "": Text {
+                text: r.pull.text;
+                color: pull-touch.has-hover ? Look.text : Lights.color(r.pull.light);
+                font-size: 14.3px;
+                horizontal-stretch: 0;
+                accessible-role: button;
+                accessible-label: r.pull.text;
+                accessible-action-default => { root.link(r.pull.url); }
+                pull-touch := TouchArea { mouse-cursor: pointer; clicked => { root.link(r.pull.url); } }
+            }
         }
     }
     // Only under the pointer or with the keyboard on it, since it is seldom wanted.
@@ -140,6 +158,7 @@ export component PlanPanel inherits Rectangle {
     in property <NeedView> go;
     callback open(session: string);
     callback early(key: string);
+    callback link(string);
     callback submit(id: string);
     callback write(id: string, question: int, text: string);
     background: Look.side;
@@ -187,7 +206,7 @@ export component PlanPanel inherits Rectangle {
                     }
                 }
                 if root.items.length > 0: Rectangle { height: 6.6px; }
-                for r in root.items: Item { r: r; text-x: root.numbered ? 114px : 59.4px; open => { root.open(r.session); } early => { root.early(r.key); } }
+                for r in root.items: Item { r: r; text-x: root.numbered ? 114px : 59.4px; open => { root.open(r.session); } early => { root.early(r.key); } link(url) => { root.link(url); } }
                 if root.items.length > 0: Rectangle { height: 6.6px; }
                 if root.others.length > 0: Rectangle { height: 1px; background: Look.line; }
                 if root.others.length > 0: VerticalLayout {
@@ -196,7 +215,7 @@ export component PlanPanel inherits Rectangle {
                     padding-bottom: 5px;
                     Text { text: root.others-are; color: Look.dim; font-size: Look.small; font-weight: 600; }
                 }
-                for r in root.others: Item { height: 55px; r: r; open => { root.open(r.session); } }
+                for r in root.others: Item { height: 55px; r: r; open => { root.open(r.session); } link(url) => { root.link(url); } }
             }
         }
     }

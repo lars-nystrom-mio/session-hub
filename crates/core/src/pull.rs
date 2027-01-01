@@ -7,6 +7,16 @@ pub struct Pull {
     /// Not known until the server has been asked, and not if it can't be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<PullState>,
+    /// What those who have looked at it say, if it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
+}
+
+/// What its server says about a pull request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub state: PullState,
+    pub review: Option<Review>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,7 +28,30 @@ pub enum PullState {
     Closed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Review {
+    Approved,
+    /// Someone wants something changed before it is merged.
+    Changes,
+}
+
 impl Pull {
+    /// One that was just reported.
+    pub fn new(url: String) -> Self {
+        Pull {
+            url,
+            state: None,
+            review: None,
+        }
+    }
+
+    /// Its number, which an address always has.
+    pub fn number(&self) -> &str {
+        let length = read(&self.url).map_or(0, |(_, length)| length);
+        self.url[..length].rsplit('/').next().unwrap_or_default()
+    }
+
     /// Nothing more will come of it.
     pub fn is_over(&self) -> bool {
         matches!(self.state, Some(PullState::Merged | PullState::Closed))
