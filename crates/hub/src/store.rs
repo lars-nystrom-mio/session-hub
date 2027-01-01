@@ -14,6 +14,7 @@ use serde_json::Value;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 
 /// Something for Claude. Without pictures it is kept as a plain text, which is all it was at first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -22,40 +23,64 @@ pub struct Message {
     pub text: String,
     /// By name. See `pictures.rs` in core.
     pub pictures: Vec<String>,
+    /// What Claude Code knows it by, in what it says and in its transcript. Empty until it is to be sent, and for one
+    /// that an older hub sent.
+    pub id: String,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum Kept {
     Text(String),
-    Whole { text: String, pictures: Vec<String> },
+    Whole {
+        text: String,
+        // An older hub can't read one without it.
+        pictures: Vec<String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        id: String,
+    },
 }
 
 impl From<Kept> for Message {
     fn from(k: Kept) -> Self {
         match k {
             Kept::Text(text) => text.into(),
-            Kept::Whole { text, pictures } => Message { text, pictures },
+            Kept::Whole { text, pictures, id } => Message { text, pictures, id },
         }
     }
 }
 
 impl From<Message> for Kept {
     fn from(m: Message) -> Self {
-        let Message { text, pictures } = m;
-        match pictures.is_empty() {
+        let Message { text, pictures, id } = m;
+        match pictures.is_empty() && id.is_empty() {
             true => Kept::Text(text),
-            false => Kept::Whole { text, pictures },
+            false => Kept::Whole { text, pictures, id },
         }
+    }
+}
+
+impl Message {
+    pub fn new(text: impl Into<String>, pictures: Vec<String>) -> Self {
+        Message {
+            text: text.into(),
+            pictures,
+            id: String::new(),
+        }
+    }
+
+    /// Ready to be sent. One that has been sent keeps its id, so that Claude Code can tell too if it has it.
+    pub fn with_id(mut self) -> Self {
+        if self.id.is_empty() {
+            self.id = Uuid::new_v4().to_string();
+        }
+        self
     }
 }
 
 impl<T: Into<String>> From<T> for Message {
     fn from(text: T) -> Self {
-        Message {
-            text: text.into(),
-            pictures: vec![],
-        }
+        Message::new(text, vec![])
     }
 }
 
@@ -92,7 +117,7 @@ pub struct Record {
     /// A turn is under way. The next hub goes on with it if this one ends first.
     #[serde(default)]
     pub in_turn: bool,
-    /// Messages since the last finished turn. Claude may not have seen the last of them.
+    /// Messages that Claude hasn't been given in a turn that has ended.
     #[serde(default)]
     pub unanswered: Vec<Message>,
     /// How many times in a row a hub has gone on with a turn without the turn ever finishing.
@@ -399,10 +424,7 @@ mod tests {
             },
             worktree: None,
             brief: "Do it\nwell".into(),
-            passed: Message {
-                text: "[hub] Look".into(),
-                pictures: vec!["0a.png".into()],
-            },
+            passed: Message::new("[hub] Look", vec!["0a.png".into()]),
             owes: false,
             direct: vec![],
             reports: vec![Report {
@@ -413,7 +435,7 @@ mod tests {
                 delivered: true,
             }],
             in_turn: true,
-            unanswered: vec!["hi".into()],
+            unanswered: vec!["hi".into(), Message::from("ho").with_id()],
             resumed: 1,
             conversation: None,
             transcript_length: 0,

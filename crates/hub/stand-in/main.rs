@@ -21,6 +21,7 @@
 //! | `/compact` | replaces what was said with a summary |
 //! | `notes` | says what it was given when it was compacted |
 //! | `instructions` | says the instructions that it goes by |
+//! | `withdrawn` | is taken out of the line, and gets no turn |
 //! | `count` | says how many messages the person has sent in the whole conversation |
 //!
 //! A conversation keeps the instructions that it has at its first request, also when it is resumed with others, until it
@@ -29,7 +30,12 @@
 //!
 //! Messages that wait when a turn ends become one message, with a line break between them. One that begins with `/`
 //! stays by itself. Claude Code gives Claude a message that comes during a tool call in the same turn, which the
-//! stand-in doesn't, and its `queued_turn_count` only counts messages with the `origin` of a person (#151).
+//! stand-in doesn't. `queued_turn_count` in a result only counts messages with the `origin` of a person.
+//!
+//! What becomes of a message that has a `uuid` is told in `command_lifecycle` lines, and the result of a turn has the
+//! ids of those that were in it. In the transcript a message has its id, and one that was made of several has that of
+//! the last, with the others in `mergedSendUuids`. One that comes again isn't given to Claude twice, but only when its
+//! id is a line's own.
 //!
 //! Each turn costs a cent, and `dear` a dollar. The total runs on within a process. One that ends by itself writes it to
 //! the transcript, and the next one goes on from the last that was written there, also after another that was killed.
@@ -69,11 +75,21 @@ struct Claude {
     /// Those that the conversation goes by, once it has had its first request.
     kept: Option<String>,
     /// Messages that came during a turn. They get one of their own afterwards.
-    queued: Vec<Value>,
+    queued: Vec<Queued>,
+    /// The ids of the messages in the turn.
+    taken: Vec<String>,
     /// When the timer goes off that it has set itself.
     wakes: Option<Instant>,
     /// In dollars, as Claude Code says it with each result.
     cost: f64,
+}
+
+struct Queued {
+    content: Value,
+    /// More than one when it was made of several. Empty for those that came without.
+    ids: Vec<String>,
+    /// Its `origin` says that a person wrote it.
+    by_person: bool,
 }
 
 /// Why a turn stopped before its end.
@@ -171,11 +187,12 @@ fn main() {
         kept: last_in(&before[compacted..], "system-prompt")
             .and_then(|v| v["text"].as_str().map(Into::into)),
         queued: vec![],
+        taken: vec![],
         cost: cost_in(&before),
         wakes: job.then(|| Instant::now() + Duration::from_millis(900)),
     };
-    while let Some(content) = claude.next_message() {
-        claude.turn(&content);
+    while let Some(next) = claude.next_message() {
+        claude.turn(&next);
     }
     claude.end();
 }
@@ -276,7 +293,7 @@ fn in_a_terminal(
 }
 
 impl Claude {
-    fn next_message(&mut self) -> Option<Value> {
+    fn next_message(&mut self) -> Option<Queued> {
         while self.queued.is_empty() {
             let Some(wakes) = self.wakes else {
                 let v = self.input.recv().ok()?;
@@ -290,22 +307,59 @@ impl Claude {
                 Err(RecvTimeoutError::Timeout) => {
                     self.wakes = None;
                     self.out(json!({"type":"command_lifecycle","state":"started","wakeup_source":"loop_wakeup"}));
-                    self.queued.push("woke up".into());
+                    self.queued.push(Queued {
+                        content: "woke up".into(),
+                        ids: vec![],
+                        by_person: false,
+                    });
                 }
             }
         }
         let mut next = self.queued.remove(0);
-        let alone = |v: &Value| said_in(v).is_some_and(|t| t.starts_with('/'));
+        let alone = |q: &Queued| said_in(&q.content).is_some_and(|t| t.starts_with('/'));
         while !alone(&next) && self.queued.first().is_some_and(|q| !alone(q)) {
-            next = joined(next, self.queued.remove(0));
+            let more = self.queued.remove(0);
+            next.content = joined(next.content, more.content);
+            next.ids.extend(more.ids);
         }
         Some(next)
+    }
+
+    fn queue(&mut self, v: &Value) {
+        let id = v["uuid"].as_str().map(String::from);
+        if let Some(id) = &id {
+            if self.queued.iter().any(|q| q.ids.contains(id)) {
+                return;
+            }
+            let said = std::fs::read_to_string(&self.transcript).unwrap_or_default();
+            let said = said.lines().filter_map(|l| serde_json::from_str(l).ok());
+            if said
+                .into_iter()
+                .any(|l: Value| l["type"] == "user" && l["uuid"] == id.as_str())
+            {
+                return self.tell("completed", id);
+            }
+            self.tell("queued", id);
+            if v["message"]["content"] == "withdrawn" {
+                return self.tell("cancelled", id);
+            }
+        }
+        self.queued.push(Queued {
+            content: v["message"]["content"].clone(),
+            ids: id.into_iter().collect(),
+            by_person: v["origin"]["kind"] == "human",
+        });
+    }
+
+    /// What has become of a message.
+    fn tell(&self, state: &str, id: &str) {
+        self.out(json!({"type":"command_lifecycle","state":state,"command_uuid":id}));
     }
 
     /// Handle a line that isn't an answer to a request of ours. True when it interrupts the turn.
     fn receive(&mut self, v: &Value) -> bool {
         if v["type"] == "user" {
-            self.queued.push(v["message"]["content"].clone());
+            self.queue(v);
         }
         if v["type"] != "control_request" {
             return false;
@@ -374,11 +428,20 @@ impl Claude {
         }
     }
 
-    fn turn(&mut self, content: &Value) {
+    fn turn(&mut self, next: &Queued) {
+        let content = &next.content;
         let text = &said_in(content).unwrap_or_default();
-        self.keep(
-            json!({"type":"user","message":{"role":"user","content":written(content, text)}}),
-        );
+        let mut line =
+            json!({"type":"user","message":{"role":"user","content":written(content, text)}});
+        if let Some((last, others)) = next.ids.split_last() {
+            line["uuid"] = last.as_str().into();
+            if !others.is_empty() {
+                line["mergedSendUuids"] = json!(others);
+            }
+        }
+        next.ids.iter().for_each(|id| self.tell("started", id));
+        self.taken = next.ids.clone();
+        self.keep(line);
         if self.kept.is_none() {
             self.keep_instructions();
         }
@@ -688,11 +751,19 @@ impl Claude {
         self.both(json!({"type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null}));
     }
 
-    fn result(&self, mut v: Value) {
+    fn result(&mut self, mut v: Value) {
         v["type"] = "result".into();
         v["total_cost_usd"] = self.cost.into();
-        v["queued_turn_count"] = self.queued.len().into();
+        let by_person = self.queued.iter().filter(|q| q.by_person);
+        v["queued_turn_count"] = by_person.count().into();
+        let taken = std::mem::take(&mut self.taken);
+        if !taken.is_empty() {
+            v["user_message_uuids"] = json!(taken);
+        }
+        let failed = v["is_error"] == true;
         self.out(v);
+        let end = if failed { "cancelled" } else { "completed" };
+        taken.iter().for_each(|id| self.tell(end, id));
     }
 
     fn both(&self, v: Value) {
