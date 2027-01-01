@@ -1,5 +1,6 @@
 //! What a session asks the person: a permission request, questions with choices, the go for a plan, or a decision on
 //! what it has done.
+use crate::plan::PullRow;
 use crate::{Choice, Line, NeedView, Question, clock};
 use hub_core::asked::{Ask, about, all_of, items, of_request};
 use hub_core::question::Question as Asked;
@@ -63,7 +64,7 @@ impl InWindow for Ask<'_> {
                 title: r.summary.as_str().into(),
                 about: r.details.as_str().into(),
                 review: true,
-                link: pull.map_or("", |p| &p.url).into(),
+                pull: PullRow::of(*pull).view(),
                 ..view
             },
         }
@@ -346,7 +347,8 @@ mod tests {
         let ask = asked_by(&session)[0];
         let view = ask.view(&session, &ask.questions(), 0);
         assert!(view.review && view.long && view.waited.contains("2 h 40 min"));
-        assert!(view.link.ends_with("/pull/97"));
+        assert!(view.pull.url.ends_with("/pull/97"));
+        assert_eq!(view.pull.text, "PR 97 · Approved");
         let waits = |change: fn(&mut Session)| {
             let mut s = session.clone();
             change(&mut s);

@@ -23,7 +23,7 @@ use hub_core::notes::{self, as_text};
 use hub_core::passed;
 use hub_core::pictures;
 use hub_core::plan::{self, Plan, Start};
-use hub_core::pull::{self, Pull, PullState};
+use hub_core::pull::{self, Pull, PullState, Status};
 use hub_core::question::{self, Question};
 use hub_core::search::{Most, before_compact, search};
 use hub_core::session::{
@@ -129,7 +129,7 @@ enum Message {
     /// These sessions have come out of this file.
     Unpacked(String, Answer<Vec<String>>),
     /// What has become of these sessions' pull requests.
-    Pulls(Vec<(String, String, Answer<PullState>)>),
+    Pulls(Vec<(String, String, Answer<Status>)>),
     /// Whether this session is still open in a terminal, for the window that wants it back.
     Looked(String, Answer<bool>, Sender<Outcome>),
 }
@@ -411,14 +411,14 @@ impl Inner {
         });
     }
 
-    fn pull_is(&mut self, id: &str, url: &str, state: Answer<PullState>) {
+    fn pull_is(&mut self, id: &str, url: &str, status: Answer<Status>) {
         let Ok(at) = self.find(id) else { return };
         let r = &mut self.sessions[at];
         // It may have reported another meanwhile.
         let Some(pull) = r.record.session.pull.as_mut().filter(|p| p.url == url) else {
             return;
         };
-        let Ok(state) = state else {
+        let Ok(Status { state, review }) = status else {
             // What the program says can have the person's own words in it.
             self.note(at, "has a pull request that could not be asked about");
             // `None` if the person has looked meanwhile, and then it is asked again.
@@ -428,7 +428,12 @@ impl Inner {
             return self.done_without_answer(at, url);
         };
         let before = pull.state.replace(state);
+        let reviewed = std::mem::replace(&mut pull.review, review) != review;
         if before == Some(state) {
+            // Only the window shows it. To the orchestrator it could look like a go to merge.
+            if reviewed {
+                self.changed(at);
+            }
             return;
         }
         let what = match state {
@@ -2658,10 +2663,13 @@ impl Inner {
                     json!({"report":format!("{}: {}", l.kind, l.summary),
                         "minutes_ago":now.saturating_sub(l.at) / 60})
                 });
+                // Without what reviewers say, which isn't the person's go.
+                let pull = r.session.pull.as_ref();
+                let pull = pull.map(|p| json!({"url":p.url,"state":p.state}));
                 let asks: Vec<_> = r.session.needs.iter().map(|n| &n.tool).collect();
                 json!({"name":r.session.name,"role":r.session.role,"state":r.session.state,
                     "folder":r.session.folder,"item":r.session.item,"brief":cut(&r.brief, 200),"progress":steps::progress(&r.session.steps),
-                    "last_report":last,"pull_request":r.session.pull,
+                    "last_report":last,"pull_request":pull,
                     "waits_for_the_person":asks,"the_person_wrote_to_it":r.direct})
             })
             .collect();
@@ -2691,7 +2699,11 @@ impl Inner {
         record.owes &= kind == "STARTED";
         let links = pull::find(&summary).or_else(|| pull::find(details));
         if let Some(url) = links.filter(|_| matches!(kind, "PR" | "IN_REVIEW" | "DONE")) {
-            record.session.pull = Some(Pull { url, state: None });
+            // What is known of the same one still holds, unless it is over or may be by now.
+            let same = |p: &Pull| p.url == url && !p.is_over() && kind != "DONE";
+            if !record.session.pull.as_ref().is_some_and(same) {
+                record.session.pull = Some(Pull::new(url));
+            }
         } else if let Some(pull) = record.session.pull.as_mut().filter(|_| kind == "DONE") {
             // It may have been merged since the last time, so what is known is too old.
             pull.state = None;
@@ -3012,7 +3024,7 @@ fn bring_up_to_date(record: &mut Record) {
         "PR" | "IN_REVIEW" => pull::find(&r.summary).or_else(|| pull::find(&r.details)),
         _ => None,
     });
-    record.session.pull = url.map(|url| Pull { url, state: None });
+    record.session.pull = url.map(Pull::new);
 }
 
 fn has_the_person(items: &[Item]) -> bool {

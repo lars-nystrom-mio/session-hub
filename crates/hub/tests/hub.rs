@@ -8,7 +8,7 @@ use hub_core::account::Account;
 use hub_core::claude::transcript_in;
 use hub_core::conversation::{Item, Kind, LOST};
 use hub_core::notes::{About, Note};
-use hub_core::pull::PullState;
+use hub_core::pull::{PullState, Review, Status};
 use hub_core::search::Found;
 use hub_core::session::{Archived, Mode, Need, Role, Session, Setup, State, Update};
 use hub_core::settings::{ForNew, Settings};
@@ -778,8 +778,8 @@ fn an_orchestrator_passes_on_what_the_person_wrote() {
 
 #[test]
 fn a_review_waits_for_the_person_until_the_pull_request_is_merged() {
-    static SERVER: Mutex<Option<PullState>> = Mutex::new(None);
-    let set = |state| *SERVER.lock().unwrap() = state;
+    static SERVER: Mutex<Option<Status>> = Mutex::new(None);
+    let set = |state, review| *SERVER.lock().unwrap() = Some(Status { state, review });
     let folder = Folder::new();
     let start_hub = || {
         let ask_pull = |url: &str| {
@@ -814,7 +814,26 @@ fn a_review_waits_for_the_person_until_the_pull_request_is_merged() {
     let hub = start_hub();
     assert_eq!(now(&hub).pull.unwrap().state, None);
     let mut window = Window::on_only(&hub, "Beställningar");
-    set(Some(PullState::Merged));
+    // That it is approved is only for the window. The orchestrator isn't told, or it could take it for a go.
+    let before = window.items.len();
+    set(PullState::Open, Some(Review::Approved));
+    hub.ask(Request::Look).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while now(&hub).pull.unwrap().review != Some(Review::Approved) {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    send(&hub, &id, &call("list_sessions", json!({}))).unwrap();
+    window.until("listed", |w| {
+        w.state == State::Idle && w.items[before..].iter().any(|i| i.text.contains("pull/7"))
+    });
+    let told = |i: &Item| i.text.contains("approved") || i.text.starts_with("[hub] The pull");
+    assert!(!window.items[before..].iter().any(told));
+    quit(&hub);
+
+    set(PullState::Merged, None);
+    let hub = start_hub();
+    let mut window = Window::on_only(&hub, "Beställningar");
     hub.ask(Request::Look).unwrap();
     let told = "[hub] The pull request of session x is merged\n\nhttps://github.com/a/b/pull/7";
     window.until("told", |w| {
@@ -2338,7 +2357,13 @@ fn a_plan_finds_the_work_that_was_started_without_it() {
 fn an_item_waits_until_the_ones_before_it_are_merged() {
     static SERVER: Mutex<PullState> = Mutex::new(PullState::Open);
     let folder = Folder::new();
-    let ask_pull = |_: &str| Ok(*SERVER.lock().unwrap());
+    let ask_pull = |_: &str| {
+        let state = *SERVER.lock().unwrap();
+        Ok(Status {
+            state,
+            review: None,
+        })
+    };
     let hub = Hub::start(Config {
         ask_pull,
         ..config(&folder)

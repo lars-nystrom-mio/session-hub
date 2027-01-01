@@ -7,7 +7,7 @@ use crate::memory;
 use crate::menu::Menu;
 use crate::needs::{InWindow, Questions};
 use crate::pictures;
-use crate::plan::{self, Row, Worker};
+use crate::plan::{self, PullRow, Row, Worker};
 use crate::rows::Conversation;
 use crate::samples;
 use crate::steps::{self, Shown};
@@ -700,6 +700,7 @@ impl Window {
         app.set_busy(matches!(s.state, State::Working | State::Waiting));
         app.set_in_terminal(s.state == State::Terminal);
         app.set_can_open(matches!(s.state, State::Idle | State::Stopped));
+        app.set_pull(PullRow::of(s.pull.as_ref()).view());
         app.set_runs_with(runs_with(s).into());
         app.set_orchestrator(s.role == Role::Orchestrator);
         app.set_own(setup_view(&s.setup));
@@ -1120,6 +1121,10 @@ impl Window {
         self.kept.plan = open;
         self.save();
         self.show_need();
+        if open {
+            // It shows how pull requests are.
+            self.request(Request::Look, |_, _| {});
+        }
     }
 
     /// The plan of the orchestrator that is shown, and its sessions that aren't in it.
@@ -1136,6 +1141,7 @@ impl Window {
             id: e.session.id.clone(),
             light: light(e),
             about: result_in_words(e),
+            pull: PullRow::of(e.session.pull.as_ref()),
         };
         let works_on = |key: &str| {
             // The newest, if there have been several.
@@ -1161,6 +1167,7 @@ impl Window {
             about: result_in_words(e),
             light: light(e),
             session: e.session.id.clone(),
+            pull: PullRow::of(e.session.pull.as_ref()),
             ..Row::default()
         });
         let new = (items, others.collect());
@@ -2343,6 +2350,7 @@ mod tests {
         e.session.pull = Some(Pull {
             url: String::new(),
             state: Some(hub_core::pull::PullState::Merged),
+            review: None,
         });
         assert_eq!(state_in_words(e), "Merged");
         assert!(is_done(e));

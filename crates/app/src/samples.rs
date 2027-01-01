@@ -7,7 +7,7 @@ use hub_core::commands::Command;
 use hub_core::conversation::{CUT_OFF, Item, Kind, describe_tool};
 use hub_core::notes::{About, Note};
 use hub_core::plan::{Gate, Plan};
-use hub_core::pull::{Pull, PullState};
+use hub_core::pull::{Pull, PullState, Review};
 use hub_core::question::{self, Question};
 use hub_core::search::{self, Hit};
 use hub_core::session::{Earlier, Mode, Need, Reported, Role, Session, Setup, State};
@@ -231,7 +231,8 @@ pub fn layout() -> Vec<Sample> {
             "Run files are now read in one place.",
         )
         .on("session-board#96")
-        .reporting("DONE", "Pull request 102 is merged"),
+        .reporting("DONE", "Pull request 102 is merged")
+        .with_pull("session-board/pull/102", PullState::Merged),
         sample("97", Delivery, runs, Waiting, end_time())
             .on("session-board#97")
             .at_step(
@@ -296,7 +297,8 @@ pub fn layout() -> Vec<Sample> {
                     "Clean up",
                 ],
             )
-            .reporting("IN_REVIEW", "Pull request 88"),
+            .reporting("IN_REVIEW", "Pull request 88")
+            .with_pull("orders-api/pull/88", PullState::Open),
         one(
             "Which formats use the old parser?",
             Exploration,
@@ -530,6 +532,13 @@ impl Sample {
         });
         self
     }
+    fn with_pull(mut self, place: &str, state: PullState) -> Self {
+        self.session.pull = Some(Pull {
+            state: Some(state),
+            ..Pull::new(format!("https://github.com/example/{place}"))
+        });
+        self
+    }
     /// Waits for the person to decide on its pull request since this many minutes.
     fn reviewing(mut self, minutes: u64) -> Self {
         self.session.reported = Some(Reported {
@@ -544,6 +553,7 @@ impl Sample {
         self.session.pull = Some(Pull {
             url: "https://github.com/example/stock/pull/97".into(),
             state: Some(PullState::Open),
+            review: Some(Review::Approved),
         });
         self
     }
