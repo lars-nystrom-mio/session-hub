@@ -94,13 +94,21 @@ thread_local! {
     static HOST: RefCell<Host> = RefCell::default();
 }
 
-/// Start the modules, except those that `modules.json` in the folder `data` switches off, as in `{"pets": false}`.
+/// Start the modules that `modules.json` in the folder `data` switches on, as in `{"garden": true}`. Being built in is not enough.
 pub fn open(app: &App, data: &Path) {
-    let off = switched_off(data);
-    let is_on = |name: &str| !off.iter().any(|o| o == name);
+    let on = switched_on(data);
+    start(app, data, &|name| on.iter().any(|o| o == name));
+}
+
+/// Start every module, for the samples and the tests.
+pub fn open_all(app: &App, data: &Path) {
+    start(app, data, &|_| true);
+}
+
+fn start(app: &App, data: &Path, is_on: &dyn Fn(&str) -> bool) {
     answer_in_front(app);
     answer_rows_height(app);
-    let all = catch_unwind(AssertUnwindSafe(|| built_in::all(app, data, &is_on)));
+    let all = catch_unwind(AssertUnwindSafe(|| built_in::all(app, data, is_on)));
     HOST.with_borrow_mut(|h| {
         h.app = app.as_weak();
         h.modules = all.unwrap_or_default();
@@ -140,12 +148,16 @@ fn answer_rows_height(app: &App) {
     });
 }
 
-/// None when the file is missing or broken.
-fn switched_off(data: &Path) -> Vec<String> {
+/// None when the file is missing or broken. A module may have a setting of its own there, which switches it on as `true` does.
+fn switched_on(data: &Path) -> Vec<String> {
     let text = std::fs::read(data.join("modules.json")).unwrap_or_default();
-    let all: serde_json::Map<_, _> = serde_json::from_slice(&text).unwrap_or_default();
-    let off = all.into_iter().filter(|(_, on)| *on == false);
-    off.map(|(name, _)| name).collect()
+    // Windows PowerShell begins a file in UTF-8 with this.
+    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
+    let all: serde_json::Map<_, _> = serde_json::from_slice(text).unwrap_or_default();
+    let on = all
+        .into_iter()
+        .filter(|(_, on)| *on != false && !on.is_null());
+    on.map(|(name, _)| name).collect()
 }
 
 /// What modules should hear about this. Nothing is copied when there are none.
@@ -259,6 +271,7 @@ impl Host {
         if let Some(app) = self.app.upgrade() {
             let slots = app.global::<Slots>();
             let any = |draws: fn(&dyn Module) -> bool| self.modules.iter().any(|m| draws(&**m));
+            slots.set_side(!self.modules.is_empty());
             slots.set_marks(any(|m| m.draws_marks()));
             slots.set_over(any(|m| m.draws_over()));
             slots.set_on_rows(any(|m| m.draws_on_rows()));
@@ -287,9 +300,9 @@ pub fn without_screen() -> (App, impl Fn(u64)) {
     let time = Rc::<Cell<Duration>>::default();
     slint::platform::set_platform(Box::new(NoScreen(window, time.clone()))).unwrap();
     let app = App::new().unwrap();
-    // A folder that isn't there, so all modules are on.
+    // A folder that isn't there.
     let data = std::env::temp_dir().join("session-hub-no-modules-json");
-    open(&app, &data);
+    open_all(&app, &data);
     app.show().unwrap();
     // In small steps, so that every timer has its turn.
     let pass = move |ms: u64| {
@@ -585,35 +598,37 @@ mod tests {
         }
         let (app, _) = without_screen();
         let slots = app.global::<Slots>();
-        let drawn = || (slots.get_over(), slots.get_on_rows());
+        let drawn = || (slots.get_side(), slots.get_over(), slots.get_on_rows());
         let mut host = Host {
             app: app.as_weak(),
             ..Host::default()
         };
         host.show_parts();
-        assert_eq!(drawn(), (false, false));
+        assert_eq!(drawn(), (false, false, false));
         host.modules.push(Box::new(Draws(|_| panic!())));
         host.show_parts();
-        assert_eq!(drawn(), (true, true));
+        assert_eq!(drawn(), (true, true, true));
         host.take(News::Wrote);
-        assert_eq!(drawn(), (false, false));
+        assert_eq!(drawn(), (false, false, false));
     }
 
     #[test]
-    fn modules_json_switches_off_by_name() {
+    fn only_modules_json_switches_on() {
         let data = std::env::temp_dir().join(format!("modules-{}", std::process::id()));
         std::fs::create_dir_all(&data).unwrap();
         let file = data.join("modules.json");
-        assert!(switched_off(&data).is_empty());
-        for (text, off) in [
-            (r#"{"pets": false, "hubert": true}"#, &["pets"][..]),
+        assert!(switched_on(&data).is_empty());
+        for (text, on) in [
+            (r#"{"garden": true, "clock": false}"#, &["garden"][..]),
+            ("\u{feff}{\"garden\": true}", &["garden"]),
             ("{}", &[]),
-            (r#"{"pets": false"#, &[]),
-            (r#"["pets"]"#, &[]),
-            (r#"{"pets": "no"}"#, &[]),
+            (r#"{"garden": true"#, &[]),
+            (r#"["garden"]"#, &[]),
+            (r#"{"garden": null}"#, &[]),
+            (r#"{"garden": "always"}"#, &["garden"]),
         ] {
             std::fs::write(&file, text).unwrap();
-            assert_eq!(switched_off(&data), off, "{text}");
+            assert_eq!(switched_on(&data), on, "{text}");
         }
         std::fs::remove_dir_all(data).unwrap();
     }

@@ -13,7 +13,8 @@ The README covers what this is and how to build it. Read `docs/architecture.md` 
 ## Structure
 
 - `crates/core` has no processes and no drawing, so it can be tested alone. `crates/hub` must not depend on Slint. `crates/app` keeps logic out of the `.slint` files.
-- `crates/app/modules/example` keeps the interface for modules alive, and CI builds it. When you change `modules.rs`, what `ui/modules.slint` shares with them or anything else that `modules/README.md` says they can use, change the example and `modules/README.md` too. `own` in the same folder is the owner's: leave it alone.
+- `crates/app/modules/example` keeps the interface for modules alive, and CI builds it. When you change `modules.rs`, what `ui/modules.slint` shares with them or anything else that `modules/README.md` says they can use, change the example and `modules/README.md` too. `own` in the same folder is the owner's: leave it alone, unless you are asked to write or change a module.
+- Asked for a module, or for something playful or personal in the window? Follow [`crates/app/modules/README.md`](crates/app/modules/README.md). It goes in `own` in the clone itself and not in a worktree, and nothing outside `own` changes, so there is no issue, branch or pull request here.
 - Add a dependency's version in the root `Cargo.toml`, and use `workspace = true` in the crate.
 - The app runs on Windows. Code for other systems is there so that it can be tested on Linux; keep it small.
 
@@ -52,4 +53,4 @@ Work is planned as GitHub issues and milestones. One issue is one pull request, 
 
 Write issues, pull requests, commits and sample content as if anyone can read them: nothing about the owner's employer, colleagues, accounts, computers or private plans. Say "the owner", not a name.
 
-Claude may squash-merge its own pull requests here once CI is green and no question to the owner is open. The exception is what sessions are told about their role (`crates/hub/src/roles.rs`): the owner approves every change to that text, so show the exact wording before and after, and wait. On the owner's PC, work in a git worktree, never in the clone itself.
+Claude may squash-merge its own pull requests here once CI is green and no question to the owner is open. The exception is what sessions are told about their role (`crates/hub/src/roles.rs`): the owner approves every change to that text, so show the exact wording before and after, and wait. On the owner's PC, work in a git worktree, never in the clone itself. Only modules are written there, in `crates/app/modules/own`.

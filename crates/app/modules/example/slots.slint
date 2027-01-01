@@ -18,6 +18,14 @@ export component Mark {
         border-width: 2px;
         border-color: root.light;
     }
+    // Something of its own for each session: a short line for each thing that waits there.
+    for i in Example.waiting-in(root.session, Example.changes): Rectangle {
+        x: 24px + i * 6px;
+        y: 36px;
+        width: 4px;
+        height: 2px;
+        background: root.light;
+    }
 }
 
 // At the bottom of the list. It takes the room that its height says, up to 120 pixels.

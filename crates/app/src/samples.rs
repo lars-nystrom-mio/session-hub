@@ -1118,7 +1118,7 @@ fn emojis() -> Vec<Item> {
 fn typed() -> Vec<Item> {
     vec![
         you(
-            "Also this happened:\n```\n   Compiling slint v1.19.1\nerror[E0432]: unresolved import `crate::needs::asked_by`\n --> C:\\Workspace\\session-hub\\crates\\app\\modules\\own\\hubert\\hears.rs:4:25\n  |\n4 | use crate::needs::{Ask, asked_by};\n  |                         ^^^^^^^^ no `asked_by` in `needs`\n\nThat didn't build. Trying again without your modules in crates\\app\\modules\\own.\n```",
+            "Also this happened:\n```\n   Compiling slint v1.19.1\nerror[E0432]: unresolved import `crate::needs::asked_by`\n --> C:\\Workspace\\session-hub\\crates\\app\\modules\\own\\clock\\hears.rs:4:25\n  |\n4 | use crate::needs::{Ask, asked_by};\n  |                         ^^^^^^^^ no `asked_by` in `needs`\n\nThat didn't build. Trying again without your modules in crates\\app\\modules\\own.\n```",
         ),
         claude("`asked_by` has moved. I'm mending it."),
         you(

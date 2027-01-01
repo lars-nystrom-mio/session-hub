@@ -1,22 +1,23 @@
 //! The smallest module that uses everything a module can: squares instead of dots, a line that counts the sessions and
-//! what waits for the person, a square that falls over the list, and a line on each row.
+//! what waits for the person, short lines under the marks for what waits there, a square that falls over the list, and a
+//! line on each row.
 //! CI builds it, so that a change to the app can't break modules without anybody noticing.
 use crate::modules::{Happening, Module, waits};
 use crate::{App, Example};
 use hub_core::session::Session;
 use slint::{ComponentHandle, Weak};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
+use std::rc::Rc;
+
+/// What each session waits for, and since when. `Mark` asks for it too, so they share it.
+type Waits = Rc<RefCell<HashMap<String, Vec<(String, u64)>>>>;
 
 pub fn all(app: &App, _data: &Path, is_on: &dyn Fn(&str) -> bool) -> Vec<Box<dyn Module>> {
     let mut all: Vec<Box<dyn Module>> = vec![];
     if is_on("example") {
-        all.push(Box::new(Squares {
-            app: app.as_weak(),
-            known: 0,
-            started: 0,
-            waits: HashMap::new(),
-        }));
+        all.push(Box::new(Squares::new(app)));
     }
     all
 }
@@ -25,8 +26,7 @@ struct Squares {
     app: Weak<App>,
     known: usize,
     started: usize,
-    /// What each session waits for, and since when.
-    waits: HashMap<String, Vec<(String, u64)>>,
+    waits: Waits,
 }
 
 impl Module for Squares {
@@ -46,7 +46,7 @@ impl Module for Squares {
         match what {
             Happening::Connected => {
                 (self.known, self.started) = (0, 0);
-                self.waits.clear();
+                self.waits.borrow_mut().clear();
             }
             Happening::Known(s) => {
                 self.known += 1;
@@ -59,15 +59,30 @@ impl Module for Squares {
             Happening::Changed { now, .. } => self.wait_for(now),
             _ => return,
         }
-        let waiting = self.waits.values().flatten().count();
+        let waiting = self.waits.borrow().values().flatten().count();
         let line = format!("{} sessions, {} new", self.known, self.started);
         self.show(&format!("{line}, {waiting} waiting"), waiting);
     }
 }
 
 impl Squares {
+    fn new(app: &App) -> Self {
+        let waits = Waits::default();
+        let asked = waits.clone();
+        // It runs while the window is drawn, so it only looks up what is there.
+        app.global::<Example>().on_waiting_in(move |session, _| {
+            asked.borrow().get(session.as_str()).map_or(0, Vec::len) as i32
+        });
+        Self {
+            app: app.as_weak(),
+            known: 0,
+            started: 0,
+            waits,
+        }
+    }
+
     fn wait_for(&mut self, s: &Session) {
-        self.waits.insert(s.id.clone(), waits(s));
+        self.waits.borrow_mut().insert(s.id.clone(), waits(s));
     }
 
     fn show(&self, line: &str, waiting: usize) {
@@ -75,6 +90,7 @@ impl Squares {
             let example = app.global::<Example>();
             example.set_line(line.into());
             example.set_waiting(waiting as i32);
+            example.set_changes(example.get_changes().wrapping_add(1));
         }
     }
 }
@@ -82,6 +98,7 @@ impl Squares {
 /// Also when it is dropped for a panic: nothing of it stays in the window.
 impl Drop for Squares {
     fn drop(&mut self) {
+        self.waits.borrow_mut().clear();
         self.show("", 0);
     }
 }
@@ -96,8 +113,6 @@ mod tests {
     use slint::platform::WindowEvent::WindowActiveChanged;
     use slint::platform::duration_until_next_timer_update;
     use slint::{LogicalPosition, VecModel};
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     #[test]
     fn nothing_moves_when_the_window_is_not_in_front() {
@@ -118,13 +133,10 @@ mod tests {
 
     #[test]
     fn it_counts_what_waits() {
-        let (app, _) = without_screen();
-        let mut squares = Squares {
-            app: app.as_weak(),
-            known: 0,
-            started: 0,
-            waits: HashMap::new(),
-        };
+        let (app, pass) = without_screen();
+        app.window().set_size(slint::PhysicalSize::new(1200, 700));
+        app.set_sessions(Rc::new(VecModel::from(vec![row("a", true)])).into());
+        let mut squares = Squares::new(&app);
         let session = |needs| -> Session {
             let session = serde_json::json!({
                 "id": "a", "name": "a", "role": "delivery", "folder": "", "state": "waiting",
@@ -136,13 +148,25 @@ mod tests {
             serde_json::json!([{"id": "n", "tool": "Bash", "input": {}, "asked": 7_000_000}]);
         let (asks, calm) = (session(need), session(serde_json::json!([])));
         let line = || app.global::<Example>().get_line();
+        // Whether anything of this color is in the place of the short lines: 24 pixels into the mark.
+        let lit = || {
+            pass(100);
+            let picture = app.window().take_snapshot().unwrap();
+            let wide = picture.width() as usize;
+            let dim = |p: &slint::Rgba8Pixel| (p.r, p.g, p.b) == (0xa3, 0xa7, 0xae);
+            let column = picture.as_slice().chunks(wide).map(|l| &l[9 + 9 + 24]);
+            column.filter(|p| dim(p)).count()
+        };
+        let calm_height = lit();
         squares.hear(&Happening::Known(&asks));
         assert_eq!(line(), "1 sessions, 0 new, 1 waiting");
+        assert_eq!(lit(), calm_height + 2);
         squares.hear(&Happening::Changed {
             before: &asks,
             now: &calm,
         });
         assert_eq!(line(), "1 sessions, 0 new, 0 waiting");
+        assert_eq!(lit(), calm_height);
     }
 
     /// The height of `Side` depends on the rows, which share the column with it. This draws it, so a loop would show.

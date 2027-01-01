@@ -313,7 +313,7 @@ export component SessionList inherits Rectangle {
                 bring-back => { root.bring-back(s.id); }
             }
         }
-        Rectangle {
+        if Slots.side: Rectangle {
             height: min(side.height, 120px);
             clip: true;
             side := Side { y: 0px; width: 100%; }

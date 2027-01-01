@@ -168,8 +168,8 @@ fn event(e: Event) {
 
 fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box<dyn Error>> {
     let app = new_app()?;
-    // Not the real data. The folder may be missing.
-    modules::open(&app, &std::env::temp_dir().join("session-hub-samples"));
+    // Not the real data. The folder may be missing, so modules needn't be switched on here.
+    modules::open_all(&app, &std::env::temp_dir().join("session-hub-samples"));
     let hub = |request, done: window::Done| match request {
         Request::Open { session } => {
             let mut all = samples::samples().into_iter().chain(samples::layout());

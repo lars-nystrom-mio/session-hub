@@ -4,6 +4,7 @@ Newest first. Add a line when something is settled that a later reader would oth
 
 | Date | Decision | Why |
 | --- | --- | --- |
+| 2027-01-01 | A module that is built in is off until `modules.json` switches it on. The samples have all of them on. | The owner wants to choose what runs, also when it is in the right folder. The samples are where a module is looked at while it is written. |
 | 2026-12-31 | Modules can also draw over the list and on its rows. The build refuses anything there that could take a click, a key or the screen reader. It reads the modules' file with Slint's own compiler for that, in one place, `crates/app/drawn.rs`. | Slint can't make a part of the window ignore the mouse while it runs. The compiler is the one that `slint-build` brings along, and its private API can break our build, but not the modules. |
 | 2026-12-31 | What modules draw stays in the list, and below "Needs you". | Nothing may cover what waits for the person. Beside the list, the message box is always in view and changes its height, and so do the cards. |
 | 2026-12-31 | The app asks Slint whether the window is in front and tells its modules, in `Slots.in-front`. It uses Slint's private API for it, in one place in `modules.rs`. | Slint has no public way. When a new version moves it, CI here stops, instead of the owner's modules being left out of the next update. |

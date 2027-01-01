@@ -2,4 +2,7 @@ export global Example {
     in property <string> line;
     // How much waits for the person.
     in property <int> waiting;
+    // How much waits in this session. Rust answers it, and Slint asks again when the other argument changes.
+    pure callback waiting-in(session: string, changes: int) -> int;
+    in property <int> changes;
 }
