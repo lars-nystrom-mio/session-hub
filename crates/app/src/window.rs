@@ -12,8 +12,8 @@ use crate::rows::Conversation;
 use crate::samples;
 use crate::steps::{self, Shown};
 use crate::{
-    App, Light, NeedView, Pasting, SessionRow, SettingsView, Setup as SetupView, clock, link,
-    needs, settings, words,
+    App, Light, NeedView, Pasting, SessionRow, SettingsView, Setup as SetupView, Slots, clock,
+    link, needs, settings, words,
 };
 use hub::client::Event;
 use hub::terminal::InTerminal;
@@ -27,6 +27,7 @@ use hub_core::session::{Archived, Mode, Need, Role, Session, Setup, State, Updat
 use hub_core::settings::{ForNew, Settings, Told};
 use hub_core::slack::{Going, How, Keys, NEW_APP};
 use hub_core::steps::{now, progress};
+use hub_core::untold::{Name, Untold};
 use hub_core::wire::{Answer, NewSession, Outcome, Request};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, TimerMode, VecModel, Weak};
 use std::cell::RefCell;
@@ -90,6 +91,11 @@ pub struct Window {
     needs: Rc<VecModel<NeedView>>,
     /// When a request last took another's place on the screen.
     needs_moved: Option<Instant>,
+    untold: Untold,
+    /// Runs from when something new needs the person until they are told, so that what comes together is told together.
+    to_tell: slint::Timer,
+    /// The session that the last notification leads to. `None` if it was about several, and leads to all that waits.
+    told: Option<String>,
     menu: Menu,
     /// A session that goes to a terminal when its process has ended, and what to run there.
     to_open: Option<(String, InTerminal)>,
@@ -163,6 +169,9 @@ impl Window {
             questions: HashMap::new(),
             needs,
             needs_moved: None,
+            untold: Untold::default(),
+            to_tell: slint::Timer::default(),
+            told: None,
             menu: Menu::default(),
             to_open: None,
             plan: Default::default(),
@@ -215,6 +224,7 @@ impl Window {
             with(|w| w.change_settings(|s| s.for_new = Some(chosen)));
         });
         app.on_follow_last(|| with(|w| w.change_settings(|s| s.for_new = None)));
+        app.on_set_notify(|on| with(|w| w.change_settings(|s| s.notify = on)));
         app.on_set_slack(|n| {
             let how = match n {
                 1 => How::Notify,
@@ -376,6 +386,7 @@ impl Window {
                 // What is shown stays until the hub has sent it again.
                 self.entries.clear();
                 self.archived.clear();
+                self.untold.connected();
                 self.show_list();
                 // It takes the hub no time to send them all, and an older one doesn't say when it has.
                 slint::Timer::single_shot(Duration::from_millis(300), || {
@@ -415,8 +426,12 @@ impl Window {
                 }
             }
             Update::Conversation { id, items, live } => self.take(&id, items, &live),
-            // Only modules need to know. See `modules.rs`.
-            Update::All => {}
+            // Modules need to know too. See `modules.rs`.
+            Update::All => {
+                let now = calls(&self.entries).into_iter().map(|c| c.name);
+                self.untold.has_all(now);
+                self.watch();
+            }
             Update::Removed { ids } => self.remove(&ids),
             Update::Archived { all } => {
                 self.archived = all;
@@ -474,6 +489,8 @@ impl Window {
             Update::Settings { settings, told } => {
                 self.settings = Some((settings, told));
                 self.show_settings();
+                #[cfg(windows)]
+                crate::notify::turn(self.notifies());
                 self.show_told();
             }
             Update::Slack { going } => {
@@ -869,6 +886,7 @@ impl Window {
             own: setup_view(&new.own),
             for_sessions: setup_view(&new.for_sessions),
             chosen: s.for_new.is_some(),
+            notify: s.notify,
             slack: match s.slack.how {
                 How::Off => 0,
                 How::Notify => 1,
@@ -1341,6 +1359,7 @@ impl Window {
         self.show_rows();
         self.show_needs();
         self.show_plan();
+        self.watch();
     }
 
     /// The list on the left.
@@ -1628,6 +1647,49 @@ impl Window {
         self.request(Request::FromTerminal { session }, Window::done);
     }
 
+    fn notifies(&self) -> bool {
+        self.settings.as_ref().is_some_and(|(s, _)| s.notify)
+    }
+
+    /// Tell the person soon if something new needs them.
+    fn watch(&mut self) {
+        let now: Vec<_> = calls(&self.entries).into_iter().map(|c| c.name).collect();
+        if self.untold.is_any(&now) && !self.to_tell.running() {
+            self.to_tell
+                .start(TimerMode::SingleShot, Duration::from_secs(2), || {
+                    with(|w| {
+                        if let Some((title, text)) = w.news() {
+                            notify(&title, &text);
+                        }
+                    });
+                });
+        }
+    }
+
+    /// What to say of what is new and still needs the person. Nothing if they have the window in front of them, or don't
+    /// want to hear of it. Then it isn't new later either.
+    fn news(&mut self) -> Option<(String, String)> {
+        let mut new = calls(&self.entries);
+        new.retain(|c| self.untold.take(&c.name));
+        let in_front = self.app.unwrap().global::<Slots>().get_in_front();
+        if in_front || !self.notifies() {
+            return None;
+        }
+        let first = new.first()?;
+        let sessions: HashSet<_> = new.iter().map(|c| &c.session.id).collect();
+        if sessions.len() > 1 {
+            // "Needs you" has no errors.
+            let all_failed = new.iter().all(|c| c.is_error);
+            self.told = all_failed.then(|| first.session.id.clone());
+            return Some((
+                "Session hub".into(),
+                format!("{} sessions need you", sessions.len()),
+            ));
+        }
+        self.told = Some(first.session.id.clone());
+        Some((from(&self.entries, first.session), first.what.into()))
+    }
+
     /// Keep what the window should know the next time it is opened.
     pub fn save(&mut self) {
         let Some(file) = &self.file else { return };
@@ -1816,6 +1878,64 @@ fn waiting(entries: &[Entry]) -> Vec<(&Session, Asked<'_>)> {
     let mut all: Vec<_> = here.flat_map(of).collect();
     all.sort_by_key(|(_, a)| a.since());
     all
+}
+
+/// Something to call for the person about.
+struct Call<'a> {
+    session: &'a Session,
+    name: Name,
+    /// What it is, and nothing of what it says: others may see the screen.
+    what: &'static str,
+    is_error: bool,
+}
+
+/// What waits for the person, and what an error has stopped.
+fn calls(entries: &[Entry]) -> Vec<Call<'_>> {
+    let asks = waiting(entries).into_iter().map(|(session, ask)| Call {
+        session,
+        name: Name::of(session, &ask),
+        what: match &ask {
+            Asked::Need(n) if !n.is_question() => "Wants permission",
+            Asked::Need(_) | Asked::Question(_) => "Asks you",
+            Asked::Go(..) => "Plan waits for your go",
+            Asked::Review(..) => "Waits for your decision",
+        },
+        is_error: false,
+    });
+    let failed = entries.iter().filter(|e| light(e) == Light::Failed);
+    let failed = failed.map(|e| &e.session).filter(|s| {
+        let parent = s.parent.as_deref();
+        let of = |p: &Session| Some(p.id.as_str()) == parent && p.put_away;
+        !s.put_away && !entries.iter().any(|e| of(&e.session))
+    });
+    let failed = failed.map(|session| Call {
+        session,
+        name: Name::of_error(session),
+        what: "Stopped by an error",
+        is_error: true,
+    });
+    asks.chain(failed).collect()
+}
+
+/// The person has clicked a notification. Not with the window at hand, since the callbacks ask for it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn open_told() {
+    let to = with(|w| {
+        let there = w.told.clone().filter(|id| w.find(id).is_some());
+        Some((w.app.upgrade()?, there))
+    });
+    match to {
+        Some((app, Some(id))) => app.invoke_open_session(id.into()),
+        Some((app, None)) => app.invoke_open_needs(),
+        None => {}
+    }
+}
+
+fn notify(title: &str, text: &str) {
+    #[cfg(windows)]
+    crate::notify::say(title, text);
+    #[cfg(not(windows))]
+    println!("{title}: {text}");
 }
 
 /// Each orchestrator with its sessions under it, and last those that are put away.
@@ -2376,6 +2496,58 @@ mod tests {
         let mut all = entries();
         all.remove(0);
         assert_eq!(list(&all, &HashSet::new(), "").len(), all.len());
+    }
+
+    #[test]
+    fn what_to_call_for() {
+        let mut all = entries();
+        let errors = |all: &[Entry]| calls(all).iter().filter(|c| c.is_error).count();
+        assert_eq!((calls(&all).len(), errors(&all)), (waiting(&all).len(), 0));
+        let at = all.iter().position(|e| e.session.parent.is_some());
+        let e = &mut all[at.unwrap()];
+        e.session.state = State::Idle;
+        (e.session.needs, e.session.reported, e.failed) = (vec![], None, true);
+        let parent = e.session.parent.clone().unwrap();
+        assert_eq!(errors(&all), 1);
+        let parent = all.iter_mut().find(|e| e.session.id == parent);
+        parent.unwrap().session.put_away = true;
+        assert_eq!(errors(&all), 0);
+    }
+
+    #[test]
+    fn a_notification_is_about_what_is_new_and_leads_there() {
+        let (app, pass) = crate::modules::without_screen();
+        Window::open(&app, Box::new(|_, _| {}), None);
+        let all = crate::samples::samples();
+        let asks = all.iter().position(|s| !s.session.needs.is_empty());
+        let mut quiet = all[asks.unwrap()].session.clone();
+        let asking = quiet.clone();
+        quiet.needs.clear();
+        let tell = |u| with(|w| w.event(Event::Update(u)));
+        let whole = |session: &Session| Update::Whole {
+            session: session.clone(),
+            failed: false,
+        };
+        tell(Update::Settings {
+            settings: Settings::default(),
+            told: vec![],
+        });
+        with(|w| w.event(Event::Connected("1".into())));
+        tell(whole(&quiet));
+        tell(Update::All);
+        tell(Update::Changed {
+            session: asking.clone(),
+        });
+        // Before the two seconds are over.
+        let (title, text) = with(|w| w.news()).unwrap();
+        assert!(title.contains(&asking.name), "{title}");
+        assert!(["Wants permission", "Asks you"].contains(&text.as_str()));
+        assert!(with(|w| w.news()).is_none());
+        app.set_needs_open(true);
+        open_told();
+        assert!(!app.get_needs_open());
+        assert_eq!(app.get_selected(), asking.id);
+        pass(3000);
     }
 
     #[test]

@@ -12,6 +12,8 @@ pub struct Settings {
     pub sessions: usize,
     /// What the form for a new orchestrator begins with. Without it, that is what the last one was started with.
     pub for_new: Option<ForNew>,
+    /// Whether the window tells on the desktop of what needs the person while it isn't in front.
+    pub notify: bool,
     /// Whether the person hears in Slack of what needs them.
     pub slack: Slack,
 }
@@ -29,6 +31,7 @@ impl Default for Settings {
             idle_minutes: 10,
             sessions: 4,
             for_new: None,
+            notify: true,
             slack: Slack::default(),
         }
     }

@@ -2722,6 +2722,7 @@ fn settings_are_checked_and_kept() {
             own: setup("opus"),
             for_sessions: setup(model),
         }),
+        notify: false,
         slack: Slack {
             how: How::Notify,
             user: "U1".into(),

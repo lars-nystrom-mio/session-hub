@@ -63,6 +63,11 @@ export component App inherits Window {
     in-out property <string> slack-app;
     in property <string> slack-said;
     in property <bool> slack-failed;
+    // For a notification.
+    public function open-session(id: string) { root.leave-pages(); root.choose(id); input.focus(); }
+    public function open-needs() { root.leave-pages(); root.needs-open = true; root.look-at-needs(); }
+    function leave-pages() { root.memory-open = false; root.making = false; root.needs-open = false; root.app-settings-open = false; }
+    callback set-notify(bool);
     callback set-slack(int);
     callback new-slack-app();
     callback save-slack();
@@ -244,8 +249,8 @@ export component App inherits Window {
                 needs-shown: root.needs-open;
                 settings-shown: root.app-settings-open;
                 show-settings => { root.memory-open = false; root.making = false; root.needs-open = false; root.open-app-settings(); }
-                show-needs => { root.memory-open = false; root.making = false; root.app-settings-open = false; root.needs-open = true; root.look-at-needs(); }
-                choose(id) => { root.memory-open = false; root.making = false; root.needs-open = false; root.app-settings-open = false; root.choose(id); input.focus(); }
+                show-needs => { root.open-needs(); }
+                choose(id) => { root.open-session(id); }
                 new => { root.memory-open = false; root.needs-open = false; root.begin-new(); }
                 fold(id) => { root.fold(id); }
                 renaming <=> root.renaming;
@@ -335,6 +340,7 @@ export component App inherits Window {
                     slack-app <=> root.slack-app;
                     slack-said: root.slack-said;
                     slack-failed: root.slack-failed;
+                    set-notify(on) => { root.set-notify(on); }
                     set-slack(n) => { root.set-slack(n); }
                     new-slack-app => { root.new-slack-app(); }
                     save-slack => { root.save-slack(); }

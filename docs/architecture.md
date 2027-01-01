@@ -64,6 +64,12 @@ An orchestrator that is put away can be archived: it moves with its sessions, th
 
 `hub.log` names sessions by the start of their id. Their names are the person's words, and error output may quote the conversation.
 
+## Notifications on the desktop
+
+The window gives them, so there are none while it is closed. They come for what "Needs you" shows and for sessions that an error has stopped, when the window isn't in front. What begins within two seconds becomes one. Each wait is told of once, and what waited when the window opened isn't told of (`untold.rs` in core). The text says which session and what kind of thing it is, never what it says, since others may see the screen.
+
+On Windows they go through an icon by the clock (`notify.rs`), which Windows shows as banners. A click brings the window to the front. Windows 11 doesn't keep a missed one in its notification center, but "Needs you" has it.
+
 ## Slack
 
 Off until the person turns it on in the settings. The hub then writes to them in Slack when something has waited for half a minute, either only that it does, or what it is with buttons to answer. The text above the buttons, which a phone shows when it is locked, never says what it is about.

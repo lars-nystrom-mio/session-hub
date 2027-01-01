@@ -18,6 +18,8 @@ mod memory;
 mod menu;
 mod modules;
 mod needs;
+#[cfg(windows)]
+mod notify;
 mod picture;
 mod pictures;
 mod plan;
@@ -155,6 +157,9 @@ fn show_window() -> Result<(), Box<dyn Error>> {
         Some(data_dir().join("window.json")),
     );
     app.run()?;
+    // Otherwise it stays by the clock until the mouse passes it.
+    #[cfg(windows)]
+    notify::turn(false);
     with(Window::save);
     Ok(())
 }
