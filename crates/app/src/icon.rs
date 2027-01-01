@@ -4,13 +4,29 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW,
-    SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
+    EnumThreadWindows, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
+    LoadImageW, SM_CXICON, SM_CXSMICON, SYSTEM_METRICS_INDEX, SendMessageW, WM_SETICON,
 };
 use windows_sys::core::BOOL;
 
 /// The number build.rs gives the icon.
 const ICON: usize = 1;
+
+/// For the title bar with `SM_CXSMICON`, and larger with `SM_CXICON`. Null if it is missing.
+pub fn load(size: SYSTEM_METRICS_INDEX) -> HICON {
+    unsafe {
+        let size = GetSystemMetrics(size);
+        let program = GetModuleHandleW(std::ptr::null());
+        LoadImageW(
+            program,
+            ICON as *const u16,
+            IMAGE_ICON,
+            size,
+            size,
+            LR_SHARED,
+        )
+    }
+}
 
 /// Give this thread's windows the icon. Call it once the window is there.
 pub fn set() {
@@ -19,20 +35,9 @@ pub fn set() {
 
 unsafe extern "system" fn set_for(window: HWND, _: LPARAM) -> BOOL {
     for (kind, size) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
-        unsafe {
-            let size = GetSystemMetrics(size);
-            let program = GetModuleHandleW(std::ptr::null());
-            let icon = LoadImageW(
-                program,
-                ICON as *const u16,
-                IMAGE_ICON,
-                size,
-                size,
-                LR_SHARED,
-            );
-            if !icon.is_null() {
-                SendMessageW(window, WM_SETICON, kind as usize, icon as LPARAM);
-            }
+        let icon = load(size);
+        if !icon.is_null() {
+            unsafe { SendMessageW(window, WM_SETICON, kind as usize, icon as LPARAM) };
         }
     }
     1

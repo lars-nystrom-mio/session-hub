@@ -16,6 +16,8 @@ export struct SettingsView {
     own: Setup,
     for-sessions: Setup,
     chosen: bool,
+    // Notifications on the desktop.
+    notify: bool,
     // What goes to Slack: nothing, that something waits, or what it is too.
     slack: int,
     // The hub has these keys.
@@ -56,6 +58,7 @@ export component SettingsPage inherits Rectangle {
     // What came of the last button there.
     in property <string> slack-said;
     in property <bool> slack-failed;
+    callback set-notify(bool);
     callback set-slack(int);
     callback new-slack-app();
     callback save-slack();
@@ -99,6 +102,18 @@ export component SettingsPage inherits Rectangle {
             if settings.chosen: HorizontalLayout {
                 alignment: start;
                 Button { text: "Use the same as the last one instead"; clicked => { root.follow-last(); } }
+            }
+            Rectangle { height: 8px; }
+            Heading { text: "Notify me on this computer when something needs me"; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+                Pill { text: "On"; chosen: settings.notify; clicked => { root.set-notify(true); } }
+                Pill { text: "Off"; chosen: !settings.notify; clicked => { root.set-notify(false); } }
+            }
+            Label {
+                text: settings.notify ? "When something begins to wait for you, or a session stops by an error, and this window isn't in front. It says which session and what kind of thing it is, and a click opens it. It only works while the window is open, also minimized."
+                    : "This window shows what needs you, but doesn't call for you.";
             }
             Rectangle { height: 8px; }
             Heading { text: "Tell me in Slack when something needs me"; }

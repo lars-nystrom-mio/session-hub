@@ -4,6 +4,7 @@ Newest first. Add a line when something is settled that a later reader would oth
 
 | Date | Decision | Why |
 | --- | --- | --- |
+| 2027-01-01 | Notifications on the desktop come from the window, through an icon by the clock. They are on from the start, and say nothing of what a question or a command says. | It needs no new dependency and nothing registered in Windows. The newer kind needs a registry entry and a COM component to hear a click. When the window is closed there is Slack. |
 | 2027-01-01 | A module that is built in is off until `modules.json` switches it on. The samples have all of them on. | The owner wants to choose what runs, also when it is in the right folder. The samples are where a module is looked at while it is written. |
 | 2026-12-31 | Modules can also draw over the list and on its rows. The build refuses anything there that could take a click, a key or the screen reader. It reads the modules' file with Slint's own compiler for that, in one place, `crates/app/drawn.rs`. | Slint can't make a part of the window ignore the mouse while it runs. The compiler is the one that `slint-build` brings along, and its private API can break our build, but not the modules. |
 | 2026-12-31 | What modules draw stays in the list, and below "Needs you". | Nothing may cover what waits for the person. Beside the list, the message box is always in view and changes its height, and so do the cards. |
@@ -27,4 +28,4 @@ Newest first. Add a line when something is settled that a later reader would oth
 
 ## Known risk
 
-Anthropic has paused, not dropped, a plan to bill `claude -p` use separately from the subscription. If it comes back, sessions can be reopened as ordinary terminal sessions with `claude --resume`. Keep that way open.
+Anthropic announced that `claude -p` would be billed separately from the subscription, and paused that on June 15, 2026. It hasn't said what comes next. For now, use with a plan's sign-in [draws from the plan's limits](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) (read October 7, 2026). If it changes, sessions can be reopened as ordinary terminal sessions with `claude --resume`. Keep that way open.
