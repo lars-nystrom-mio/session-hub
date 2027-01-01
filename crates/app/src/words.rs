@@ -267,6 +267,10 @@ pub fn of_letter(text: &str) -> (String, &str) {
     if head.starts_with("The person wants to start this conversation afresh.") {
         return ("Asked it to go through its notes first".into(), head);
     }
+    if text.starts_with(passed::ADDED) {
+        let body = text.trim_start_matches("[hub] End of the message. ");
+        return ("Told it what you have changed".into(), body);
+    }
     if let Some(report) = head.strip_prefix("Automated report from session ") {
         let mut parts = report.splitn(3, ": ");
         let mut next = || parts.next().unwrap_or("");
@@ -412,6 +416,10 @@ mod tests {
                 "Do this.\nThen that."
             )
         );
+        let added = format!("{} The person has changed x:\n\n- y", passed::ADDED);
+        let (head, body) = of_letter(&added);
+        assert_eq!(head, "Told it what you have changed");
+        assert!(body.starts_with("The app adds") && body.ends_with("- y"));
         assert_eq!(
             of_letter("[hub] The hub restarted."),
             ("The hub restarted.".into(), "")

@@ -50,7 +50,9 @@ An orchestrator asks the person through a tool that answers at once, so its turn
 
 The hub holds a delivery back until the items that its own comes `after` are finished, and says which are left. An item is finished when its pull request is merged, or when its session reports `DONE` and nothing is known of a pull request. The report that finishes the last one names the items that can start. The person can have an item start anyway from the plan, which reaches the orchestrator as their own words. An item that has a delivery gets no second one, unless the first is finished, `PARKED`, closed without a merge or stopped by an error.
 
-An orchestrator also keeps short notes in its record, through a tool: what was decided, how the person wants things done, and what is still open. The person can change them. They are part of what the orchestrator is told when its process starts, and it gets them again after a compact, through a hook, since a summary may have lost them.
+An orchestrator also keeps short notes in its record, through a tool: what was decided, how the person wants things done, and what is still open. The person can change them. They are part of what the orchestrator is told when its conversation begins, and it gets them again after a compact, through a hook, since a summary may have lost them.
+
+What the person changes in the notes or the list of folders is told with the orchestrator's next message, whoever that is from (`known.rs`). It wakes nobody. The record has the notes and folders that the orchestrator last knew, and what is told is the difference, so what was changed back is never told, and neither is what the orchestrator wrote itself. It comes after the message, since one that begins with `[hub]` isn't the person's. A command takes nothing along, as it would be read as the command's arguments, and neither does a picture without text. The next message does. When a conversation is resumed and its transcript doesn't have what was last told, it is told again.
 
 `/clear` is the hub's own, and never reaches Claude Code. The orchestrator first goes through its notes, and the person sees them and says go. Then the process ends, and the next message starts a new conversation with a new id, so the id of a conversation is kept apart from the id of the session, which its folder and its sessions go by. What was said moves to `earlier-<n>.jsonl` and can be read in the window. The plan and the sessions stay. Another session has no notes, and starts over from its brief.
 
@@ -75,6 +77,8 @@ On Windows they go through an icon by the clock (`notify.rs`), which Windows sho
 ## What sessions were told, and how it went
 
 A conversation keeps the wording of its instructions that it began with (`wording.rs`), also when the app is updated. A new one, or one begun again with `/clear`, gets the newest. What belongs to the session is filled in at each start: the folders, the notes, and the parts about a worktree and about earlier conversations. So these make no new version.
+
+What is filled in at a later start doesn't reach Claude by that. Claude Code writes down the instructions of a conversation's first request and goes by those until a compact, whatever it is started with (seen with 2.1.358). `--system-prompt-snapshot off` turns that off, and is only used in a terminal, since every change would cost a new prompt cache. That is why changed notes and folders are told in a message.
 
 A version is a hash of the text, and `instructions/<version>.json` has the text. The tools' descriptions, and what else the hub says along the way, have a version of their own. A conversation can't keep those, since they go with what the hub can do. Together they are written as `3f2a1c9b+77aa01bc`. A conversation from before versions were kept, or whose text can't be found, keeps the newest text from then on and counts as `unknown`.
 

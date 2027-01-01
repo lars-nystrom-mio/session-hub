@@ -4,6 +4,7 @@
 //! is shared and nothing polls. Whatever takes time, such as waiting for a process to end, happens on other threads.
 use crate::archive::Archive;
 use crate::figures::note_hindrance;
+use crate::known::{Known, Telling};
 use crate::launch::Launch;
 use crate::log::Log;
 use crate::process::{Output, Process};
@@ -19,7 +20,7 @@ use crate::worktree::{Worktree, make, name_for, remove_if_merged};
 use base64::prelude::*;
 use hub_core::account::{Account, api_key};
 use hub_core::claude::{claude_path, cost_in, messages_given, projects_dir, transcript_in};
-use hub_core::commands::{Command, commands_of, is_clear, is_for_the_terminal};
+use hub_core::commands::{Command, commands_of, is_clear, is_command, is_for_the_terminal};
 use hub_core::conversation::{CUT_OFF, Item, Kind, LOST, items_of, read_transcript};
 use hub_core::figures::{Figures, Refusal, UNKNOWN};
 use hub_core::notes::{self, as_text};
@@ -341,6 +342,8 @@ struct Run {
     plain: bool,
     /// Its process was started with settings that have changed since, and that a running one can't take.
     outdated: bool,
+    /// The folders that its process was started with, besides its own.
+    began_with: Vec<PathBuf>,
     /// Goes to a terminal as soon as its process has ended.
     to_terminal: bool,
     /// When its pull request was asked about, and whether that failed. `None` to ask at once.
@@ -844,8 +847,6 @@ impl Inner {
                     ..note
                 };
                 notes::write(&mut self.sessions[at].record.session.notes, note)?;
-                // The next process starts with them.
-                self.sessions[at].outdated = self.sessions[at].process.is_some();
                 self.changed(at);
             }
             Request::Afresh { session, go } => {
@@ -996,6 +997,11 @@ impl Inner {
             record.session.state = State::Stopped;
         }
         bring_up_to_date(&mut record);
+        // An earlier hub didn't keep it. What it was told then isn't known, so only what changes from now on is news.
+        if record.session.role == Role::Orchestrator && !record.begun_there {
+            let now = || Known::now(&record.session);
+            record.known.get_or_insert_with(now);
+        }
         record.figures.called_off(&record.session);
         // An earlier hub didn't write it down.
         record.gate_from = record.gate_from.max(record.transcript_length);
@@ -1116,11 +1122,74 @@ impl Inner {
         {
             texts.insert(0, self.brief_for(at));
         }
+        self.add_news(at, &mut texts);
         texts.iter().for_each(|t| self.say(at, t));
         if self.sessions[at].record.session.needs.is_empty() {
             let nothing = texts.is_empty();
             self.set_state(at, if nothing { State::Idle } else { State::Working });
         }
+    }
+
+    /// Have the first of these messages tell an orchestrator what the person has changed in its notes and folders. It
+    /// comes last in the message, since one that begins with the hub's mark is never the person's.
+    fn add_news(&mut self, at: usize, texts: &mut [Said]) {
+        let record = &mut self.sessions[at].record;
+        let now = Known::now(&record.session);
+        let Some(text) = record.known.as_ref().and_then(|k| k.news(&now)) else {
+            return;
+        };
+        // What is added to a command would be its arguments, and a picture alone would look like the hub's.
+        let fits = |t: &&mut Said| !is_command(&t.text) && !t.text.trim().is_empty();
+        let Some(said) = texts.iter_mut().find(fits) else {
+            return;
+        };
+        let old = said.clone();
+        said.text = format!("{}\n\n{text}", old.text.trim_end());
+        // So that the next hub sends the same if Claude never got it.
+        match record.unanswered.iter_mut().rfind(|u| **u == old) {
+            Some(u) => *u = said.clone(),
+            None => record.unanswered.insert(0, said.clone()),
+        }
+        let before = record.known.replace(now).unwrap_or_default();
+        let before = record.telling.take().map_or(before, |t| t.before);
+        record.telling = Some(Telling {
+            text: text.clone(),
+            before,
+        });
+        self.save(at);
+        self.add(at, vec![Item::new(Kind::Report, "", text)]);
+    }
+
+    /// An orchestrator's process starts. A new conversation is given its notes and folders as they are. One that Claude
+    /// has from before keeps those that it began with, and may never have got the last that it was told.
+    fn recall(&mut self, at: usize, resume: bool) {
+        let r = &mut self.sessions[at];
+        r.began_with = r.record.session.repos.clone();
+        if r.is_child() {
+            return;
+        }
+        let record = &self.sessions[at].record;
+        if !resume || record.begun_there && record.known.is_none() {
+            let now = Known::now(&record.session);
+            let record = &mut self.sessions[at].record;
+            (record.known, record.telling) = (Some(now), None);
+            return self.save(at);
+        }
+        let Some(telling) = &record.telling else {
+            return;
+        };
+        let has = |t: &String| t.contains(&telling.text);
+        if record.unanswered.iter().any(|u| has(&u.text)) {
+            return; // it is sent again if it has to be
+        }
+        let transcript = transcript_in(&self.projects(), record.conversation());
+        let given = transcript.and_then(|t| messages_given(&t).ok());
+        let given = given.is_some_and(|all| all.iter().any(has));
+        let record = &mut self.sessions[at].record;
+        if let Some(lost) = record.telling.take().filter(|_| !given) {
+            record.known = Some(lost.before);
+        }
+        self.save(at);
     }
 
     fn brief_for(&self, at: usize) -> Said {
@@ -1258,6 +1327,8 @@ impl Inner {
             steps_in: None,
             begun_there: false,
             unheard: vec![],
+            known: None,
+            telling: None,
             running: Running::default(),
             figures: Figures::default(),
         };
@@ -1368,6 +1439,7 @@ impl Inner {
         r.record.conversation = Some(new.conversation);
         r.record.transcript_length = 0;
         r.record.begun_there = new.begun_there;
+        (r.record.known, r.record.telling) = (None, None);
         r.record.in_turn = false;
         r.record.unanswered.clear();
         let to = now() / 1_000_000;
@@ -2273,7 +2345,8 @@ impl Inner {
     }
 
     /// What a session is told when its process starts. A conversation that Claude has from before keeps the wording that
-    /// it began with. What belongs to the session, such as its folders, is always as it is now.
+    /// it began with. What belongs to the session, such as its folders, is filled in as it is now, but Claude Code only
+    /// takes it for a new conversation, in a terminal and after a compact. See `add_news` for the others.
     fn instructions(&mut self, at: usize, resume: bool) -> String {
         let record = &self.sessions[at].record;
         let (role, figures) = (record.session.role, &record.figures);
@@ -2324,6 +2397,7 @@ impl Inner {
 
     fn try_to_launch(&mut self, at: usize) -> Answer<bool> {
         let (mut command, resume) = self.with_launch(at, |l| (l.command(), l.resume))?;
+        self.recall(at, resume);
         // The process counts on from here. What one that was killed had used since isn't part of it.
         let spent = match resume {
             true => self.cost_in(self.sessions[at].record.conversation(), u64::MAX),
@@ -2498,6 +2572,13 @@ impl Inner {
                 {"hookEventName":"SessionStart","additionalContext":notes}});
             r.write(&json!({"type":"control_response","response":
                 {"subtype":"success","request_id":id,"response":output}}));
+            // From here on Claude Code goes by the instructions that the process was started with.
+            r.record.known = Some(Known {
+                folders: r.began_with.clone(),
+                ..Known::now(&r.record.session)
+            });
+            r.record.telling = None;
+            self.save(at);
             return;
         }
         if q["subtype"] != "can_use_tool" {
@@ -2640,9 +2721,15 @@ impl Inner {
             }
             (Role::Orchestrator, "remember") => {
                 let at = now() / 1_000_000;
-                let session = &mut self.sessions[me].record.session;
-                session.notes = notes::change(&session.notes, &call.input, at)?;
-                let all = as_text(&session.notes);
+                let record = &mut self.sessions[me].record;
+                let old = &record.session.notes;
+                let new = notes::change(old, &call.input, at)?;
+                let before = record.telling.as_mut().map(|t| &mut t.before);
+                for known in record.known.iter_mut().chain(before) {
+                    known.follow(old, &new);
+                }
+                let all = as_text(&new);
+                record.session.notes = new;
                 self.changed(me);
                 Ok(format!("Your notes are now:\n{all}"))
             }
@@ -3227,6 +3314,7 @@ impl Run {
             git: false,
             plain: false,
             outdated: false,
+            began_with: vec![],
             to_terminal: false,
             pull_asked: None,
         }

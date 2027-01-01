@@ -5,6 +5,7 @@ mod command;
 pub mod figures;
 pub mod hub;
 mod job;
+mod known;
 pub mod launch;
 mod log;
 mod process;

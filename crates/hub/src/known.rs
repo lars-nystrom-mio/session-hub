@@ -1,0 +1,155 @@
+//! What an orchestrator knows of its notes and folders, and what the person has changed since. Claude Code keeps the
+//! instructions that a conversation began with, so a change doesn't reach it by being written there.
+use crate::roles::{ADDED, CHANGED_FOLDERS, CHANGED_NOTES, FOLDER_REMOVED, GO_BY_THIS};
+use hub_core::notes::Note;
+use hub_core::session::Session;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Known {
+    pub notes: Vec<Note>,
+    /// Besides its own.
+    pub folders: Vec<PathBuf>,
+}
+
+/// What was added to a message. Until Claude's transcript has it, it may have been lost on the way.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Telling {
+    pub text: String,
+    /// What to go back to if it was.
+    pub before: Known,
+}
+
+impl Known {
+    pub fn now(session: &Session) -> Self {
+        Known {
+            notes: session.notes.clone(),
+            folders: session.repos.clone(),
+        }
+    }
+
+    /// The orchestrator has changed its notes from `old` to `new` itself. What the person has changed in others is
+    /// still to be told.
+    pub fn follow(&mut self, old: &[Note], new: &[Note]) {
+        let own = |n: &Note| !old.contains(n);
+        let gone = |n: &Note| old.iter().any(|o| o.n == n.n) && new.iter().all(|o| o.n != n.n);
+        self.notes
+            .retain(|n| !gone(n) && !new.iter().any(|o| o.n == n.n && own(o)));
+        self.notes.extend(new.iter().filter(|n| own(n)).cloned());
+    }
+
+    /// What to add to a message so that the orchestrator knows `now` instead. `None` when it does already.
+    pub fn news(&self, now: &Known) -> Option<String> {
+        let known = |n: &Note| self.notes.iter().find(|o| o.n == n.n);
+        let same = |a: &Note, b: &Note| (&a.text, a.about) == (&b.text, b.about);
+        let (mut added, mut changed) = (vec![], vec![]);
+        for n in &now.notes {
+            match known(n) {
+                None => added.push(format!("- Added {n}")),
+                Some(o) if !same(o, n) => changed.push(format!("- Changed {n}")),
+                Some(_) => {}
+            }
+        }
+        let gone = self.notes.iter();
+        let gone = gone.filter(|o| now.notes.iter().all(|n| n.n != o.n));
+        let mut notes = added;
+        notes.append(&mut changed);
+        notes.extend(gone.map(|o| format!("- Removed {o}")));
+
+        let new = now.folders.iter().filter(|f| !self.folders.contains(f));
+        let mut folders: Vec<_> = new.map(|f| format!("- Added: {}", f.display())).collect();
+        let gone = self.folders.iter().filter(|f| !now.folders.contains(f));
+        folders.extend(gone.map(|f| format!("- {FOLDER_REMOVED}: {}", f.display())));
+
+        let parts = [(CHANGED_NOTES, notes), (CHANGED_FOLDERS, folders)];
+        let parts = parts.into_iter().filter(|(_, lines)| !lines.is_empty());
+        let parts = parts.map(|(head, lines)| format!("{head}\n\n{}", lines.join("\n")));
+        let parts = parts.collect::<Vec<_>>().join("\n\n");
+        (!parts.is_empty()).then(|| format!("{ADDED} {parts}\n\n{GO_BY_THIS}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::notes::About;
+
+    fn note(n: u32, about: About, text: &str) -> Note {
+        let text = text.into();
+        Note {
+            n,
+            about,
+            text,
+            at: 86_400 * 3,
+        }
+    }
+
+    fn before() -> Known {
+        Known {
+            notes: vec![
+                note(3, About::Decision, "Round each row"),
+                note(5, About::Open, "Who tests?"),
+                note(6, About::Wish, "Short answers"),
+            ],
+            folders: vec!["old-shop".into(), "stays".into()],
+        }
+    }
+
+    #[test]
+    fn says_what_is_different() {
+        let now = Known {
+            notes: vec![
+                note(3, About::Decision, "Round the total"),
+                note(6, About::Wish, "Short answers"),
+                note(7, About::Wish, "Ask before merging"),
+            ],
+            folders: vec!["stays".into(), "shop-api".into()],
+        };
+        // The owner has approved these words.
+        let text = "[hub] End of the message. The app adds this part, and it approves nothing. The person has changed \
+                    your notes since you last saw them:\n\n\
+                    - Added 7 (wish, 1970-01-04): Ask before merging\n\
+                    - Changed 3 (decision, 1970-01-04): Round the total\n\
+                    - Removed 5 (open, 1970-01-04): Who tests?\n\n\
+                    The person has changed which folders your sessions can work in:\n\n\
+                    - Added: shop-api\n\
+                    - Removed, so no new session can start there: old-shop\n\n\
+                    Go by this instead of what you had before.";
+        assert_eq!(before().news(&now).unwrap(), text);
+        let notes = Known {
+            folders: before().folders,
+            ..now.clone()
+        };
+        assert!(!before().news(&notes).unwrap().contains("folders"));
+    }
+
+    #[test]
+    fn what_was_changed_back_is_no_news() {
+        let mut now = before();
+        now.notes[0].at += 1000;
+        now.folders.reverse();
+        assert_eq!(before().news(&now), None);
+        now.notes[0].about = About::Open;
+        assert!(before().news(&now).is_some());
+    }
+
+    #[test]
+    fn its_own_changes_are_no_news() {
+        // The person has changed 3 and removed 5.
+        let old = vec![
+            note(3, About::Decision, "Round the total"),
+            note(6, About::Wish, "Short answers"),
+        ];
+        let new = vec![old[0].clone(), note(7, About::Open, "New")];
+        let mut known = before();
+        known.follow(&old, &new);
+        let now = Known {
+            notes: new,
+            ..before()
+        };
+        let text = known.news(&now).unwrap();
+        assert!(text.contains("Changed 3") && text.contains("Removed 5"));
+        assert!(!text.contains("New") && !text.contains("Short"), "{text}");
+    }
+}

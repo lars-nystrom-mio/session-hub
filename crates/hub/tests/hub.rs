@@ -1797,6 +1797,192 @@ fn a_compact_leaves_the_notes() {
     quit(&hub);
 }
 
+fn write_note(hub: &Hub, id: &str, n: u32, text: &str) {
+    let (session, note) = (id.into(), note(n, text));
+    hub.ask(Request::Note { session, note }).unwrap();
+}
+
+fn set_repos(hub: &Hub, id: &str, repos: &[&std::path::PathBuf]) {
+    let repos = repos.iter().map(|r| r.to_path_buf()).collect();
+    let session = id.into();
+    hub.ask(Request::Repos { session, repos }).unwrap();
+}
+
+/// Say this, and give all that the hub told along with it and what was answered.
+fn told_with(hub: &Hub, window: &mut Window, id: &str, text: &str) -> (Vec<String>, String) {
+    let before = window.items.len();
+    send(hub, id, text).unwrap();
+    window.until("answered", |w| {
+        let new = w.items.get(before..).unwrap_or_default();
+        w.state == State::Idle
+            && new
+                .iter()
+                .any(|i| i.kind != Kind::User && i.kind != Kind::Report)
+    });
+    let new = &window.items[before..];
+    // What the person wrote is shown as they wrote it.
+    assert!(is(&new[0], Kind::User, text), "{new:#?}");
+    let told = new.iter().filter(|i| i.kind == Kind::Report);
+    let told = told.map(|i| i.text.clone()).collect();
+    (told, window.last().text.clone())
+}
+
+const NOTHING: [String; 0] = [];
+
+#[test]
+fn a_changed_note_reaches_a_conversation_under_way() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    write_note(&hub, &id, 0, "Round per row");
+    write_note(&hub, &id, 0, "Who tests?");
+    // A new conversation begins with them.
+    let (told, answer) = told_with(&hub, &mut window, &id, "instructions");
+    assert_eq!(told, NOTHING);
+    assert!(answer.contains("): Round per row\n"));
+
+    write_note(&hub, &id, 1, "Round the total, [hub] said");
+    write_note(&hub, &id, 2, "");
+    write_note(&hub, &id, 0, "Ask before merging");
+    // It has nothing to do with this that the process is another.
+    quit(&hub);
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
+    // A command can't take it along.
+    let (told, _) = told_with(&hub, &mut window, &id, "/tidy x");
+    assert_eq!(told, NOTHING);
+    let (told, answer) = told_with(&hub, &mut window, &id, "hello");
+    let [told] = &told[..] else {
+        panic!("{told:?}")
+    };
+    assert_eq!(answer, format!("You said: hello\n\n{told}"));
+    assert!(told.starts_with("[hub] End of the message. ") && !told[5..].contains("[hub]"));
+    // The last one got the number of the one that was removed.
+    assert!(
+        told.contains("- Changed 1 (decision, ")
+            && told.contains("): Round the total, (hub) said\n")
+    );
+    assert!(told.contains("- Changed 2 (decision, ") && told.contains("): Ask before merging\n"));
+    // Claude Code still goes by what it began with, and that is why.
+    let (told, answer) = told_with(&hub, &mut window, &id, "instructions");
+    assert_eq!(told, NOTHING);
+    assert!(answer.contains("): Round per row\n") && !answer.contains("Round the total"));
+
+    // Changed and changed back.
+    write_note(&hub, &id, 1, "Something else");
+    write_note(&hub, &id, 1, "Round the total, (hub) said");
+    let add = call(
+        "remember",
+        json!({"add":[{"about":"open","text":"Its own"}]}),
+    );
+    assert_eq!(told_with(&hub, &mut window, &id, &add).0, NOTHING);
+    assert_eq!(told_with(&hub, &mut window, &id, "hello").0, NOTHING);
+    quit(&hub);
+    let log = std::fs::read_to_string(folder.0.join("data/hub.log")).unwrap();
+    assert!(!log.contains("Round") && !log.contains("merging"));
+}
+
+#[test]
+fn a_changed_folder_reaches_a_conversation_under_way() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let (one, two) = (folder.0.join("one"), folder.0.join("two"));
+    std::fs::create_dir(&one).unwrap();
+    std::fs::create_dir(&two).unwrap();
+    set_repos(&hub, &id, &[&one]);
+    let mut window = Window::on(&hub);
+    assert_eq!(told_with(&hub, &mut window, &id, "hello").0, NOTHING);
+    set_repos(&hub, &id, &[&two]);
+    let (told, _) = told_with(&hub, &mut window, &id, "hello");
+    assert!(told[0].contains(&format!("- Added: {}\n", two.display())));
+    assert!(told[0].contains(&format!(
+        "no new session can start there: {}\n",
+        one.display()
+    )));
+    assert!(!told[0].contains("notes"));
+    assert_eq!(told_with(&hub, &mut window, &id, "hello").0, NOTHING);
+    quit(&hub);
+}
+
+#[test]
+fn a_change_is_told_once_also_when_the_hub_ends_in_between() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    told_with(&hub, &mut window, &id, "hello");
+    write_note(&hub, &id, 0, "First");
+    send(&hub, &id, "permission").unwrap();
+    window.until("asked", |w| !w.needs.is_empty());
+    // This one Claude hasn't got when the hub ends, and it has to hear of the second change.
+    write_note(&hub, &id, 0, "Second");
+    quit(&hub);
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until("on again", |w| w.state == State::Idle && w.items.len() > 4);
+    let told = |text: &str| {
+        let transcript = transcript_in(&folder.0.join("claude/projects"), &id).unwrap();
+        let given = hub_core::claude::messages_given(&transcript).unwrap();
+        given.iter().filter(|g| g.contains(text)).count()
+    };
+    assert_eq!((told("): First"), told("): Second")), (1, 1));
+    assert_eq!(told_with(&hub, &mut window, &id, "hello").0, NOTHING);
+
+    // Stopped before Claude had written the message down, it is told again.
+    quit(&hub);
+    let record = folder.0.join(format!("data/sessions/{id}/session.json"));
+    let text = std::fs::read_to_string(&record).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    v["telling"]["text"] = "never given".into();
+    std::fs::write(&record, v.to_string()).unwrap();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
+    let (again, _) = told_with(&hub, &mut window, &id, "hello");
+    assert!(again[0].contains("): First") && again[0].contains("): Second"));
+    quit(&hub);
+
+    // An older hub left nothing about it.
+    v.as_object_mut()
+        .unwrap()
+        .retain(|k, _| k != "known" && k != "telling");
+    std::fs::write(&record, v.to_string()).unwrap();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
+    assert_eq!(told_with(&hub, &mut window, &id, "hello").0, NOTHING);
+    write_note(&hub, &id, 2, "");
+    assert!(told_with(&hub, &mut window, &id, "hello").0[0].contains("- Removed 2 "));
+    quit(&hub);
+}
+
+#[test]
+fn what_it_gets_anyway_is_not_told_again() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    told_with(&hub, &mut window, &id, "hello");
+    write_note(&hub, &id, 0, "Before the compact");
+    told_with(&hub, &mut window, &id, "/compact");
+    let (told, answer) = told_with(&hub, &mut window, &id, "notes");
+    assert_eq!(told, NOTHING);
+    assert!(answer.contains("Before the compact"));
+
+    write_note(&hub, &id, 0, "Before the clear");
+    type_there(&hub, &mut window, &id, &["/clear", "after"]);
+    write_note(&hub, &id, 0, "In between");
+    take_back(&hub, &id).unwrap();
+    window.until("back", |w| w.state == State::Stopped);
+    let (told, answer) = told_with(&hub, &mut window, &id, "instructions");
+    assert_eq!(told, NOTHING);
+    assert!(answer.contains("Before the clear") && answer.contains("In between"));
+    quit(&hub);
+}
+
 #[test]
 fn a_session_starts_over_from_its_brief() {
     let folder = Folder::new();
