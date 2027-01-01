@@ -183,6 +183,7 @@ The fields of `Session` that are of most use. The rest are in [`session.rs`](../
 | `under_way` | It has ended its turn, but waits for a command in the background or a timer of its own. Its `state` is `Idle` meanwhile. |
 | `reported` | Its last report, which the next one takes the place of: `kind`, such as `STARTED`, `QUESTION`, `IN_REVIEW` or `DONE`, a `summary`, and when, `at`. |
 | `steps` | Its task list, each with a `text` and a `state`: `Todo`, `Now` or `Done`. |
+| `used` | What its use would have cost at the API's prices, in millionths of a dollar: in `total`, and on the last `day` with any. Without the sessions that it has started. |
 | `put_away` | The person is finished with this orchestrator. Its sessions are out of the list, but modules still hear of them. |
 | `is_finished()` | Its pull request is merged, or it reported `DONE` without one. |
 

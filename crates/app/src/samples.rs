@@ -5,6 +5,7 @@ use chrono::TimeZone;
 use hub_core::account::{Account, Limit, Window};
 use hub_core::commands::Command;
 use hub_core::conversation::{CUT_OFF, Item, Kind, describe_tool};
+use hub_core::figures::today;
 use hub_core::notes::{About, Note};
 use hub_core::plan::{Gate, Plan};
 use hub_core::pull::{Pull, PullState, Review};
@@ -12,6 +13,7 @@ use hub_core::question::{self, Question};
 use hub_core::search::{self, Hit};
 use hub_core::session::{Earlier, Mode, Need, Reported, Role, Session, Setup, State};
 use hub_core::steps::{Progress, Step};
+use hub_core::used::Used;
 use serde_json::{Value, json};
 
 pub struct Sample {
@@ -64,6 +66,7 @@ pub fn samples() -> Vec<Sample> {
     use State::*;
     vec![
         sample("checkout", Orchestrator, None, Waiting, checkout())
+            .having_used(14_300_000, 6_250_000)
             .planning(checkout_plan())
             .needing(vec![question()]),
         sample(
@@ -216,6 +219,7 @@ pub fn layout() -> Vec<Sample> {
             runs_cleanup(),
         )
         .in_repo("session-board")
+        .having_used(9_820_000, 9_820_000)
         .remembering(&[
             (About::Decision, "A run without an end time counts as alive for three days, since builds on the build server can take that long."),
             (About::Wish, "Never merge before the person has looked at the pull request, also when it is small."),
@@ -234,6 +238,7 @@ pub fn layout() -> Vec<Sample> {
         .reporting("DONE", "Pull request 102 is merged")
         .with_pull("session-board/pull/102", PullState::Merged),
         sample("97", Delivery, runs, Waiting, end_time())
+            .having_used(8_580_000, 8_580_000)
             .on("session-board#97")
             .at_step(
                 3,
@@ -318,6 +323,7 @@ pub fn layout() -> Vec<Sample> {
             "Two explorations compare upgrade paths.\n\nYou can paste this to the session that has the build scripts:\n\n> Another session is about to upgrade the framework in all three libraries. Leave `Directory.Build.props` as it is until its pull request is merged, or say so here if you are already changing it.\n\nI start when both have reported back.",
         )
         .in_repo("shared-libs")
+        .having_used(41_050_000, 3_200_000)
         .planning(upgrade_plan()),
     ];
     for name in [
@@ -496,6 +502,7 @@ fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec
         actual: None,
         state,
         under_way: false,
+        used: Used::default(),
         reported: None,
         pull: None,
         plan: None,
@@ -557,6 +564,17 @@ impl Sample {
         });
         self
     }
+    /// In millionths of a dollar.
+    fn having_used(mut self, total: u64, that_day: u64) -> Self {
+        let day = today();
+        self.session.used = Used {
+            total,
+            day,
+            that_day,
+        };
+        self
+    }
+
     fn with_something_under_way(mut self) -> Self {
         self.session.under_way = true;
         self

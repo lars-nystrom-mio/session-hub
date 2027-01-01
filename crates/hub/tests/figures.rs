@@ -5,11 +5,14 @@ use common::{Folder, STAND_IN};
 use hub::figures::summary;
 use hub::hub::{Config, Hub};
 use hub::store::{Record, Store};
-use hub_core::figures::{Counts, period};
-use hub_core::session::{Mode, Role, Setup};
+use hub_core::claude::transcript_in;
+use hub_core::figures::{Counts, period, today};
+use hub_core::session::{Mode, Role, Setup, State, Update};
 use hub_core::wire::{Answer, NewSession, Request};
 use serde_json::{Value, json};
+use std::io::Write;
 use std::path::PathBuf;
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 struct Trial {
@@ -92,6 +95,24 @@ impl Trial {
 
     fn restart(&mut self) {
         self.hub = Hub::start(config(&self.folder)).unwrap();
+    }
+
+    fn archive(&self) {
+        let (session, away) = (self.id.clone(), true);
+        self.hub.ask(Request::PutAway { session, away }).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let session = self.id.clone();
+            match self.hub.ask(Request::Archive { session }) {
+                Ok(_) => break,
+                Err(e) => assert!(e.contains("still ending") && Instant::now() < end, "{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        while self.store().folder_of(&self.id).exists() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn summary(&self) -> String {
@@ -263,6 +284,93 @@ fn how_the_work_went_is_counted_without_what_was_said() {
     assert!(summary.contains("Permission requests: 1, waited"));
 }
 
+/// In cents.
+fn cost(r: &Record) -> u64 {
+    r.figures.used().total / 10_000
+}
+
+#[test]
+fn what_was_used_is_counted_once() {
+    let mut t = Trial::new();
+    t.send(&t.id, "dear");
+    t.own(turns(1));
+    t.send(&t.id, "hello");
+    assert_eq!(cost(&t.own(turns(2))), 101);
+
+    // Claude Code ends by itself, and the next process goes on from its total.
+    let put_away = |t: &Trial| {
+        let (session, away) = (t.id.clone(), true);
+        t.hub.ask(Request::PutAway { session, away }).unwrap();
+        t.own(|r| r.session.state == State::Stopped);
+    };
+    put_away(&t);
+    t.send(&t.id, "dear");
+    assert_eq!(cost(&t.own(turns(3))), 201);
+
+    // One that is cut off doesn't write its total, so the next goes on from the one before.
+    t.send(&t.id, "die");
+    t.own(|r| sum(r, |c| c.errors) == 1);
+    t.send(&t.id, "hello");
+    assert_eq!(cost(&t.own(turns(4))), 202);
+    t.quit();
+    t.restart();
+    t.send(&t.id, "hello");
+    assert_eq!(cost(&t.own(turns(5))), 203);
+
+    // A new conversation begins from nothing.
+    t.send(&t.id, "/clear");
+    t.own(turns(6));
+    let (session, go) = (t.id.clone(), true);
+    t.hub.ask(Request::Afresh { session, go }).unwrap();
+    t.send(&t.id, "dear");
+    assert_eq!(cost(&t.own(turns(7))), 304);
+    t.quit();
+}
+
+#[test]
+fn what_was_used_in_a_terminal_is_counted() {
+    let t = Trial::new();
+    t.send(&t.id, "dear");
+    t.own(turns(1));
+    let session = t.id.clone();
+    t.hub.ask(Request::ToTerminal { session }).unwrap();
+    t.own(|r| r.session.state == State::Terminal);
+    let transcript = transcript_in(&t.folder.0.join("claude/projects"), &t.id).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(transcript)
+        .unwrap();
+    writeln!(file, "{}", json!({"type":"cost-state","totalCostUSD":3.5})).unwrap();
+    drop(file);
+    let session = t.id.clone();
+    t.hub.ask(Request::FromTerminal { session }).unwrap();
+    assert_eq!(cost(&t.own(|r| r.session.state == State::Stopped)), 350);
+    t.send(&t.id, "hello");
+    assert_eq!(cost(&t.own(turns(2))), 351);
+    t.quit();
+}
+
+#[test]
+fn what_an_archived_one_used_today_is_still_known() {
+    let mut t = Trial::new();
+    t.send(&t.id, "dear");
+    let used = t.own(turns(1)).figures.used();
+    assert_eq!(used.on(&today()), 1_000_000);
+    t.archive();
+    t.quit();
+    t.restart();
+    let (tell, told) = channel();
+    t.hub.subscribe(move |u| tell.send(u.clone()).is_ok());
+    let end = Duration::from_secs(20);
+    let all = loop {
+        if let Update::Archived { all } = told.recv_timeout(end).unwrap() {
+            break all;
+        }
+    };
+    assert_eq!(all[0].used, used);
+    t.quit();
+}
+
 #[test]
 fn what_is_archived_is_summed_up_too() {
     let t = Trial::new();
@@ -270,21 +378,7 @@ fn what_is_archived_is_summed_up_too() {
     t.own(turns(1));
     let before = t.summary();
     assert!(before.contains("Turns: 1\n"), "{before}");
-    let (session, away) = (t.id.clone(), true);
-    t.hub.ask(Request::PutAway { session, away }).unwrap();
-    let end = Instant::now() + Duration::from_secs(20);
-    loop {
-        let session = t.id.clone();
-        match t.hub.ask(Request::Archive { session }) {
-            Ok(_) => break,
-            Err(e) => assert!(e.contains("still ending") && Instant::now() < end, "{e}"),
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    while t.store().folder_of(&t.id).exists() {
-        assert!(Instant::now() < end);
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    t.archive();
     t.quit();
     assert_eq!(t.summary(), before);
 }

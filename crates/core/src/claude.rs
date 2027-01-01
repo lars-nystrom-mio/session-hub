@@ -1,8 +1,9 @@
 //! Finding Claude Code and the transcripts it writes.
 use crate::conversation::{as_typed, said_in};
 use crate::paths::home;
+use crate::used::millionths;
 use serde_json::Value;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 pub fn claude_path() -> Option<PathBuf> {
@@ -62,9 +63,59 @@ pub fn messages_given(transcript: &Path) -> std::io::Result<Vec<String>> {
     Ok(given.collect())
 }
 
+/// What the conversation has cost in the first `length` bytes of its transcript, in millionths of a dollar. Claude Code
+/// writes it when a process ends by itself, and the next process counts on from the last that was written.
+pub fn cost_in(transcript: &Path, length: u64) -> std::io::Result<u64> {
+    let mut file = std::fs::File::open(transcript)?;
+    let length = length.min(file.metadata()?.len());
+    let mut piece = 64 * 1024;
+    loop {
+        // It is near the end, unless later processes were killed.
+        let from = length.saturating_sub(piece);
+        file.seek(SeekFrom::Start(from))?;
+        let mut end = vec![];
+        (&mut file).take(length - from).read_to_end(&mut end)?;
+        // The first line may be half of one, which isn't readable.
+        let found = end.split(|b| *b == b'\n').rev().find_map(|l| {
+            // Most lines are something else, and reading them takes longer.
+            if !l.windows(12).any(|w| w == b"\"cost-state\"") {
+                return None;
+            }
+            let v: Value = serde_json::from_slice(l).ok()?;
+            let is = v["type"] == "cost-state";
+            millionths(&v["totalCostUSD"]).filter(|_| is)
+        });
+        if found.is_some() || from == 0 {
+            return Ok(found.unwrap_or(0));
+        }
+        piece *= 4;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_cost_counts() {
+        let file = std::env::temp_dir().join(format!("cost-{}.jsonl", std::process::id()));
+        // Claude Code 2.1.358 has the type first, which needn't stay so.
+        let cost =
+            |n: &str| format!(r#"{{"sessionId":"x","totalCostUSD":{n},"type":"cost-state"}}"#);
+        let said =
+            r#"{"type":"user","message":{"role":"user","content":"\"type\":\"cost-state\""}}"#;
+        let long = format!(r#"{{"type":"user","message":"{}"}}"#, "å".repeat(200_000));
+        let first = [&cost("0.5"), said, ""].join("\n");
+        std::fs::write(
+            &file,
+            [&first, &cost("0.75"), "\n", &long, "\n", said].concat(),
+        )
+        .unwrap();
+        assert_eq!(cost_in(&file, u64::MAX).unwrap(), 750_000);
+        assert_eq!(cost_in(&file, first.len() as u64).unwrap(), 500_000);
+        assert_eq!(cost_in(&file, 0).unwrap(), 0);
+        std::fs::remove_file(file).unwrap();
+    }
 
     #[test]
     fn a_message_that_only_waited_was_not_given() {

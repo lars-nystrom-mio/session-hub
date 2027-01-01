@@ -18,7 +18,7 @@ use crate::wording::{Versions, version_of};
 use crate::worktree::{Worktree, make, name_for, remove_if_merged};
 use base64::prelude::*;
 use hub_core::account::{Account, api_key};
-use hub_core::claude::{claude_path, messages_given, projects_dir, transcript_in};
+use hub_core::claude::{claude_path, cost_in, messages_given, projects_dir, transcript_in};
 use hub_core::commands::{Command, commands_of, is_clear, is_for_the_terminal};
 use hub_core::conversation::{CUT_OFF, Item, Kind, LOST, items_of, read_transcript};
 use hub_core::figures::{Figures, Refusal, UNKNOWN};
@@ -35,6 +35,7 @@ use hub_core::session::{
 use hub_core::settings::Settings;
 use hub_core::slack::Going;
 pub use hub_core::steps;
+use hub_core::used::millionths;
 use hub_core::wire::NewSession;
 use hub_core::wire::{Answer as Chosen, Outcome, Request};
 use serde_json::{Value, json};
@@ -300,6 +301,9 @@ struct Run {
     unsettled: Vec<(String, Setup)>,
     /// The number of the last process.
     number: u64,
+    /// What Claude Code says that the conversation has cost, in millionths of a dollar. `None` when a process went on
+    /// from something that couldn't be read.
+    spent: Option<u64>,
     /// Messages for the next process. They are the last of the record's `unanswered`.
     waiting: Vec<Said>,
     /// The last hub ended in the middle of a turn, and the next process goes on with it.
@@ -1194,6 +1198,7 @@ impl Inner {
                 actual: None,
                 state: State::Stopped,
                 under_way: false,
+                used: Default::default(),
                 reported: None,
                 pull: None,
                 plan: None,
@@ -1685,6 +1690,8 @@ impl Inner {
             .iter()
             .map(|r| r.record.session.id.clone())
             .collect();
+        let used: Vec<_> = packing.iter().map(|r| r.record.figures.used()).collect();
+        let used = used.iter().collect();
         self.packing.extend(packing);
         self.tell(&Update::Removed { ids: ids.clone() });
         let (file, when) = (self.archive.name_for(&name, &id), now() / 1_000_000);
@@ -1695,6 +1702,7 @@ impl Inner {
                 name: name.clone(),
                 at: when,
                 sessions: ids.len() - 1,
+                used,
                 bytes: 0,
                 busy: true,
                 problem: String::new(),
@@ -2017,6 +2025,12 @@ impl Inner {
         about.map_or(0, |m| m.len())
     }
 
+    /// What the conversation has cost in the first `length` bytes of its transcript.
+    fn cost_in(&self, at: usize, length: u64) -> Option<u64> {
+        let conversation = self.sessions[at].record.conversation();
+        cost_in(&transcript_in(&self.projects(), conversation)?, length).ok()
+    }
+
     /// What Claude Code has written down since the transcript had this length.
     fn said_since(&self, at: usize, length: u64) -> Vec<Item> {
         let transcript = transcript_in(&self.projects(), self.sessions[at].record.conversation());
@@ -2059,7 +2073,13 @@ impl Inner {
         if open? {
             return Err("It is still open in the terminal. Type /exit there first.".into());
         }
-        let new = self.said_since(at, self.sessions[at].record.transcript_length);
+        let length = self.sessions[at].record.transcript_length;
+        let new = self.said_since(at, length);
+        let costs = self.cost_in(at, length).zip(self.cost_in(at, u64::MAX));
+        let cost = costs.map_or(0, |(before, after)| after.saturating_sub(before));
+        if cost > 0 {
+            self.sessions[at].record.figures.count(|c| c.cost += cost);
+        }
         let heard = self.heard_in_terminal(at);
         let plan = self.sessions[at].record.session.plan.as_mut();
         if let Some(gate) = plan.and_then(|p| p.gate.as_mut()) {
@@ -2175,6 +2195,11 @@ impl Inner {
 
     fn try_to_launch(&mut self, at: usize) -> Answer<bool> {
         let (mut command, resume) = self.with_launch(at, |l| (l.command(), l.resume))?;
+        // The process counts on from here. What one that was killed had used since isn't part of it.
+        let spent = match resume {
+            true => self.cost_in(at, u64::MAX),
+            false => Some(0),
+        };
         let id = self.sessions[at].record.session.id.clone();
         if let Some(c) = &self.config.claude_config {
             command.env("CLAUDE_CONFIG_DIR", c);
@@ -2194,6 +2219,7 @@ impl Inner {
         let r = &mut self.sessions[at];
         r.number = number;
         r.process = Some(process);
+        r.spent = spent;
         r.record.running.begin(resume, now() / 1000);
         r.outdated = false;
         r.unsettled.clear();
@@ -2944,7 +2970,15 @@ impl Inner {
     fn turn_ended(&mut self, at: usize, v: &Value) {
         let how = v["terminal_reason"].as_str().or(v["subtype"].as_str());
         self.note(at, &format!("turn ended, {}", how.unwrap_or("unknown")));
-        self.sessions[at].record.figures.count(|c| c.turns += 1);
+        let r = &mut self.sessions[at];
+        // Claude Code gives what the conversation has cost so far, and not what the turn did.
+        let spent = millionths(&v["total_cost_usd"]).or(r.spent);
+        let before = std::mem::replace(&mut r.spent, spent);
+        let cost = spent.zip(before).map_or(0, |(s, b)| s.saturating_sub(b));
+        r.record.figures.count(|c| {
+            c.turns += 1;
+            c.cost += cost;
+        });
         let aborted = how.is_some_and(|h| h.starts_with("aborted"));
         // Messages that came during the turn and get one of their own.
         let queued = v["queued_turn_count"].as_u64().unwrap_or(0) as usize;
@@ -3042,6 +3076,7 @@ impl Run {
             quiet_since: Instant::now(),
             unsettled: vec![],
             number: 0,
+            spent: None,
             waiting: vec![],
             cut_off: false,
             urgent: false,
@@ -3058,6 +3093,7 @@ impl Run {
         let running = &self.record.running;
         Session {
             under_way: running.awake && !running.is_empty(),
+            used: self.record.figures.used(),
             ..self.record.session.clone()
         }
     }

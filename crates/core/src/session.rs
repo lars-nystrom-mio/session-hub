@@ -9,6 +9,7 @@ use crate::question::Question;
 use crate::settings::{Settings, Told};
 use crate::slack::Going;
 use crate::steps::Step;
+use crate::used::Used;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -109,6 +110,10 @@ pub struct Session {
     /// process knows, so it is told to windows and not kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub under_way: bool,
+    /// How much it has used, without the sessions that it has started. The hub adds it up from the record's figures, so
+    /// it is told to windows and not kept.
+    #[serde(default, skip_serializing_if = "Used::is_nothing")]
+    pub used: Used,
     /// The last thing it reported to its orchestrator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<Reported>,
@@ -242,6 +247,9 @@ pub struct Archived {
     pub at: u64,
     /// How many it had.
     pub sessions: usize,
+    /// By all of them together.
+    #[serde(default, skip_serializing_if = "Used::is_nothing")]
+    pub used: Used,
     /// How large the file is.
     pub bytes: u64,
     /// It is being packed or brought back.

@@ -86,6 +86,15 @@ A version is a hash of the text, and `instructions/<version>.json` has the text.
 
 A session can say in a report what made its work harder. That is text, so it is only in `hindered.jsonl`, with the version and the session's id. It isn't in the log, the record, the summary or what the orchestrator gets.
 
+## How much was used
+
+`cost` in those counts is what each day's turns would have cost at the API's prices, in millionths of a dollar. The window adds it up: for an orchestrator with its sessions under its name, and for all sessions today at the bottom of the list. An archive keeps its own sum, so that what was archived today counts too.
+
+Claude Code says at the end of each turn what the whole conversation has cost, and not what the turn did, so the hub counts the difference. When a process ends by itself it writes the total to the transcript, as a `cost-state` line, and the next one goes on from the last such line. One that was killed wrote none, so the next goes on from an older total, or from 0. That is why the hub reads that line each time it resumes a conversation, and doesn't go by the last total that it heard. What was used in a terminal is the difference between the lines before and after.
+
+- A turn counts for the day that it ends on, in the PC's time zone, and what was used in a terminal for the day that the session comes back.
+- Use from before the hub counted it isn't in the sums, and neither is a turn that was cut off before its end.
+
 ## Slack
 
 Off until the person turns it on in the settings. The hub then writes to them in Slack when something has waited for half a minute, either only that it does, or what it is with buttons to answer. The text above the buttons, which a phone shows when it is locked, never says what it is about.

@@ -368,6 +368,7 @@ mod tests {
                 actual: None,
                 state: State::Working,
                 under_way: false,
+                used: Default::default(),
                 reported: None,
                 pull: None,
                 plan: None,
