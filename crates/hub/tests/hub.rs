@@ -1768,6 +1768,40 @@ fn work_that_never_finishes_is_not_tried_for_ever() {
 }
 
 #[test]
+fn what_waited_when_the_hub_gave_up_goes_along_with_the_next_message() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    send(&hub, &id, "slow").unwrap();
+    window.until("writing", |w| !w.live.is_empty());
+    send(&hub, &id, "go ahead").unwrap();
+    let mut files = files_of(&folder, &id);
+    let mut record: serde_json::Value = serde_json::from_str(&files[0].1).unwrap();
+    record["resumed"] = 3.into();
+    files[0].1 = record.to_string();
+    kill(&hub, &files);
+
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until("given up", |w| {
+        w.items.last().is_some_and(|i| i.kind == Kind::Error)
+    });
+    // The process is there before the message, since the person looked at the commands.
+    hub.ask(Request::Wake {
+        session: id.clone(),
+    })
+    .unwrap();
+    send(&hub, &id, "hello").unwrap();
+    window.until("answered", |w| {
+        w.state == State::Idle && w.last().text.ends_with("hello")
+    });
+    quit(&hub);
+    let given = given(&folder, &id);
+    assert_eq!(given.iter().filter(|g| g.contains("go ahead")).count(), 1);
+}
+
+#[test]
 #[ignore = "run by sessions_end_when_the_hub_is_killed"]
 fn a_hub_to_kill() {
     let Some(path) = std::env::var_os("HUB_TO_KILL_IN") else {

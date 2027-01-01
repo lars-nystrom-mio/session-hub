@@ -338,6 +338,9 @@ struct Run {
     follows: bool,
     /// A turn has begun and not ended.
     at_work: bool,
+    /// The process hasn't been given anything yet, also when it was started only for its commands. Says whether Claude
+    /// has the conversation from before.
+    untouched: Option<bool>,
     /// The last hub ended in the middle of a turn, and the next process goes on with it.
     cut_off: bool,
     /// Starts whatever the limit says: the person wrote to it, or it is an orchestrator.
@@ -604,8 +607,8 @@ impl Inner {
             });
             return Ok(());
         }
-        let known = self.launch(at)?;
-        self.hand_over(at, Some(known));
+        self.launch(at)?;
+        self.hand_over(at);
         Ok(())
     }
 
@@ -1082,10 +1085,10 @@ impl Inner {
         }
     }
 
-    /// Give a process everything that waits for it. `known` is for one that was just started, and says whether
-    /// Claude has the conversation from before.
-    fn hand_over(&mut self, at: usize, known: Option<bool>) {
+    /// Give a process everything that waits for it.
+    fn hand_over(&mut self, at: usize) {
         let r = &mut self.sessions[at];
+        let known = r.untouched.take();
         r.urgent = false;
         let waiting = std::mem::take(&mut r.waiting);
         let cut_off = std::mem::take(&mut r.cut_off);
@@ -1420,12 +1423,13 @@ impl Inner {
         let r = &mut self.sessions[at];
         let running = r.process.as_ref().is_some_and(|p| !p.is_stopping());
         r.urgent |= !running && (kind == Kind::User || !r.is_child());
-        let known =
+        let launched =
             if !running && r.urgent && r.process.is_none() && !r.git && !self.needs_worktree(at) {
                 // At once, so that the person hears of it if it can't be done.
-                Some(self.launch(at)?)
+                self.launch(at)?;
+                true
             } else {
-                None
+                false
             };
         let record = &mut self.sessions[at].record;
         record.in_turn = true;
@@ -1446,8 +1450,8 @@ impl Inner {
             ..Item::new(kind, "", said.text)
         };
         self.add(at, vec![item]);
-        if running || known.is_some() {
-            self.hand_over(at, known);
+        if running || launched {
+            self.hand_over(at);
         } else {
             self.set_state(at, State::Queued);
         }
@@ -2436,8 +2440,8 @@ impl Inner {
         text
     }
 
-    /// Start a process. True when Claude has the conversation from before.
-    fn launch(&mut self, at: usize) -> Answer<bool> {
+    /// Start a process.
+    fn launch(&mut self, at: usize) -> Answer<()> {
         let started = self.try_to_launch(at);
         if started.is_err() {
             self.had_an_error(at);
@@ -2450,7 +2454,7 @@ impl Inner {
         self.save(at);
     }
 
-    fn try_to_launch(&mut self, at: usize) -> Answer<bool> {
+    fn try_to_launch(&mut self, at: usize) -> Answer<()> {
         let (mut command, resume) = self.with_launch(at, |l| (l.command(), l.resume))?;
         self.recall(at, resume);
         // The process counts on from here. What one that was killed had used since isn't part of it.
@@ -2480,6 +2484,7 @@ impl Inner {
         r.spent = spent;
         r.record.running.begin(resume, now() / 1000);
         (r.follows, r.at_work) = (false, false);
+        r.untouched = Some(resume);
         r.outdated = false;
         r.unsettled.clear();
         let mut request = json!({"subtype":"initialize"});
@@ -2488,7 +2493,7 @@ impl Inner {
                 json!({"SessionStart":[{"matcher":"compact","hookCallbackIds":[COMPACTED]}]});
         }
         r.write(&json!({"type":"control_request","request_id":INIT,"request":request}));
-        Ok(resume)
+        Ok(())
     }
 
     fn ended(&mut self, at: usize, why: &str) {
@@ -3273,20 +3278,18 @@ impl Inner {
         let aborted = how.is_some_and(|h| h.starts_with("aborted"));
         let r = &mut self.sessions[at];
         r.at_work = false;
-        if r.follows {
-            let given = v["user_message_uuids"].as_array();
-            let given: Vec<&str> = given
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            r.record.unanswered.retain(|u| !given.contains(&&*u.id));
-        } else if !self.quitting {
-            // Those that wait for the next process haven't been seen by this one.
-            let answered = r.record.unanswered.len().saturating_sub(r.waiting.len());
-            r.record.unanswered.drain(..answered);
-        }
+        // When the hub ends it cuts turns short, and the next one goes by the transcript.
         if !self.quitting {
+            if r.follows {
+                let given = v["user_message_uuids"].as_array();
+                let given = given.into_iter().flatten().filter_map(Value::as_str);
+                let given: Vec<&str> = given.collect();
+                r.record.unanswered.retain(|u| !given.contains(&&*u.id));
+            } else {
+                // Those that wait for the next process haven't been seen by this one.
+                let answered = r.record.unanswered.len().saturating_sub(r.waiting.len());
+                r.record.unanswered.drain(..answered);
+            }
             let record = &mut self.sessions[at].record;
             // Messages that came during the turn and get one of their own.
             record.in_turn = !record.unanswered.is_empty();
@@ -3325,12 +3328,11 @@ impl Inner {
     fn follow(&mut self, at: usize, v: &Value) {
         let r = &mut self.sessions[at];
         let state = v["state"].as_str().unwrap_or("");
-        r.at_work |= state == "started";
         let Some(id) = v["command_uuid"].as_str() else {
             return;
         };
         r.follows = true;
-        if matches!(state, "queued" | "started") {
+        if self.quitting || matches!(state, "queued" | "started") {
             return;
         }
         let before = r.record.unanswered.len();
@@ -3338,7 +3340,7 @@ impl Inner {
         if r.record.unanswered.len() == before {
             return;
         }
-        let over = r.record.unanswered.is_empty() && !r.at_work && !self.quitting;
+        let over = r.record.unanswered.is_empty() && !r.at_work;
         if over {
             r.record.in_turn = false;
         }
@@ -3421,6 +3423,7 @@ impl Run {
             waiting: vec![],
             follows: false,
             at_work: false,
+            untouched: None,
             cut_off: false,
             urgent: false,
             git: false,

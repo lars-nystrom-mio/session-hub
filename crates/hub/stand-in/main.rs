@@ -341,6 +341,7 @@ impl Claude {
             }
             self.tell("queued", id);
             if v["message"]["content"] == "withdrawn" {
+                self.tell("started", id);
                 return self.tell("cancelled", id);
             }
         }
