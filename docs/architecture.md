@@ -64,13 +64,12 @@ An orchestrator that is put away can be archived: it moves with its sessions, th
 
 `hub.log` names sessions by the start of their id. Their names are the person's words, and error output may quote the conversation.
 
-<<<<<<< HEAD
 ## Notifications on the desktop
 
 The window gives them, so there are none while it is closed. They come for what "Needs you" shows and for sessions that an error has stopped, when the window isn't in front. What begins within two seconds becomes one. Each wait is told of once, and what waited when the window opened isn't told of (`untold.rs` in core). The text says which session and what kind of thing it is, never what it says, since others may see the screen.
 
 On Windows they go through an icon by the clock (`notify.rs`), which Windows shows as banners. A click brings the window to the front. Windows 11 doesn't keep a missed one in its notification center, but "Needs you" has it.
-=======
+
 ## What sessions were told, and how it went
 
 A conversation keeps the wording of its instructions that it began with (`wording.rs`), also when the app is updated. A new one, or one begun again with `/clear`, gets the newest. What belongs to the session is filled in at each start: the folders, the notes, and the parts about a worktree and about earlier conversations. So these make no new version.
@@ -86,7 +85,6 @@ A version is a hash of the text, and `instructions/<version>.json` has the text.
 `figures.cmd` sums them up per version, for the last seven days or the period that is asked for. It reads the files itself, those in the archive too, so no hub has to run.
 
 A session can say in a report what made its work harder. That is text, so it is only in `hindered.jsonl`, with the version and the session's id. It isn't in the log, the record, the summary or what the orchestrator gets.
->>>>>>> 4d61490 (Record which instructions a session ran with, and how the work went)
 
 ## Slack
 
