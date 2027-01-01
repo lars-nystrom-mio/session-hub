@@ -15,6 +15,7 @@
 //! | `fail` | a turn that the API refused |
 //! | `beyond` | the plan is used up, and it goes on at extra cost |
 //! | `dear` | a turn that costs much more than the others |
+//! | `late` | costs a dollar more after the turn has ended |
 //! | `die` | ends in the middle of the turn, with something on stderr |
 //! | `call` | uses one of the hub's tools: `call report {"kind":"DONE",…}` |
 //! | `/compact` | replaces what was said with a summary |
@@ -309,6 +310,12 @@ impl Claude {
                     "<local-command-stdout>Compacted </local-command-stdout>"
                 ));
                 return self.result(json!({"subtype":"success","is_error":false,"result":"","local_command":"compact"}));
+            }
+            "late" => {
+                let said = self.say_all("The rest runs on.");
+                self.result(json!({"subtype":"success","is_error":false,"result":"Done.","terminal_reason":"completed"}));
+                self.cost += 1.0;
+                return drop(said);
             }
             "die" => {
                 self.stream("I was about to");

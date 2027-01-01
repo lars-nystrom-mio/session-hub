@@ -2238,6 +2238,15 @@ impl Inner {
         r.live.clear();
         r.record.session.needs.clear();
         r.record.figures.called_off(&r.record.session);
+        // What ran on in the background after the last turn is only in what it wrote as it ended.
+        let wrote = self.cost_in(at, u64::MAX);
+        let r = &mut self.sessions[at];
+        let late = wrote
+            .zip(r.spent.take())
+            .map_or(0, |(w, s)| w.saturating_sub(s));
+        if late > 0 {
+            r.record.figures.count(|c| c.cost += late);
+        }
         // Something was said to it while it was ending.
         let more = !r.waiting.is_empty();
         if !self.quitting {

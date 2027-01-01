@@ -317,13 +317,21 @@ fn what_was_used_is_counted_once() {
     t.send(&t.id, "hello");
     assert_eq!(cost(&t.own(turns(5))), 203);
 
+    // What is used after a turn is known when the process has ended.
+    t.send(&t.id, "late");
+    assert_eq!(cost(&t.own(turns(6))), 204);
+    put_away(&t);
+    assert_eq!(cost(&t.own(|_| true)), 304);
+    t.send(&t.id, "hello");
+    assert_eq!(cost(&t.own(turns(7))), 305);
+
     // A new conversation begins from nothing.
     t.send(&t.id, "/clear");
-    t.own(turns(6));
+    t.own(turns(8));
     let (session, go) = (t.id.clone(), true);
     t.hub.ask(Request::Afresh { session, go }).unwrap();
     t.send(&t.id, "dear");
-    assert_eq!(cost(&t.own(turns(7))), 304);
+    assert_eq!(cost(&t.own(turns(9))), 406);
     t.quit();
 }
 

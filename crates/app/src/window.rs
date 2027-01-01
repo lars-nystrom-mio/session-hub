@@ -550,8 +550,9 @@ impl Window {
     fn show_used(&self) {
         let app = self.app.unwrap();
         let all = self.entries.iter().map(|e| &e.session.used);
-        let used: Used = all.chain(self.archived.iter().map(|a| &a.used)).collect();
-        let today = worth(used.on(&today()));
+        let all = all.chain(self.archived.iter().map(|a| &a.used));
+        let day = today();
+        let today = worth(all.map(|u| u.on(&day)).sum());
         if today.is_empty() {
             self.midnight.stop();
         } else {
@@ -561,10 +562,11 @@ impl Window {
         }
         app.set_used_today(match today.as_str() {
             "" => "".into(),
-            _ => format!("Today: {today}").into(),
+            _ => format!("Today: use {today}").into(),
         });
         if let Some(at) = self.find(&self.selected) {
-            let parts = [about(&self.entries[at].session), used_by(&self.entries, at)];
+            // First, since the names of many repositories don't fit.
+            let parts = [used_by(&self.entries, at), about(&self.entries[at].session)];
             let parts = parts.into_iter().filter(|p| !p.is_empty());
             app.set_about(parts.collect::<Vec<_>>().join(" · ").into());
         }
@@ -1877,7 +1879,10 @@ fn used_by(all: &[Entry], at: usize) -> String {
     }
     let own = |o: &&Entry| o.session.id == s.id || o.session.parent.as_ref() == Some(&s.id);
     let used: Used = all.iter().filter(own).map(|e| &e.session.used).collect();
-    worth(used.total)
+    match worth(used.total) {
+        none if none.is_empty() => none,
+        worth => format!("Use {worth}"),
+    }
 }
 
 /// In words that don't make it look like a bill, since sessions run on a subscription. Nothing for nothing.
@@ -1886,8 +1891,8 @@ fn worth(millionths: u64) -> String {
     let (dollars, cents) = (cents / 100, cents % 100);
     match millionths {
         0 => String::new(),
-        1..5_000 => "use worth less than $0.01 at API prices".into(),
-        _ => format!("use worth ${dollars}.{cents:02} at API prices"),
+        1..5_000 => "worth less than $0.01 at API prices".into(),
+        _ => format!("worth ${dollars}.{cents:02} at API prices"),
     }
 }
 
@@ -2320,9 +2325,9 @@ mod tests {
     #[test]
     fn an_orchestrator_has_used_what_its_sessions_have() {
         assert_eq!(worth(0), "");
-        assert_eq!(worth(4_999), "use worth less than $0.01 at API prices");
-        assert_eq!(worth(5_000), "use worth $0.01 at API prices");
-        assert_eq!(worth(12_995_000), "use worth $13.00 at API prices");
+        assert_eq!(worth(4_999), "worth less than $0.01 at API prices");
+        assert_eq!(worth(5_000), "worth $0.01 at API prices");
+        assert_eq!(worth(12_995_000), "worth $13.00 at API prices");
         let mut all = entries();
         for (e, n) in all.iter_mut().zip(1..) {
             e.session.used = Used {
@@ -2331,7 +2336,7 @@ mod tests {
             };
         }
         // `checkout` is the first, and its four sessions come after it.
-        assert_eq!(used_by(&all, 0), "use worth $15.00 at API prices");
+        assert_eq!(used_by(&all, 0), "Use worth $15.00 at API prices");
         assert_eq!(used_by(&all, 1), "");
     }
 

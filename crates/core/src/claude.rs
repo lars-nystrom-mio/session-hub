@@ -67,29 +67,51 @@ pub fn messages_given(transcript: &Path) -> std::io::Result<Vec<String>> {
 /// writes it when a process ends by itself, and the next process counts on from the last that was written.
 pub fn cost_in(transcript: &Path, length: u64) -> std::io::Result<u64> {
     let mut file = std::fs::File::open(transcript)?;
-    let length = length.min(file.metadata()?.len());
-    let mut piece = 64 * 1024;
-    loop {
-        // It is near the end, unless later processes were killed.
-        let from = length.saturating_sub(piece);
+    let mut left = length.min(file.metadata()?.len());
+    let last = left.saturating_sub(MOST);
+    // The end of a line that begins in an earlier piece.
+    let mut rest = vec![];
+    while left > last {
+        let from = left.saturating_sub(PIECE);
         file.seek(SeekFrom::Start(from))?;
-        let mut end = vec![];
-        (&mut file).take(length - from).read_to_end(&mut end)?;
-        // The first line may be half of one, which isn't readable.
-        let found = end.split(|b| *b == b'\n').rev().find_map(|l| {
-            // Most lines are something else, and reading them takes longer.
-            if !l.windows(12).any(|w| w == b"\"cost-state\"") {
-                return None;
-            }
-            let v: Value = serde_json::from_slice(l).ok()?;
-            let is = v["type"] == "cost-state";
-            millionths(&v["totalCostUSD"]).filter(|_| is)
-        });
-        if found.is_some() || from == 0 {
-            return Ok(found.unwrap_or(0));
+        let mut piece = vec![];
+        (&mut file).take(left - from).read_to_end(&mut piece)?;
+        piece.append(&mut rest);
+        let begins = match piece.iter().position(|b| *b == b'\n') {
+            _ if from == 0 => 0,
+            Some(at) => at + 1,
+            // Much longer than what is looked for, and without its end it can't be taken for it.
+            None => piece.len(),
+        };
+        let found = piece[begins..].split(|b| *b == b'\n').rev().find_map(cost);
+        if let Some(found) = found {
+            return Ok(found);
         }
-        piece *= 4;
+        if begins < piece.len() {
+            piece.truncate(begins);
+            rest = piece;
+        }
+        left = from;
     }
+    match left {
+        0 => Ok(0),
+        _ => Err(std::io::Error::other("the cost isn't near the end")),
+    }
+}
+
+/// How much of a transcript is read at a time, and at most. It is near the end, unless later processes were killed.
+const PIECE: u64 = 256 * 1024;
+const MOST: u64 = 64 * 1024 * 1024;
+
+fn cost(line: &[u8]) -> Option<u64> {
+    // Most lines are something else, and reading them takes longer.
+    let short = line.len() < 64 * 1024;
+    if !short || !line.windows(12).any(|w| w == b"\"cost-state\"") {
+        return None;
+    }
+    let v: Value = serde_json::from_slice(line).ok()?;
+    let is = v["type"] == "cost-state";
+    millionths(&v["totalCostUSD"]).filter(|_| is)
 }
 
 #[cfg(test)]
@@ -114,6 +136,16 @@ mod tests {
         assert_eq!(cost_in(&file, u64::MAX).unwrap(), 750_000);
         assert_eq!(cost_in(&file, first.len() as u64).unwrap(), 500_000);
         assert_eq!(cost_in(&file, 0).unwrap(), 0);
+        // Wherever the pieces meet.
+        for n in PIECE as usize - 90..PIECE as usize + 10 {
+            let after = format!("\n{}", "x".repeat(n));
+            std::fs::write(&file, format!("{first}{}{after}", cost("0.75"))).unwrap();
+            assert_eq!(cost_in(&file, u64::MAX).unwrap(), 750_000, "{n}");
+        }
+        // A line that takes several pieces.
+        let long = "x".repeat(3 * PIECE as usize);
+        std::fs::write(&file, [&first, &long, "\n", said].concat()).unwrap();
+        assert_eq!(cost_in(&file, u64::MAX).unwrap(), 500_000);
         std::fs::remove_file(file).unwrap();
     }
 
