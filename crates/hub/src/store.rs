@@ -5,6 +5,7 @@ use crate::timers::Running;
 use crate::worktree::Worktree;
 use hub_core::commands::Command;
 use hub_core::conversation::{Item, Kind, is_claude_codes};
+use hub_core::figures::Figures;
 use hub_core::session::Session;
 use hub_core::settings::Settings;
 use serde::{Deserialize, Serialize};
@@ -111,6 +112,9 @@ pub struct Record {
     /// What it has under way between turns.
     #[serde(default)]
     pub running: Running,
+    /// What it was told, and how the work went.
+    #[serde(default)]
+    pub figures: Figures,
 }
 
 impl Record {
@@ -281,7 +285,7 @@ impl Store {
 }
 
 /// In one step, so that a crash leaves either the old file or the new one.
-fn replace(path: &Path, what: &impl Serialize) -> io::Result<()> {
+pub fn replace(path: &Path, what: &impl Serialize) -> io::Result<()> {
     let new = path.with_extension("new");
     let mut f = File::create(&new)?;
     f.write_all(&serde_json::to_vec_pretty(what)?)?;
@@ -291,10 +295,13 @@ fn replace(path: &Path, what: &impl Serialize) -> io::Result<()> {
 }
 
 pub fn read(path: &Path, id: &str) -> Result<Record, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    read_from(&std::fs::read(path).map_err(|e| e.to_string())?, id)
+}
+
+pub fn read_from(bytes: &[u8], id: &str) -> Result<Record, String> {
     // The place in the file is enough. The value could be the person's words.
     let bad = |e: serde_json::Error| format!("not readable at line {}", e.line());
-    let v: Value = serde_json::from_slice(&bytes).map_err(bad)?;
+    let v: Value = serde_json::from_slice(bytes).map_err(bad)?;
     match v["version"].as_u64() {
         Some(n) if n == u64::from(VERSION) => {}
         Some(n) if n > u64::from(VERSION) => {
@@ -396,6 +403,7 @@ mod tests {
             gate_from: 0,
             unheard: vec![],
             running: Running::default(),
+            figures: Figures::default(),
         }
     }
 
@@ -476,6 +484,15 @@ mod tests {
         s.append(id, &[said("three")]).unwrap();
         assert_eq!(s.conversation(id), [said("one"), said("three")]);
         std::fs::remove_dir_all(s.sessions).unwrap();
+    }
+
+    #[test]
+    fn a_record_from_before_the_figures_opens() {
+        let whole = record(1);
+        let mut old = serde_json::to_value(&whole).unwrap();
+        old.as_object_mut().unwrap().remove("figures").unwrap();
+        let old = serde_json::to_vec(&old).unwrap();
+        assert_eq!(read_from(&old, &whole.session.id), Ok(whole));
     }
 
     #[test]

@@ -3,22 +3,25 @@
 //! Requests from windows, lines from Claude Code and the ends of processes all arrive in the same queue, so nothing
 //! is shared and nothing polls. Whatever takes time, such as waiting for a process to end, happens on other threads.
 use crate::archive::Archive;
+use crate::figures::note_hindrance;
 use crate::launch::Launch;
 use crate::log::Log;
 use crate::process::{Output, Process};
 use crate::pulls::{Asker, pause};
-use crate::roles::{MARK, TIDY, after_compact, for_the_person, instructions};
+use crate::roles::{MARK, TIDY, after_compact, along_the_way, for_the_person, wording};
 use crate::slack;
 use crate::store::{KINDS, Message as Said, Record, Report, Store, VERSION};
 use crate::terminal::is_open;
 use crate::timers::Running;
 use crate::tools::{Call, Desk, Tools, settings};
+use crate::wording::{Versions, version_of};
 use crate::worktree::{Worktree, make, name_for, remove_if_merged};
 use base64::prelude::*;
 use hub_core::account::{Account, api_key};
 use hub_core::claude::{claude_path, messages_given, projects_dir, transcript_in};
-use hub_core::commands::{Command, commands_of, is_clear};
+use hub_core::commands::{Command, commands_of, is_clear, is_for_the_terminal};
 use hub_core::conversation::{CUT_OFF, Item, Kind, LOST, items_of, read_transcript};
+use hub_core::figures::{Figures, Refusal, UNKNOWN};
 use hub_core::notes::{self, as_text};
 use hub_core::passed;
 use hub_core::pictures;
@@ -109,6 +112,13 @@ const USAGE_AGE: Duration = Duration::from_secs(5 * 60);
 /// What went wrong, in words for the person.
 type Answer<T> = Result<T, String>;
 
+/// Why a session can't start: what is counted, and what its orchestrator is told.
+struct No(Refusal, String);
+
+fn refuse<T>(why: Refusal, text: impl Into<String>) -> Result<T, No> {
+    Err(No(why, text.into()))
+}
+
 enum Message {
     Ask(Request, Sender<Outcome>),
     /// How it goes with Slack.
@@ -182,6 +192,7 @@ impl Hub {
         let mut inner = Inner {
             log: Log::open(&config.data),
             store: Store::new(&config.data),
+            versions: Versions::new(&config.data),
             archive: Archive::new(&config.data),
             archived: vec![],
             packing: vec![],
@@ -247,6 +258,8 @@ struct Inner {
     going: Going,
     log: Log,
     store: Store,
+    /// Of what sessions are told.
+    versions: Versions,
     archive: Archive,
     /// What is told of it. The files themselves are only opened when the hub starts and when one is brought back.
     archived: Vec<Archived>,
@@ -594,6 +607,7 @@ impl Inner {
             Err(e) => {
                 self.note(at, "got no worktree");
                 if self.sessions[at].record.session.state == State::Queued {
+                    self.had_an_error(at);
                     self.could_not_start(at, &e);
                 }
             }
@@ -738,7 +752,9 @@ impl Inner {
                 }
                 self.send(at, Kind::User, Said { text, pictures })?;
                 if self.sessions[at].is_child() {
-                    self.sessions[at].record.direct.push(direct);
+                    let record = &mut self.sessions[at].record;
+                    record.direct.push(direct);
+                    record.figures.count(|c| c.direct += 1);
                     self.save(at);
                 }
                 self.pass_on_reports(at);
@@ -907,6 +923,8 @@ impl Inner {
     }
 
     fn save(&mut self, at: usize) {
+        let record = &mut self.sessions[at].record;
+        record.figures.follow(&record.session, now());
         if let Err(e) = self.store.save(&self.sessions[at].record) {
             self.note(at, &format!("could not be saved: {e}"));
         }
@@ -949,6 +967,7 @@ impl Inner {
             record.session.state = State::Stopped;
         }
         bring_up_to_date(&mut record);
+        record.figures.called_off(&record.session);
         // An earlier hub didn't write it down.
         record.gate_from = record.gate_from.max(record.transcript_length);
         let id = &record.session.id;
@@ -1201,6 +1220,7 @@ impl Inner {
             gate_from: 0,
             unheard: vec![],
             running: Running::default(),
+            figures: Figures::default(),
         };
         let saved = self.store.save(&record);
         saved.map_err(|e| format!("The session could not be saved: {e}"))?;
@@ -1511,7 +1531,7 @@ impl Inner {
     }
 
     /// Why a delivery can't start for an item yet, in words for the orchestrator.
-    fn may_start(&self, me: usize, plan: &Plan, item: &plan::Item) -> Answer<()> {
+    fn may_start(&self, me: usize, plan: &Plan, item: &plan::Item) -> Result<(), No> {
         let key = item.key();
         let on = |key: &str| {
             let mut all = self.sessions.iter().rev().filter(|r| {
@@ -1525,11 +1545,14 @@ impl Inner {
         // One that an error has stopped may be beyond help.
         let failed = |r: &Run| r.last == Some(Kind::Error);
         if let Some(r) = on(&key).filter(|r| r.record.session.can_go_on() && !failed(r)) {
-            return Err(format!(
-                "Session {} already works on {key}. Write to it with message_session. If this is other work, leave \
+            return refuse(
+                Refusal::Taken,
+                format!(
+                    "Session {} already works on {key}. Write to it with message_session. If this is other work, leave \
                  item out and give it a name that doesn't begin with the item's.",
-                r.record.session.name
-            ));
+                    r.record.session.name
+                ),
+            );
         }
         let why = |key: &&str| {
             let Some(s) = on(key).map(|r| &r.record.session) else {
@@ -1548,11 +1571,14 @@ impl Inner {
             return Ok(());
         }
         let left: Vec<_> = left.iter().map(why).collect();
-        Err(format!(
-            "{key} waits for {}. You will hear when nothing is left. If the person has decided not to wait, or it was \
+        refuse(
+            Refusal::Order,
+            format!(
+                "{key} waits for {}. You will hear when nothing is left. If the person has decided not to wait, or it was \
              done outside the app, change the item's after in the plan first.",
-            left.join(", and for ")
-        ))
+                left.join(", and for ")
+            ),
+        )
     }
 
     /// The items in orchestrator `me`'s plan that waited for session `at` and can start now.
@@ -2041,6 +2067,13 @@ impl Inner {
         }
         self.note(at, "is back from a terminal");
         if !new.is_empty() {
+            if self.sessions[at].is_child() {
+                let r = &mut self.sessions[at];
+                let said =
+                    |i: &&Item| i.kind == Kind::User && !is_for_the_terminal(&i.text, &r.commands);
+                let theirs = new.iter().filter(said).count() as u32;
+                r.record.figures.count(|c| c.direct += theirs);
+            }
             self.add(at, vec![Item::new(Kind::Note, "", "In a terminal")]);
             self.add(at, new);
         }
@@ -2058,7 +2091,7 @@ impl Inner {
     }
 
     /// Write the files that a session starts with, and give what it is started from.
-    fn with_launch<T>(&self, at: usize, then: impl FnOnce(Launch) -> T) -> Answer<T> {
+    fn with_launch<T>(&mut self, at: usize, then: impl FnOnce(Launch) -> T) -> Answer<T> {
         let r = &self.sessions[at];
         if !r.record.session.folder.is_dir() {
             return Err(format!(
@@ -2067,21 +2100,21 @@ impl Inner {
             ));
         }
         let claude = self.claude()?;
+        let resume = transcript_in(&self.projects(), r.record.conversation()).is_some();
+        let told = self.instructions(at, resume);
+        let r = &self.sessions[at];
         let (id, conversation) = (&r.record.session.id, r.record.conversation());
         let settings = settings(self.tools.port, &r.token);
         let own = self.store.folder_of(id);
         let (role_file, mcp_file) = (own.join("role.txt"), own.join("mcp.json"));
-        std::fs::write(
-            &role_file,
-            instructions(&r.record.session, r.record.worktree.is_some()),
-        )
-        .and_then(|()| std::fs::write(&mcp_file, settings.to_string()))
-        .map_err(|e| format!("The session's files could not be written: {e}"))?;
+        std::fs::write(&role_file, told)
+            .and_then(|()| std::fs::write(&mcp_file, settings.to_string()))
+            .map_err(|e| format!("The session's files could not be written: {e}"))?;
 
         Ok(then(Launch {
             claude: &claude,
             session: conversation.parse().map_err(|_| "Its record is damaged.")?,
-            resume: transcript_in(&self.projects(), conversation).is_some(),
+            resume,
             name: &r.record.session.name,
             folder: &r.record.session.folder,
             more_folders: &r.record.session.repos,
@@ -2092,8 +2125,55 @@ impl Inner {
         }))
     }
 
+    /// What a session is told when its process starts. A conversation that Claude has from before keeps the wording that
+    /// it began with. What belongs to the session, such as its folders, is always as it is now.
+    fn instructions(&mut self, at: usize, resume: bool) -> String {
+        let record = &self.sessions[at].record;
+        let (role, figures) = (record.session.role, &record.figures);
+        let kept = resume.then(|| self.versions.wording(&figures.wording));
+        let (text, file, version) = match kept.flatten() {
+            Some(w) => (w, figures.wording.clone(), figures.now.instructions.clone()),
+            None => {
+                let new = wording(role);
+                // Without the file the conversation gets the newest again the next time, and counts as unknown.
+                let file = self.versions.keep(&new).unwrap_or_default();
+                let version = if resume {
+                    UNKNOWN.into()
+                } else {
+                    version_of(&new)
+                };
+                (new, file, version)
+            }
+        };
+        let along = along_the_way(role);
+        let _ = self.versions.keep(&along);
+        let parent = record.session.parent.as_ref();
+        let parent = parent.and_then(|p| self.find(p).ok());
+        let under = parent.map(|p| self.sessions[p].record.figures.now.told());
+        let record = &mut self.sessions[at].record;
+        record.figures.wording = file;
+        let under = under.unwrap_or_default();
+        record.figures.starts(&version, &version_of(&along), &under);
+        let text = text.for_session(&record.session, record.worktree.is_some());
+        self.save(at);
+        text
+    }
+
     /// Start a process. True when Claude has the conversation from before.
     fn launch(&mut self, at: usize) -> Answer<bool> {
+        let started = self.try_to_launch(at);
+        if started.is_err() {
+            self.had_an_error(at);
+        }
+        started
+    }
+
+    fn had_an_error(&mut self, at: usize) {
+        self.sessions[at].record.figures.count(|c| c.errors += 1);
+        self.save(at);
+    }
+
+    fn try_to_launch(&mut self, at: usize) -> Answer<bool> {
         let (mut command, resume) = self.with_launch(at, |l| (l.command(), l.resume))?;
         let id = self.sessions[at].record.session.id.clone();
         if let Some(c) = &self.config.claude_config {
@@ -2131,6 +2211,7 @@ impl Inner {
         let asked_to = r.process.take().is_some_and(|p| p.is_stopping());
         r.live.clear();
         r.record.session.needs.clear();
+        r.record.figures.called_off(&r.record.session);
         // Something was said to it while it was ending.
         let more = !r.waiting.is_empty();
         if !self.quitting {
@@ -2149,6 +2230,7 @@ impl Inner {
             self.sessions[at].record.unanswered.clear();
             self.save(at);
             self.add(at, vec![Item::new(Kind::Error, "Claude stopped", why)]);
+            self.had_an_error(at);
             self.tell_parent(at, "stopped unexpectedly");
         }
         if to_terminal && !self.quitting {
@@ -2185,6 +2267,12 @@ impl Inner {
             "system" if v["subtype"] == "init" => {
                 self.check_tools(at, v);
                 self.runs_with(at, v);
+                let record = &mut self.sessions[at].record;
+                let claude = v["claude_code_version"].as_str().unwrap_or(UNKNOWN);
+                let model = v["model"].as_str().unwrap_or(UNKNOWN);
+                if record.figures.runs(claude, model) {
+                    self.save(at);
+                }
                 self.sessions[at].record.in_turn = true;
                 self.set_state(at, State::Working);
             }
@@ -2218,11 +2306,13 @@ impl Inner {
             }
             "control_request" => self.request(at, v),
             "control_cancel_request" => {
-                let needs = &mut self.sessions[at].record.session.needs;
+                let record = &mut self.sessions[at].record;
+                let needs = &mut record.session.needs;
                 needs.retain(|n| v["request_id"] != n.id.as_str());
                 if needs.is_empty() {
-                    self.sessions[at].record.session.state = State::Working;
+                    record.session.state = State::Working;
                 }
+                record.figures.called_off(&record.session);
                 self.changed(at);
             }
             "rate_limit_event" => self.learn_account(|a| a.told(&v["rate_limit_info"])),
@@ -2374,12 +2464,11 @@ impl Inner {
                 Ok("The person sees the list.".into())
             }
             (Role::Orchestrator, "start_session") => {
-                let role = match arg("role") {
-                    "delivery" => Role::Delivery,
-                    "exploration" => Role::Exploration,
-                    _ => return Err("The role is delivery or exploration.".into()),
-                };
-                self.start_child(me, role, &call.input)
+                self.start_child(me, &call.input).map_err(|No(why, text)| {
+                    self.sessions[me].record.figures.refused(why);
+                    self.save(me);
+                    text
+                })
             }
             (Role::Orchestrator, "remember") => {
                 let at = now() / 1_000_000;
@@ -2439,9 +2528,25 @@ impl Inner {
                 Ok(format!("Sent{along}."))
             }
             (Role::Delivery | Role::Exploration, "report") => {
-                self.report(me, arg("kind"), arg("summary"), arg("details"))
+                let answer = self.report(me, arg("kind"), arg("summary"), arg("details"))?;
+                self.keep_hindrance(me, arg("hindered"));
+                Ok(answer)
             }
             _ => Err(format!("You have no tool named {}.", call.tool)),
+        }
+    }
+
+    /// Session `me` has said what made its work harder. That goes nowhere but into its own file.
+    fn keep_hindrance(&mut self, me: usize, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let Record {
+            session, figures, ..
+        } = &self.sessions[me].record;
+        let at = now() / 1_000_000;
+        if let Err(e) = note_hindrance(&self.config.data, &session.id, figures, at, text) {
+            self.note(me, &format!("had a note that could not be saved: {e}"));
         }
     }
 
@@ -2539,23 +2644,37 @@ impl Inner {
         })
     }
 
-    fn start_child(&mut self, me: usize, role: Role, input: &Value) -> Answer<String> {
+    fn start_child(&mut self, me: usize, input: &Value) -> Result<String, No> {
         let arg = |k: &str| input[k].as_str().unwrap_or("").trim();
+        let role = match arg("role") {
+            "delivery" => Role::Delivery,
+            "exploration" => Role::Exploration,
+            _ => return refuse(Refusal::Arguments, "The role is delivery or exploration."),
+        };
         let (name, brief, folder) = (arg("name"), arg("brief"), arg("folder"));
         let fits = |c: char| c.is_alphanumeric() || "-_.".contains(c);
         if !name.starts_with(char::is_alphanumeric)
             || name.chars().count() > 40
             || !name.chars().all(fits)
         {
-            return Err("Give a name of at most 40 letters, digits and hyphens that starts with a letter or digit.".into());
+            return refuse(
+                Refusal::Arguments,
+                "Give a name of at most 40 letters, digits and hyphens that starts with a letter or digit.",
+            );
         }
         if brief.is_empty() {
-            return Err("Give a brief. The session knows nothing else.".into());
+            return refuse(
+                Refusal::Arguments,
+                "Give a brief. The session knows nothing else.",
+            );
         }
         if self.child(me, name).is_ok() {
-            return Err(format!(
-                "You already have a session named {name}. Write to it with message_session."
-            ));
+            return refuse(
+                Refusal::Name,
+                format!(
+                    "You already have a session named {name}. Write to it with message_session."
+                ),
+            );
         }
         let mine = self.sessions[me].record.session.clone();
         let said = Some(arg("item")).filter(|i| !i.is_empty());
@@ -2567,65 +2686,81 @@ impl Inner {
         let item = said.or(named.as_deref());
         if let Some(plan) = plan {
             if plan.gate.is_some() && role == Role::Delivery {
-                return Err(
-                    "The plan waits for the person's go. No delivery can start before that.".into(),
+                return refuse(
+                    Refusal::Gate,
+                    "The plan waits for the person's go. No delivery can start before that.",
                 );
             }
             let found = item.map(|i| (i, plan.item(i)));
             if let Some((key, None)) = found {
-                return Err(format!(
-                    "There is no {key} in the plan. Write it as repo#id."
-                ));
+                return refuse(
+                    Refusal::Item,
+                    format!("There is no {key} in the plan. Write it as repo#id."),
+                );
             }
             if let Some((key, Some(i))) = found
                 && matches!(i.start, Start::Hold | Start::Skip)
             {
-                return Err(format!(
-                    "The plan says that {key} doesn't start. Change the plan first."
-                ));
+                return refuse(
+                    Refusal::Held,
+                    format!("The plan says that {key} doesn't start. Change the plan first."),
+                );
             }
             if let Some((_, Some(i))) = found.filter(|_| role == Role::Delivery) {
                 self.may_start(me, plan, i)?;
             }
         } else if item.is_some() {
-            return Err("You have no plan. Set one with the plan tool, or leave item out.".into());
+            return refuse(
+                Refusal::Item,
+                "You have no plan. Set one with the plan tool, or leave item out.",
+            );
         }
         let passed = match arg("quote") {
             "" => {
-                self.is_own(me, brief)?;
+                self.is_own(me, brief).map_err(|e| No(Refusal::Copied, e))?;
                 Said::default()
             }
-            quote => self.quoted(me, quote)?,
+            quote => self.quoted(me, quote).map_err(|e| No(Refusal::Quote, e))?,
         };
         let along = along(&passed.pictures);
         let folder = match folder {
             "" => mine.folder.clone(),
             f if PathBuf::from(f).is_absolute() => f.into(),
-            _ => return Err("Give the folder's full path.".into()),
+            _ => return refuse(Refusal::Arguments, "Give the folder's full path."),
         };
         let mut allowed = std::iter::once(&mine.folder).chain(&mine.repos);
         if !allowed.any(|a| is_inside(&folder, a)) {
-            return Err(format!(
-                "The person hasn't given you the folder {}. Ask them to add it.",
-                folder.display()
-            ));
+            return refuse(
+                Refusal::Folder,
+                format!(
+                    "The person hasn't given you the folder {}. Ask them to add it.",
+                    folder.display()
+                ),
+            );
         }
         let mut setup = mine.for_sessions.unwrap_or(mine.setup);
         if !arg("model").is_empty() {
             setup.model = arg("model").into();
         }
         if !arg("permission_mode").is_empty() {
-            let mode: Mode = serde_json::from_value(input["permission_mode"].clone())
-                .map_err(|_| "The permission mode is plan, manual, acceptEdits or auto.")?;
+            let mode: Mode =
+                serde_json::from_value(input["permission_mode"].clone()).or_else(|_| {
+                    refuse(
+                        Refusal::Arguments,
+                        "The permission mode is plan, manual, acceptEdits or auto.",
+                    )
+                })?;
             if mode > setup.mode {
                 let most = setup.mode.word();
-                return Err(format!(
-                    "The person allows your sessions at most the mode {most}."
-                ));
+                return refuse(
+                    Refusal::Mode,
+                    format!("The person allows your sessions at most the mode {most}."),
+                );
             }
             setup.mode = mode;
         }
-        let id = self.create(NewSession {
+        let other = |e| No(Refusal::Other, e);
+        let new = NewSession {
             name: name.into(),
             role,
             parent: Some(mine.id),
@@ -2633,12 +2768,14 @@ impl Inner {
             setup,
             for_sessions: None,
             brief: passed::unmarked(brief),
-        })?;
-        let at = self.find(&id)?;
+        };
+        let id = self.create(new).map_err(other)?;
+        let at = self.find(&id).map_err(other)?;
         let record = &mut self.sessions[at].record;
         record.session.item = item.map(Into::into);
         (record.passed, record.owes) = (passed, true);
-        self.send(at, Kind::Report, self.brief_for(at))?;
+        self.send(at, Kind::Report, self.brief_for(at))
+            .map_err(other)?;
         self.fill_slots();
         if self.sessions[at].can_start() {
             return Ok(format!(
@@ -2807,6 +2944,7 @@ impl Inner {
     fn turn_ended(&mut self, at: usize, v: &Value) {
         let how = v["terminal_reason"].as_str().or(v["subtype"].as_str());
         self.note(at, &format!("turn ended, {}", how.unwrap_or("unknown")));
+        self.sessions[at].record.figures.count(|c| c.turns += 1);
         let aborted = how.is_some_and(|h| h.starts_with("aborted"));
         // Messages that came during the turn and get one of their own.
         let queued = v["queued_turn_count"].as_u64().unwrap_or(0) as usize;
@@ -2835,6 +2973,7 @@ impl Inner {
             self.set_state(at, State::Idle);
         }
         if v["is_error"] == true && !aborted {
+            self.had_an_error(at);
             self.tell_parent(at, "had an error and has stopped working");
         } else if !aborted && !self.quitting {
             self.tell_if_silent(at);
@@ -2849,6 +2988,7 @@ impl Inner {
             return;
         }
         r.record.owes = false;
+        r.record.figures.count(|c| c.silent += 1);
         let items = self.store.conversation(&r.record.session.id);
         let said = items.iter().rev().find(|i| i.kind == Kind::Assistant);
         let said = said.map_or("", |i| i.text.as_str());

@@ -130,7 +130,7 @@ fn reply(q: &Value, role: Role, token: &str, desk: &impl Desk) -> Value {
     json!({"jsonrpc":"2.0","id":q["id"],"result":result})
 }
 
-fn tools_for(role: Role) -> Value {
+pub fn tools_for(role: Role) -> Value {
     let text = |about: &str| json!({"type":"string","description":about});
     let name = || text("The session's name");
     let quote = || {
@@ -159,10 +159,12 @@ fn tools_for(role: Role) -> Value {
             tool(
                 "report",
                 "Tell the orchestrator that started you how the work goes. It wakes the orchestrator.",
-                &[],
+                &["hindered"],
                 json!({"kind":{"type":"string","enum":KINDS},
                 "summary":text("One sentence"),
-                "details":text("What was done or found, how it was checked, links, and open questions")})
+                "details":text("What was done or found, how it was checked, links, and open questions"),
+                "hindered":text("What made the work harder than it should have been, in a sentence or two, such as \
+                                 something missing from the brief. Leave it out when nothing did.")})
             ),
             steps
         ]);
@@ -354,6 +356,9 @@ mod tests {
 
     #[test]
     fn what_can_be_left_out() {
+        let report = &tools_for(Role::Delivery)[0]["inputSchema"];
+        assert_eq!(report["required"], json!(["details", "kind", "summary"]));
+        assert!(report["properties"]["hindered"].is_object());
         let all = tools_for(Role::Orchestrator);
         let start = &all[0]["inputSchema"];
         assert_eq!(start["required"], json!(["brief", "name", "role"]));

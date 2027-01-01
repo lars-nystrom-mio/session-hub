@@ -2,6 +2,7 @@
 mod archive;
 pub mod client;
 mod command;
+pub mod figures;
 pub mod hub;
 mod job;
 pub mod launch;
@@ -16,4 +17,5 @@ pub mod store;
 pub mod terminal;
 mod timers;
 mod tools;
+mod wording;
 pub mod worktree;

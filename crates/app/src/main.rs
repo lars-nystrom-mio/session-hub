@@ -3,6 +3,8 @@
 //!
 //! - `session-hub hub` is the hub. The window starts it when none is running.
 //! - `session-hub quit` ends the hub, every session in it and the open windows. Work under way goes on when a hub starts again.
+//! - `session-hub figures [days | first day [last day]]` prints how the work went, per version of what sessions are told.
+//!   It is the last seven days unless something else is asked for. `figures.cmd` shows it in a terminal.
 //! - `session-hub --samples [name]` shows made-up conversations, for working on the window. `layout/orchestrator` and
 //!   the other names in `docs/design/layout-b` show the same as the mockup there. With a file name after it, the window
 //!   is saved there as a picture instead. `tools/look.mjs` compares them.
@@ -36,6 +38,7 @@ use hub::roles::for_the_person;
 use hub::server::Server;
 use hub_core::claude::claude_path;
 use hub_core::conversation::{Item, Kind};
+use hub_core::figures::period;
 use hub_core::paths::data_dir;
 use hub_core::session::Update;
 use hub_core::settings::Settings;
@@ -55,6 +58,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     match args.next().as_deref() {
         Some("hub") => run_hub(),
         Some("quit") => quit_hub(),
+        Some("figures") => {
+            let (from, to) = period(&args.collect::<Vec<_>>())?;
+            print!("{}", hub::figures::summary(&data_dir(), &from, &to));
+            Ok(())
+        }
         Some("--samples") => show_samples(args.next(), args.next()),
         _ => show_window(),
     }

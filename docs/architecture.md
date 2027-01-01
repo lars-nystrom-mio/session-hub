@@ -64,11 +64,29 @@ An orchestrator that is put away can be archived: it moves with its sessions, th
 
 `hub.log` names sessions by the start of their id. Their names are the person's words, and error output may quote the conversation.
 
+<<<<<<< HEAD
 ## Notifications on the desktop
 
 The window gives them, so there are none while it is closed. They come for what "Needs you" shows and for sessions that an error has stopped, when the window isn't in front. What begins within two seconds becomes one. Each wait is told of once, and what waited when the window opened isn't told of (`untold.rs` in core). The text says which session and what kind of thing it is, never what it says, since others may see the screen.
 
 On Windows they go through an icon by the clock (`notify.rs`), which Windows shows as banners. A click brings the window to the front. Windows 11 doesn't keep a missed one in its notification center, but "Needs you" has it.
+=======
+## What sessions were told, and how it went
+
+A conversation keeps the wording of its instructions that it began with (`wording.rs`), also when the app is updated. A new one, or one begun again with `/clear`, gets the newest. What belongs to the session is filled in at each start: the folders, the notes, and the parts about a worktree and about earlier conversations. So these make no new version.
+
+A version is a hash of the text, and `instructions/<version>.json` has the text. The tools' descriptions, and what else the hub says along the way, have a version of their own. A conversation can't keep those, since they go with what the hub can do. Together they are written as `3f2a1c9b+77aa01bc`. A conversation from before versions were kept, or whose text can't be found, keeps the newest text from then on and counts as `unknown`.
+
+`figures` in a session's record has counts for each day and each set of versions: of what it is told, of Claude Code, the model, and what its orchestrator is told. They are numbers and fixed words, never anything that was said:
+
+- Turns, errors, turns without a report, and messages that the person wrote to it past its orchestrator.
+- Starts that the hub refused, by `Refusal` in `figures.rs` in core.
+- How long questions, permission requests and approvals waited. An approval is a plan that waits for the go, or work in review. The hub compares what waits at each save, so nothing has to say that a wait is over. A permission request or a question from Claude Code that was called off, or that ended with its process, isn't counted. A question that an orchestrator takes back is. A review ends when the hub hears that the pull request is merged, which can be a while after it was, or when the session reports `DONE` or `PARKED`. One that is reported again is the same review, and one that the session left for a question or other work isn't counted. A wait counts for the versions that it began with.
+
+`figures.cmd` sums them up per version, for the last seven days or the period that is asked for. It reads the files itself, those in the archive too, so no hub has to run.
+
+A session can say in a report what made its work harder. That is text, so it is only in `hindered.jsonl`, with the version and the session's id. It isn't in the log, the record, the summary or what the orchestrator gets.
+>>>>>>> 4d61490 (Record which instructions a session ran with, and how the work went)
 
 ## Slack
 
