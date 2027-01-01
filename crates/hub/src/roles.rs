@@ -1,23 +1,47 @@
 //! What each kind of session is told about its place, on top of Claude Code's own instructions.
+use crate::tools::tools_for;
+use crate::wording::{FOLDERS, Wording};
+use hub_core::conversation::{CUT_OFF, LOST};
 use hub_core::notes::{Note, as_text};
-use hub_core::session::{Role, Session};
+use hub_core::session::Role;
 use hub_core::settings::Told;
+use serde_json::{Value, json};
 
 /// How messages from the hub begin. The person's own never go through the hub's tools.
 pub use hub_core::passed::MARK;
 
-/// `own_worktree` is for a delivery that the hub has made one for.
-pub fn instructions(session: &Session, own_worktree: bool) -> String {
-    let folders = std::iter::once(&session.folder).chain(&session.repos);
-    let folders = folders.map(|f| f.display().to_string());
-    let mut text = compose(session.role, folders, own_worktree);
-    if session.role == Role::Orchestrator {
-        text += &format!("\n\n{NOTES}\n\n{}", as_text(&session.notes));
-        if !session.earlier.is_empty() {
-            text += &format!("\n\n{AFRESH}");
+/// What a role is told when a conversation begins. The conversation keeps it from then on.
+pub fn wording(role: Role) -> Wording {
+    let own = match role {
+        Role::Orchestrator => ORCHESTRATOR,
+        Role::Delivery => DELIVERY,
+        Role::Exploration => EXPLORATION,
+    };
+    let mut all = Wording {
+        own: format!("{own}\n\n{COMMON}"),
+        ..Wording::default()
+    };
+    match role {
+        Role::Orchestrator => {
+            all.own += &format!(
+                "\n\nYour sessions can work in these folders, which the person has chosen:\n{FOLDERS}If the work needs \
+                 another, ask the person to add it."
+            );
+            (all.notes, all.afresh) = (NOTES.into(), AFRESH.into());
         }
+        Role::Delivery => all.worktree = WORKTREE.into(),
+        Role::Exploration => {}
     }
-    text
+    all
+}
+
+/// What a role is told along the way. It can't be kept for a conversation, since it goes with what the hub can do.
+pub fn along_the_way(role: Role) -> Value {
+    let mut said = vec![CUT_OFF, LOST];
+    if role == Role::Orchestrator {
+        said.extend([TIDY, COMPACTED, COMPACTED_TOO]);
+    }
+    json!({"tools":tools_for(role),"said":said})
 }
 
 /// What Claude is given when its conversation has just been shortened to a summary.
@@ -30,33 +54,11 @@ pub fn for_the_person() -> Vec<Told> {
     let roles = [Role::Orchestrator, Role::Delivery, Role::Exploration];
     let told = roles.map(|role| {
         let folders = ["(the repositories that you have chosen for it)".to_string()];
-        let mut text = compose(role, folders.into_iter(), role == Role::Delivery);
-        if role == Role::Orchestrator {
-            text += &format!("\n\n{NOTES}\n\n(the notes that it has written)");
-        }
+        let notes = "(the notes that it has written)";
+        let text = wording(role).fill(folders.into_iter(), true, notes, false);
         Told { role, text }
     });
     told.into()
-}
-
-fn compose(role: Role, folders: impl Iterator<Item = String>, own_worktree: bool) -> String {
-    let own = match role {
-        Role::Orchestrator => ORCHESTRATOR,
-        Role::Delivery => DELIVERY,
-        Role::Exploration => EXPLORATION,
-    };
-    let mut text = format!("{own}\n\n{COMMON}");
-    if role == Role::Orchestrator {
-        text += "\n\nYour sessions can work in these folders, which the person has chosen:\n";
-        for f in folders {
-            text += &format!("- {f}\n");
-        }
-        text += "If the work needs another, ask the person to add it.";
-    }
-    if own_worktree {
-        text += &format!("\n\n{WORKTREE}");
-    }
-    text
 }
 
 const ORCHESTRATOR: &str = "\
@@ -176,7 +178,7 @@ small change.";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_core::session::{Mode, Setup, State};
+    use hub_core::session::{Mode, Session, Setup, State};
 
     #[test]
     fn everyone_knows_what_the_mark_means() {
@@ -208,10 +210,18 @@ mod tests {
                 put_away: false,
                 needs: vec![],
             };
-            let text = instructions(&session, false);
+            let text = wording(role).for_session(&session, false);
             let knows_folders = text.contains("- first\n- second\n");
             assert_eq!(knows_folders, role == Role::Orchestrator);
             assert!(text.contains(&format!("start with {MARK} ")));
+        }
+    }
+
+    #[test]
+    fn only_the_folders_have_a_place_of_their_own() {
+        for role in [Role::Orchestrator, Role::Delivery, Role::Exploration] {
+            let places = wording(role).own.matches(FOLDERS).count();
+            assert_eq!(places, usize::from(role == Role::Orchestrator));
         }
     }
 

@@ -10,14 +10,14 @@
 //! | `.zip` | an archive. The hub never deletes one, and never deletes a session because of one |
 //! | `.restoring` | the sessions are being put back |
 //! | `.done` | they have been |
-use crate::store::read;
+use crate::store::{Record, read, read_from};
 use hub_core::conversation::Item;
 use hub_core::pictures;
 use hub_core::session::Archived;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
@@ -92,6 +92,33 @@ impl Archive {
         let mut found: Vec<_> = zips.iter().filter_map(|p| about(p).ok()).collect();
         found.sort_by_key(|a| std::cmp::Reverse(a.at));
         let unread = zips.len() - found.len();
+        (found, unread)
+    }
+
+    /// The records of every archived session, and how many couldn't be read. It reads all files, so it isn't for the
+    /// hub's own thread.
+    pub fn records(&self) -> (Vec<Record>, usize) {
+        let (mut found, mut unread) = (vec![], 0);
+        let files = files_in(&self.folder).into_iter();
+        for path in files.filter(|p| matches!(ending(p), "zip" | "moving" | "restoring")) {
+            let all = open(&path).and_then(|mut zip| Ok((contents(&mut zip)?.sessions, zip)));
+            let Ok((ids, mut zip)) = all else {
+                unread += 1;
+                continue;
+            };
+            for id in ids {
+                let mut bytes = vec![];
+                let file = zip.by_name(&format!("sessions/{id}/session.json"));
+                let read = file.map_err(|e| e.to_string()).and_then(|mut f| {
+                    f.read_to_end(&mut bytes).map_err(in_words)?;
+                    read_from(&bytes, &id)
+                });
+                match read {
+                    Ok(r) => found.push(r),
+                    Err(_) => unread += 1,
+                }
+            }
+        }
         (found, unread)
     }
 
