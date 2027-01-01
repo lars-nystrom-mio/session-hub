@@ -43,6 +43,8 @@ CI runs the same on Windows. From Linux, `cargo clippy --target x86_64-pc-window
 
 The hub's tests run against a stand-in for Claude Code, `crates/hub/stand-in`, which needs no sign-in. The first word of a message picks what it does. When Claude Code turns out to behave differently, change the stand-in first.
 
+To see what the real Claude Code does, without a sign-in and without using the plan, use the tools in [`tools/real`](tools/real/README.md).
+
 The chosen look is in `docs/design/layout-b`, one page per state of the window. After every change to the window, compare with it:
 
 ```

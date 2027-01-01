@@ -1,4 +1,5 @@
 /target
 /node_modules
 /tools/node_modules
+__pycache__/
 /crates/app/modules/own

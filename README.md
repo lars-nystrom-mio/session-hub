@@ -33,7 +33,7 @@ To look at the window with made-up conversations, without Claude Code: `cargo ru
 | `crates/app` | The program and its Slint window. |
 | `crates/app/modules` | [Modules](crates/app/modules/README.md): playful or personal additions to the window that you build in yourself. Point a coding agent to that page to have one written. |
 | `docs` | [How it fits together](docs/architecture.md), [what has been decided](docs/decisions.md) and the chosen look (`design`). |
-| `tools` | `look.mjs` compares the window with the chosen look. |
+| `tools` | `look.mjs` compares the window with the chosen look. [`real`](tools/real/README.md) tests with the real Claude Code and a made-up model. |
 
 ## Plan
 
