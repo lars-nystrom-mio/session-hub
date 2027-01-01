@@ -55,11 +55,15 @@ impl Launch<'_> {
         c
     }
 
-    /// The same conversation, role and tools, for a person at a terminal.
-    pub fn in_terminal(&self) -> InTerminal {
+    /// The same conversation, role and tools, for a person at a terminal. `hooks` is a file with settings.
+    pub fn in_terminal(&self, hooks: &Path) -> InTerminal {
         let mut c = Command::new(self.claude);
         self.add_folders(&mut c);
         self.add_common(&mut c);
+        // Claude Code keeps the instructions that a conversation has at its first request, and ignores others after
+        // that. One that begins there with /clear would never get the notes and the newest instructions.
+        c.args(["--system-prompt-snapshot", "off"]);
+        c.arg("--settings").arg(hooks);
         c.arg("--resume").arg(self.session.to_string());
         InTerminal {
             program: self.claude.into(),
@@ -153,7 +157,7 @@ mod tests {
             more_folders: &folders,
             ..launch(true)
         }
-        .in_terminal();
+        .in_terminal(Path::new("hooks.json"));
         let id = Uuid::nil().to_string();
         assert_eq!(it.args[..3], ["--add-dir", "other", "--permission-mode"]);
         assert_eq!(it.args[it.args.len() - 2..], ["--resume", &id]);

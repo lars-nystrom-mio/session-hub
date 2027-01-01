@@ -5,8 +5,10 @@ use common::{Folder, STAND_IN};
 use hub::figures::summary;
 use hub::hub::{Config, Hub};
 use hub::store::{Record, Store};
+use hub::terminal::InTerminal;
 use hub_core::claude::transcript_in;
 use hub_core::figures::{Counts, period, today};
+use hub_core::notes::{About, Note};
 use hub_core::session::{Mode, Role, Setup, State, Update};
 use hub_core::wire::{Answer, NewSession, Request};
 use serde_json::{Value, json};
@@ -126,6 +128,7 @@ fn config(folder: &Folder) -> Config {
         data: folder.0.join("data"),
         claude: Some(STAND_IN.into()),
         claude_config: Some(folder.0.join("claude")),
+        program: Some(STAND_IN.into()),
         idle: None,
         ask_pull: |_| Err("Nobody to ask.".into()),
         slack: Default::default(),
@@ -188,6 +191,55 @@ fn a_conversation_keeps_what_it_was_told_at_first() {
     t.quit();
     let summary = t.summary();
     assert!(summary.contains("orchestrator 01d+") && summary.contains(&newest));
+}
+
+#[test]
+fn a_conversation_begun_in_a_terminal_gets_the_newest() {
+    let mut t = Trial::new();
+    t.send(&t.id, "hello");
+    let mut record = t.own(turns(1));
+    let newest = record.figures.now.instructions.clone();
+    t.quit();
+    // As if the hub had been updated since.
+    let old = json!({"own":"The old text.","notes":"The old notes:"});
+    let file = t.data().join("instructions").join("01d.json");
+    std::fs::write(&file, old.to_string()).unwrap();
+    record.figures.wording = "01d".into();
+    record.figures.now.instructions = "01d".into();
+    t.store().save(&record).unwrap();
+    t.restart();
+
+    let session = t.id.clone();
+    let run = t.hub.ask(Request::ToTerminal { session }).unwrap().unwrap();
+    let run: InTerminal = serde_json::from_str(&run).unwrap();
+    assert!(t.told().starts_with("The old text."));
+    let mut c = std::process::Command::new(&run.program);
+    c.args(&run.args).current_dir(&run.folder);
+    c.env("CLAUDE_CONFIG_DIR", run.config.as_ref().unwrap());
+    let mut child = c.stdin(std::process::Stdio::piped()).spawn().unwrap();
+    writeln!(child.stdin.take().unwrap(), "/clear\nafter").unwrap();
+    assert!(child.wait().unwrap().success());
+    let note = Note {
+        n: 0,
+        about: About::Wish,
+        text: "Short answers".into(),
+        at: 0,
+    };
+    let session = t.id.clone();
+    t.hub.ask(Request::Note { session, note }).unwrap();
+    let session = t.id.clone();
+    t.hub.ask(Request::FromTerminal { session }).unwrap();
+
+    // And keeps it, with the notes as they are now.
+    for n in 2..=3 {
+        t.send(&t.id, "hello");
+        record = t.own(turns(n));
+        assert!(!record.begun_there);
+        assert_eq!(record.figures.now.instructions, newest);
+        assert!(t.told().starts_with("You are an orchestrator"));
+        assert!(t.told().contains("Short answers"));
+    }
+    t.quit();
 }
 
 #[test]

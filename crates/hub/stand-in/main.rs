@@ -31,6 +31,9 @@
 //!
 //! `agents` as an argument prints the file `open.json` from there: the sessions that are open in terminals.
 //!
+//! Without `-p` it is in a terminal: each line on stdin is what the person types there. `/clear` and `/resume <id>` go to
+//! another conversation, and the hooks in `--settings` hear of it. `call` uses one of the hub's tools there too. `heard` as an argument is the hub's side of those.
+//!
 //! Anything else is answered with `You said: …`, and with the pictures as they came, in base64.
 use hub_core::claude::{projects_dir, transcript_in};
 use hub_core::conversation::said_in;
@@ -78,6 +81,11 @@ fn main() {
         println!("{}", open.unwrap_or("[]".into()));
         return;
     }
+    if args.first().is_some_and(|a| a == "heard") {
+        let file = args.get(1).expect("the file to write to");
+        hub::terminal::hear(file.as_ref(), std::io::stdin()).unwrap();
+        return;
+    }
     if args.iter().any(|a| a == "--bare") {
         refuse("--bare ignores the subscription's sign-in");
     }
@@ -110,6 +118,18 @@ fn main() {
             projects_dir().join(folder).join(format!("{session}.jsonl"))
         }
     };
+
+    if !args.iter().any(|a| a == "-p") {
+        let settings = value("--settings").and_then(|f| std::fs::read(f).ok());
+        let settings = settings.and_then(|s| serde_json::from_slice(&s).ok());
+        let mcp = value("--mcp-config");
+        return in_a_terminal(
+            session,
+            transcript,
+            &settings.unwrap_or_default(),
+            mcp.as_ref(),
+        );
+    }
 
     let (tx, input) = channel();
     std::thread::spawn(move || {
@@ -153,6 +173,63 @@ fn cost_in(transcript: &str) -> f64 {
 fn refuse(why: &str) -> ! {
     eprintln!("Error: {why}");
     std::process::exit(1);
+}
+
+/// As Claude Code 2.1.358 does it: the transcript of a cleared conversation says nothing of the next one, and the next
+/// one has a file first when something is said in it.
+fn in_a_terminal(
+    mut session: String,
+    mut transcript: PathBuf,
+    settings: &Value,
+    mcp: Option<&String>,
+) {
+    let hook = |event: &str, why: (&str, &str), session: &str| {
+        for h in settings["hooks"][event].as_array().into_iter().flatten() {
+            let h = &h["hooks"][0];
+            let args = h["args"].as_array().into_iter().flatten();
+            let mut c = std::process::Command::new(h["command"].as_str().unwrap());
+            let c = c.args(args.map(|a| a.as_str().unwrap()));
+            let mut child = c.stdin(std::process::Stdio::piped()).spawn().unwrap();
+            let told = json!({"session_id":session,"hook_event_name":event,why.0:why.1,"cwd":"x"});
+            write!(child.stdin.take().unwrap(), "{told}").unwrap();
+            assert!(child.wait().unwrap().success());
+        }
+    };
+    let keep = |transcript: &PathBuf, kind: &str, text: &str| {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(transcript);
+        let line = json!({"type":kind,"message":{"role":kind,"content":text}});
+        writeln!(file.unwrap(), "{line}").unwrap();
+    };
+    hook("SessionStart", ("source", "resume"), &session);
+    let mut cleared = false;
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        let other = line.strip_prefix("/resume ").map(String::from);
+        if line == "/clear" || other.is_some() {
+            cleared = other.is_none();
+            let why = if cleared { "clear" } else { "resume" };
+            hook("SessionEnd", ("reason", why), &session);
+            session = other.unwrap_or_else(|| Uuid::new_v4().to_string());
+            transcript.set_file_name(format!("{session}.jsonl"));
+            hook("SessionStart", ("source", why), &session);
+            continue;
+        }
+        if std::mem::take(&mut cleared) {
+            let typed = written(&"/clear".into(), "/clear");
+            keep(&transcript, "user", typed.as_str().unwrap());
+        }
+        if let Some((tool, input)) = line.strip_prefix("call ").and_then(|l| l.split_once(' ')) {
+            // By itself, so the person hasn't said anything.
+            let (text, _) = post(mcp, tool, &serde_json::from_str(input).unwrap());
+            keep(&transcript, "assistant", &format!("The hub said: {text}"));
+            continue;
+        }
+        keep(&transcript, "user", &line);
+        keep(&transcript, "assistant", &format!("You typed: {line}"));
+    }
+    hook("SessionEnd", ("reason", "prompt_input_exit"), &session);
 }
 
 impl Claude {
@@ -433,34 +510,9 @@ impl Claude {
             .and_then(Result::ok)
             .expect("the arguments are JSON");
         let id = self.call(&format!("mcp__hub__{tool}"), input.clone());
-        let (text, failed) = self.post(tool, &input);
+        let (text, failed) = post(self.mcp.as_ref(), tool, &input);
         self.returned(&id, &text, failed);
         self.say_all(&format!("The hub said: {text}"))
-    }
-
-    /// Call a tool over MCP, with only what this one server needs.
-    fn post(&self, tool: &str, input: &Value) -> (String, bool) {
-        let file = std::fs::read(self.mcp.as_ref().expect("--mcp-config")).unwrap();
-        let hub = &serde_json::from_slice::<Value>(&file).unwrap()["mcpServers"]["hub"];
-        let host = hub["url"].as_str().unwrap().trim_start_matches("http://");
-        let host = host.trim_end_matches("/mcp");
-        let token = hub["headers"]["Authorization"].as_str().unwrap();
-        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":input}});
-        let body = body.to_string();
-        let mut s = std::net::TcpStream::connect(host).unwrap();
-        write!(
-            s,
-            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: {token}\r\nConnection: close\r\n\
-            Content-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let answer = std::io::read_to_string(s).unwrap();
-        let (_, answer) = answer.split_once("\r\n\r\n").unwrap();
-        let answer: Value = serde_json::from_str(answer).unwrap();
-        let result = &answer["result"];
-        let text = result["content"][0]["text"].as_str().unwrap_or("").into();
-        (text, result["isError"] == true)
     }
 
     fn ask_permission(&mut self) -> Result<(), Cut> {
@@ -618,4 +670,29 @@ fn written(content: &Value, text: &str) -> Value {
         )),
         _ => content.clone(),
     }
+}
+
+/// Call a tool over MCP, with only what this one server needs.
+fn post(mcp: Option<&String>, tool: &str, input: &Value) -> (String, bool) {
+    let file = std::fs::read(mcp.expect("--mcp-config")).unwrap();
+    let hub = &serde_json::from_slice::<Value>(&file).unwrap()["mcpServers"]["hub"];
+    let host = hub["url"].as_str().unwrap().trim_start_matches("http://");
+    let host = host.trim_end_matches("/mcp");
+    let token = hub["headers"]["Authorization"].as_str().unwrap();
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":input}});
+    let body = body.to_string();
+    let mut s = std::net::TcpStream::connect(host).unwrap();
+    write!(
+        s,
+        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: {token}\r\nConnection: close\r\n\
+        Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let answer = std::io::read_to_string(s).unwrap();
+    let (_, answer) = answer.split_once("\r\n\r\n").unwrap();
+    let answer: Value = serde_json::from_str(answer).unwrap();
+    let result = &answer["result"];
+    let text = result["content"][0]["text"].as_str().unwrap_or("").into();
+    (text, result["isError"] == true)
 }

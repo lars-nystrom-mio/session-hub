@@ -54,6 +54,8 @@ An orchestrator also keeps short notes in its record, through a tool: what was d
 
 `/clear` is the hub's own, and never reaches Claude Code. The orchestrator first goes through its notes, and the person sees them and says go. Then the process ends, and the next message starts a new conversation with a new id, so the id of a conversation is kept apart from the id of the session, which its folder and its sessions go by. What was said moves to `earlier-<n>.jsonl` and can be read in the window. The plan and the sessions stay. Another session has no notes, and starts over from its brief.
 
+In a terminal `/clear` is Claude Code's own, and begins a conversation with a new id. Claude Code runs this program through hooks there (`session-hub heard`), which writes the ids down in `heard.jsonl` in the session's folder. When the session is taken back the hub follows them from the conversation that it left (`went` in `terminal.rs`), and the rest is as with the app's own `/clear`, except that nobody has gone through the notes. It gets the newest instructions, the notes and a brief with the next message. Only what the hooks told for certain is followed: a conversation that the person went to with `/resume` or `/branch` isn't the session's, nor is one that began when that was cleared. When something is missing, the session goes on with the conversation that it had and says so.
+
 An orchestrator can search what it no longer has in front of it, through a tool: its earlier conversations, and the current one up to where it was last compacted. Its sessions' reports are part of those. The person can search the earlier ones in the window. There is no index: the files are read at each search.
 
 Every session can keep a short list of its own steps in its record, also through a tool. It writes the whole list each time. Claude Code's own task tools aren't used: on newer models they are off unless `CLAUDE_CODE_ENABLE_TODO_TOOLS` or `--allowedTools` turns them on, and then they are hidden until the model searches for them.
@@ -115,6 +117,7 @@ These cost time to find. Keep them in mind when writing the real version.
 - Remove `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the environment, or the session is billed to the key instead of the subscription.
 - Never pass `--bare`: it ignores the subscription's sign-in.
 - Pass the role's instructions and the MCP settings as files. `claude.cmd` can't take line breaks in an argument, and a token on the command line is visible to other programs.
+- Claude Code writes down the system prompt of a conversation's first request and uses it from then on, until a compact. What `--append-system-prompt-file` says at a later start is ignored. `--system-prompt-snapshot off` writes nothing down. The terminal has it, so that what begins there gets its instructions from the hub's next start.
 - Use `--resume` only when a transcript exists, otherwise `--session-id`.
 - Permission requests and questions arrive as `can_use_tool` control requests when `--permission-prompt-tool stdio` is set.
 - Set `alwaysLoad` for the hub in the MCP settings. Otherwise Claude Code hides the tools until the model searches for them.
@@ -139,6 +142,7 @@ These cost time to find. Keep them in mind when writing the real version.
 
 **Two writers**
 - Two processes must never write one conversation. Wait for the old one to end before resuming or opening a terminal, and hold a lock file so that only one hub runs.
+- After `/clear` in a terminal, the new conversation's transcript doesn't say which one it came after. `session_id` in its lines is the one that the process began with, also when the person has been in another since. Only the hooks tell: `SessionEnd` with the reason `clear`, and then `SessionStart` with the source `clear`. Run through a shell, some of them were lost. With `args` the program is run directly, and none were.
 - `claude agents --json --all` lists the sessions that are open in terminals, each with a `pid`. One that still asks whether to trust a folder isn't listed yet.
 
 **Losing things**

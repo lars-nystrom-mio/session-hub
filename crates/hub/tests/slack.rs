@@ -93,6 +93,7 @@ fn hub(folder: &Folder, slack: &StandIn) -> Hub {
         data: folder.0.join("data"),
         claude: Some(STAND_IN.into()),
         claude_config: Some(folder.0.join("claude")),
+        program: None,
         idle: None,
         ask_pull: |_| Err("Nobody to ask.".into()),
         slack: place,

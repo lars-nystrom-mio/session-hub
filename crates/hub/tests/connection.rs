@@ -20,6 +20,7 @@ fn start(folder: &Folder) -> Server {
         data: folder.0.join("data"),
         claude: Some(STAND_IN.into()),
         claude_config: Some(folder.0.join("claude")),
+        program: Some(STAND_IN.into()),
         idle: None,
         ask_pull: |_| Err("Nobody to ask.".into()),
         slack: Default::default(),

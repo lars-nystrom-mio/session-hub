@@ -88,6 +88,7 @@ fn config(folder: &Folder) -> Config {
         data: folder.0.join("data"),
         claude: Some(STAND_IN.into()),
         claude_config: Some(folder.0.join("claude")),
+        program: Some(STAND_IN.into()),
         idle: None,
         ask_pull: |_| Err("Nobody to ask.".into()),
         slack: Default::default(),
@@ -2675,6 +2676,177 @@ fn a_session_goes_to_a_terminal_and_comes_back() {
         window.items.last().unwrap().text,
         "You have sent 3 messages."
     );
+    quit(&hub);
+}
+
+/// Open the session in a terminal, type this there, and close it.
+fn type_there(hub: &Hub, window: &mut Window, session: &str, lines: &[&str]) {
+    let session = session.to_string();
+    let run = hub.ask(Request::ToTerminal { session }).unwrap().unwrap();
+    let run: InTerminal = serde_json::from_str(&run).unwrap();
+    window.until("left alone", |w| w.state == State::Terminal);
+    let mut c = std::process::Command::new(&run.program);
+    c.args(&run.args).current_dir(&run.folder);
+    c.env("CLAUDE_CONFIG_DIR", run.config.as_ref().unwrap());
+    let mut child = c.stdin(std::process::Stdio::piped()).spawn().unwrap();
+    writeln!(child.stdin.take().unwrap(), "{}", lines.join("\n")).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+fn take_back(hub: &Hub, session: &str) -> Result<(), String> {
+    let session = session.to_string();
+    hub.ask(Request::FromTerminal { session }).map(drop)
+}
+
+fn texts(items: &[Item]) -> Vec<&str> {
+    items.iter().map(|i| i.text.as_str()).collect()
+}
+
+#[test]
+fn a_clear_in_a_terminal_is_followed() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    send(&hub, &id, "first").unwrap();
+    window.until_said("You said: first");
+    type_there(
+        &hub,
+        &mut window,
+        &id,
+        &["before", "/clear", "between", "/clear", "after"],
+    );
+    take_back(&hub, &id).unwrap();
+    window.until("back", |w| w.state == State::Stopped);
+    let begun = "Started afresh. The orchestrator has no notes from before.";
+    let now = [begun, "In a terminal", "after", "You typed: after"];
+    assert_eq!(texts(&window.items), now);
+
+    // What was said before is kept to read.
+    let earlier = |which| {
+        let session = id.clone();
+        let said = hub.ask(Request::Earlier { session, which });
+        serde_json::from_str::<Vec<Item>>(&said.unwrap().unwrap()).unwrap()
+    };
+    let first = ["first", "You said: first", "In a terminal", "before"];
+    assert_eq!(texts(&earlier(1))[..4], first);
+    assert!(texts(&earlier(2)).contains(&"between"));
+
+    // Claude goes on with the last one, also after a restart. It has `/clear`, `after` and this.
+    send(&hub, &id, "count").unwrap();
+    window.until_said("You have sent 3 messages.");
+    quit(&hub);
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    send(&hub, &id, "count").unwrap();
+    window.until_said("You have sent 4 messages.");
+    quit(&hub);
+}
+
+#[test]
+fn a_cleared_conversation_is_not_taken_while_it_is_open() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    send(&hub, &id, "first").unwrap();
+    window.until_said("You said: first");
+    type_there(&hub, &mut window, &id, &["/clear", "after"]);
+    let heard = folder.0.join(format!("data/sessions/{id}/heard.jsonl"));
+    let heard = std::fs::read_to_string(heard).unwrap();
+    let last: serde_json::Value = serde_json::from_str(heard.lines().last().unwrap()).unwrap();
+    let open = folder.0.join("claude/open.json");
+    let listed = json!([{"sessionId":last["conversation"],"pid":1}]);
+    std::fs::write(&open, listed.to_string()).unwrap();
+    assert!(take_back(&hub, &id).unwrap_err().contains("still open"));
+    std::fs::write(&open, "[]").unwrap();
+    take_back(&hub, &id).unwrap();
+    window.until("back", |w| w.state == State::Stopped);
+    assert_eq!(window.last().text, "You typed: after");
+    quit(&hub);
+}
+
+#[test]
+fn another_conversation_in_the_same_terminal_is_left_alone() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    send(&hub, &id, "first").unwrap();
+    window.until_said("You said: first");
+    let other = format!("/resume {}", uuid::Uuid::new_v4());
+    let typed = ["mine", &other, "not mine", "/clear", "nor this"];
+    type_there(&hub, &mut window, &id, &typed);
+    take_back(&hub, &id).unwrap();
+    window.until("back", |w| w.state == State::Stopped);
+    assert_eq!(
+        texts(&window.items)[2..],
+        ["In a terminal", "mine", "You typed: mine"]
+    );
+    assert!(session(&hub, "Beställningar").earlier.is_empty());
+    quit(&hub);
+}
+
+#[test]
+fn a_session_cleared_in_a_terminal_gets_its_brief_again() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on_only(&hub, "one");
+    send(&hub, &id, &start("one", "exploration", "tool")).unwrap();
+    window.until_said("It says **Hello**.");
+    let child = session(&hub, "one").id;
+    // `/clear`, `after`, the brief and this. Then only what is new.
+    for (typed, counted) in [(&["/clear", "after"][..], 4), (&["/clear"][..], 2)] {
+        type_there(&hub, &mut window, &child, typed);
+        take_back(&hub, &child).unwrap();
+        window.until("back", |w| w.state == State::Stopped);
+        for n in [counted, counted + 1] {
+            send(&hub, &child, "count").unwrap();
+            window.until_said(&format!("You have sent {n} messages."));
+        }
+    }
+    quit(&hub);
+}
+
+#[test]
+fn a_go_after_a_clear_in_a_terminal_is_heard() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    let items = json!([{"repo":"a","id":1,"title":"t","start":"now"}]);
+    let waits = call("plan", json!({"items":items,"waiting_for_go":true}));
+    let goes = call("plan", json!({"items":items}));
+    send(&hub, &id, &waits).unwrap();
+    window.until("planned", |w| {
+        w.state == State::Idle && w.last().text.contains("The person sees the plan")
+    });
+    let heard = |hub: &Hub| {
+        session(hub, "Beställningar")
+            .plan
+            .unwrap()
+            .gate
+            .unwrap()
+            .heard
+    };
+    // Only to clear it is no go.
+    type_there(&hub, &mut window, &id, &["/clear", &goes]);
+    take_back(&hub, &id).unwrap();
+    window.until("back", |w| w.state == State::Stopped);
+    assert!(window.last().text.contains("haven't said anything yet"));
+    assert!(!heard(&hub));
+
+    // What was said before the plan isn't a go for it either.
+    let typed = ["go", &goes, "/clear", "hi", &waits, &goes, "go", &goes];
+    type_there(&hub, &mut window, &id, &typed);
+    take_back(&hub, &id).unwrap();
+    window.until("back", |w| w.state == State::Stopped);
+    let said = texts(&window.items);
+    let answers: Vec<_> = said.iter().filter(|t| t.starts_with("The hub")).collect();
+    assert!(answers[0].contains("The person sees the plan"), "{said:?}");
+    assert!(answers[1].contains("haven't said anything yet"), "{said:?}");
+    assert!(answers[2].contains("The plan is saved"), "{said:?}");
     quit(&hub);
 }
 
