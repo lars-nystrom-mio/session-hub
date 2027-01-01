@@ -71,17 +71,21 @@ export component Button inherits Rectangle {
     in property <bool> chosen;
     in property <bool> enabled: true;
     in property <color> ink: Look.text;
+    // It ends something that is going on: red, with the square that stops a recording.
+    in property <bool> stops;
     callback clicked();
     out property <bool> noticed: touch.has-hover || focus.has-focus;
-    min-width: label.preferred-width + 30px;
+    property <length> room: root.stops ? 19px : 0px;
+    min-width: label.preferred-width + root.room + 30px;
     preferred-width: self.min-width;
+    horizontal-stretch: 0;
     height: 37px;
     vertical-stretch: 0;
     border-radius: 6.6px;
     border-width: 1px;
-    property <color> face: !root.enabled ? #3a3f48 : root.primary ? (touch.has-hover ? #a9c8fa : Look.accent) : root.chosen ? Look.selection : touch.has-hover ? #3a3f48 : Look.selected;
+    property <color> face: !root.enabled ? #3a3f48 : root.primary ? (touch.has-hover ? #a9c8fa : Look.accent) : root.chosen ? Look.selection : root.stops ? (touch.has-hover ? Look.removed : Look.bad-bg) : touch.has-hover ? #3a3f48 : Look.selected;
     background: root.face;
-    border-color: focus.has-focus && root.primary ? Look.text : focus.has-focus || root.chosen ? Look.accent : root.primary || !root.enabled ? root.face : Look.edge;
+    border-color: focus.has-focus && root.primary ? Look.text : focus.has-focus || root.chosen ? Look.accent : root.primary || !root.enabled ? root.face : root.stops ? Look.bad : Look.edge;
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
@@ -102,9 +106,18 @@ export component Button inherits Rectangle {
             reject
         }
     }
+    if root.stops: Rectangle {
+        x: (root.width - label.preferred-width - root.room) / 2;
+        width: 11px;
+        height: 11px;
+        border-radius: 2px;
+        background: Look.bad;
+    }
     label := Text {
+        x: root.room;
+        width: root.width - root.room;
         text: root.text;
-        color: !root.enabled ? Look.dim : root.primary ? Look.side : root.ink;
+        color: !root.enabled ? Look.dim : root.primary ? Look.side : root.stops ? Look.bad : root.ink;
         font-size: Look.size;
         font-weight: root.primary ? 600 : 400;
         horizontal-alignment: center;

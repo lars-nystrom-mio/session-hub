@@ -101,6 +101,10 @@ pub struct Window {
     /// The session that the last notification leads to. `None` if it was about several, and leads to all that waits.
     told: Option<String>,
     menu: Menu,
+    /// The session that the person is asked about before it is interrupted. Always the one that is shown.
+    to_interrupt: Option<String>,
+    /// Those that the person has interrupted and that haven't stopped yet.
+    stopping: HashSet<String>,
     /// A session that goes to a terminal when its process has ended, and what to run there.
     to_open: Option<(String, InTerminal)>,
     /// The plan beside the conversation, and the sessions outside it.
@@ -178,6 +182,8 @@ impl Window {
             to_tell: slint::Timer::default(),
             told: None,
             menu: Menu::default(),
+            to_interrupt: None,
+            stopping: HashSet::new(),
             to_open: None,
             plan: Default::default(),
             steps: HashMap::new(),
@@ -340,7 +346,9 @@ impl Window {
                 w.show_menu();
             });
         });
+        app.on_ask_interrupt(|| with(Window::ask_to_interrupt));
         app.on_interrupt(|| with(Window::interrupt));
+        app.on_keep_working(|| with(|w| w.to_interrupt = None));
         app.on_to_terminal(|| with(Window::open_in_terminal));
         app.on_from_terminal(|| with(Window::take_back));
         app.on_show_plan(|open| with(|w| w.open_plan(open)));
@@ -405,6 +413,10 @@ impl Window {
             Event::Lost => {
                 app.set_connected(false);
                 app.set_hub_build("".into());
+                // Nobody knows if the turn goes on.
+                self.stopping.clear();
+                app.set_stopping(false);
+                self.call_off_interrupt();
             }
             Event::Update(u) => self.update(u),
         }
@@ -414,6 +426,7 @@ impl Window {
         match update {
             Update::Whole { session, failed } => {
                 let id = session.id.clone();
+                self.follow_turn(&session);
                 match self.find(&id) {
                     Some(at) => {
                         let entry = &mut self.entries[at];
@@ -445,6 +458,7 @@ impl Window {
             Update::Changed { session } => {
                 let id = session.id.clone();
                 let Some(at) = self.find(&id) else { return };
+                self.follow_turn(&session);
                 let working = session.state == State::Working;
                 let ids = |s: &Session| -> Vec<_> { asked_by(s).iter().map(|a| a.id(s)).collect() };
                 let left = ids(&session);
@@ -513,6 +527,7 @@ impl Window {
     fn remove(&mut self, ids: &[String]) {
         self.entries.retain(|e| !ids.contains(&e.session.id));
         self.recent.retain(|r| !ids.contains(r));
+        self.stopping.retain(|s| !ids.contains(s));
         if ids.contains(&self.selected) {
             let tops = self.entries.iter().filter(|e| e.session.parent.is_none());
             let next = tops.min_by_key(|e| e.session.put_away);
@@ -637,6 +652,7 @@ impl Window {
         let app = self.app.unwrap();
         let id = self.entries[at].session.id.clone();
         if self.selected != id {
+            self.call_off_interrupt();
             let left = std::mem::replace(&mut self.selected, id.clone());
             self.drafts.insert(left, app.get_draft().into());
             app.set_draft(self.drafts.remove(&id).unwrap_or_default().into());
@@ -665,7 +681,7 @@ impl Window {
         self.fold("Framework upgrade");
         self.choose(match state {
             "plan-waits" => "Checkout bug batch",
-            "session" => "97",
+            "session" | "interrupt" => "97",
             "names" => "Framework upgrade",
             _ => "Remote runs cleanup",
         });
@@ -707,6 +723,7 @@ impl Window {
                 self.show_session();
                 app.set_memory_open(state == "memory");
             }
+            "interrupt" => self.ask_to_interrupt(),
             // The last one first, since opening moves what is below.
             "fold-open" => {
                 [3, 1].iter().for_each(|row| self.shown().toggle(*row));
@@ -728,7 +745,8 @@ impl Window {
         let under = parent.map_or("", |at| &self.entries[at].session.name);
         app.set_under(under.into());
         self.show_used();
-        app.set_busy(matches!(s.state, State::Working | State::Waiting));
+        app.set_busy(is_busy(s));
+        app.set_stopping(self.stopping.contains(&s.id));
         app.set_in_terminal(s.state == State::Terminal);
         app.set_can_open(matches!(s.state, State::Idle | State::Stopped));
         app.set_pull(PullRow::of(s.pull.as_ref()).view());
@@ -852,6 +870,7 @@ impl Window {
     fn begin_new(&mut self) {
         let app = self.app.unwrap();
         app.set_making(true);
+        self.call_off_interrupt();
         app.set_app_settings_open(false);
         let mut folders: Vec<SharedString> = vec![];
         let orchestrators = || {
@@ -1641,9 +1660,46 @@ impl Window {
         }
     }
 
+    fn ask_to_interrupt(&mut self) {
+        let at = self.find(&self.selected);
+        if at.is_some_and(|at| is_busy(&self.entries[at].session)) {
+            self.to_interrupt = Some(self.selected.clone());
+            self.app.unwrap().invoke_show_interrupt();
+        }
+    }
+
+    /// The person has said yes.
     fn interrupt(&mut self) {
-        let session = self.selected.clone();
-        self.request(Request::Interrupt { session }, Window::done);
+        let Some(session) = self.to_interrupt.take() else {
+            return;
+        };
+        self.stopping.insert(session.clone());
+        self.show_session();
+        let id = session.clone();
+        self.request(Request::Interrupt { session }, move |w, outcome| {
+            if outcome.is_err() {
+                w.stopping.remove(&id);
+                w.show_session();
+            }
+            w.done(outcome);
+        });
+    }
+
+    /// What the person was asked about is over, or out of sight.
+    fn call_off_interrupt(&mut self) {
+        if self.to_interrupt.take().is_some() {
+            self.app.unwrap().invoke_call_off_interrupt();
+        }
+    }
+
+    /// Between two turns the session is always told of as resting, also when the next one begins at once.
+    fn follow_turn(&mut self, session: &Session) {
+        if !is_busy(session) {
+            self.stopping.remove(&session.id);
+            if self.to_interrupt.as_ref() == Some(&session.id) {
+                self.call_off_interrupt();
+            }
+        }
     }
 
     /// Once the session's process has ended, the conversation opens in a terminal.
@@ -2149,6 +2205,11 @@ fn is_merged(e: &Entry) -> bool {
     merged && is_resting(e) && matches!(kind, Some("PR" | "IN_REVIEW"))
 }
 
+/// In a turn, which can be interrupted.
+fn is_busy(s: &Session) -> bool {
+    matches!(s.state, State::Working | State::Waiting)
+}
+
 /// Whether nothing more is expected from it, so that it needn't take room in the list.
 fn is_done(e: &Entry) -> bool {
     light(e) == Light::Done && is_resting(e) && asked_by(&e.session).is_empty()
@@ -2632,6 +2693,162 @@ mod tests {
         assert!(!app.get_needs_open());
         assert_eq!(app.get_selected(), asking.id);
         pass(3000);
+    }
+
+    /// A window that shows a working session, with "a draft" in its message box, and what the hub
+    /// is asked to do.
+    struct Interrupting {
+        app: App,
+        asked: Rc<RefCell<Vec<(Request, Done)>>>,
+        session: Session,
+    }
+
+    impl Interrupting {
+        fn new(app: App) -> Self {
+            let asked: Rc<RefCell<Vec<_>>> = Rc::default();
+            let hub = asked.clone();
+            let ask = move |request, done| {
+                if matches!(request, Request::Interrupt { .. } | Request::Send { .. }) {
+                    hub.borrow_mut().push((request, done));
+                }
+            };
+            Window::open(&app, Box::new(ask), None);
+            let all = crate::samples::samples();
+            for s in &all {
+                let session = s.session.clone();
+                let failed = false;
+                with(|w| w.event(Event::Update(Update::Whole { session, failed })));
+            }
+            with(|w| w.choose("1415-vat"));
+            app.set_draft("a draft".into());
+            app.invoke_open_session(app.get_selected());
+            let mut of_it = all.into_iter().map(|s| s.session);
+            let session = of_it.find(|s| s.name == "1415-vat").unwrap();
+            Interrupting {
+                app,
+                asked,
+                session,
+            }
+        }
+
+        fn press(&self, key: slint::platform::Key) {
+            let text = SharedString::from(key);
+            self.app
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::KeyPressed { text });
+        }
+
+        fn hold(&self, key: slint::platform::Key) {
+            let text = SharedString::from(key);
+            self.app
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::KeyPressRepeated { text });
+        }
+
+        fn is_now(&mut self, state: State) {
+            self.session.state = state;
+            let session = self.session.clone();
+            with(|w| w.event(Event::Update(Update::Changed { session })));
+        }
+
+        /// What the hub was asked to do since the last time.
+        fn asked(&self) -> Vec<Request> {
+            self.asked.borrow_mut().drain(..).map(|(r, _)| r).collect()
+        }
+
+        fn interrupts(&self) -> Vec<Request> {
+            let session = self.session.id.clone();
+            vec![Request::Interrupt { session }]
+        }
+
+        fn is_open(&self) -> bool {
+            self.app.get_asks_to_interrupt()
+        }
+    }
+
+    const ESC: slint::platform::Key = slint::platform::Key::Escape;
+    const ENTER: slint::platform::Key = slint::platform::Key::Return;
+
+    #[test]
+    fn esc_asks_before_it_interrupts() {
+        let (app, pass) = crate::modules::without_screen();
+        let mut w = Interrupting::new(app);
+        // The second one lets it go on, however fast it comes.
+        w.press(ESC);
+        assert!(w.is_open());
+        w.press(ESC);
+        assert!(!w.is_open());
+        // One that is held down opens the dialog and no more.
+        w.press(ESC);
+        w.hold(ESC);
+        w.hold(ESC);
+        assert!(w.is_open());
+        w.press(ESC);
+        w.hold(ESC);
+        assert!(!w.is_open());
+        assert_eq!(w.asked(), []);
+
+        // Enter that came along with Esc, or was held down since before, was meant for the message box.
+        w.press(ESC);
+        w.press(ENTER);
+        pass(500);
+        w.hold(ENTER);
+        assert!(w.is_open());
+        assert_eq!(w.asked(), []);
+        w.press(ENTER);
+        assert!(!w.is_open());
+        assert!(w.app.get_stopping());
+        // Held down a little longer it doesn't send what is written.
+        w.hold(ENTER);
+        assert_eq!(w.asked(), w.interrupts());
+        assert_eq!(w.app.get_draft(), "a draft");
+        w.is_now(State::Idle);
+        assert!(!w.app.get_stopping());
+        w.is_now(State::Working);
+        assert!(!w.app.get_stopping());
+
+        // The focus is back where the person writes.
+        pass(1500);
+        w.press(ENTER);
+        assert!(matches!(&w.asked()[..], [Request::Send { text, .. }] if text == "a draft"));
+    }
+
+    #[test]
+    fn a_turn_that_ends_takes_the_dialog_along() {
+        let (app, pass) = crate::modules::without_screen();
+        let mut w = Interrupting::new(app);
+        // Also when the next turn begins at once.
+        for next in [State::Idle, State::Working] {
+            w.is_now(State::Working);
+            w.press(ESC);
+            pass(500);
+            // It is the same turn while it waits for an answer.
+            w.is_now(State::Waiting);
+            assert!(w.is_open());
+            w.is_now(State::Idle);
+            w.is_now(next);
+            assert!(!w.is_open());
+            w.press(ENTER);
+            assert_eq!(w.asked(), []);
+            pass(1500);
+        }
+        // Another session is shown, such as from a notification.
+        w.press(ESC);
+        pass(500);
+        with(|w| w.choose("stock-service"));
+        assert!(!w.is_open());
+        w.press(ENTER);
+        assert_eq!(w.asked(), []);
+        // The hub is gone.
+        pass(1500);
+        with(|w| w.choose("1415-vat"));
+        w.press(ESC);
+        with(|w| w.event(Event::Lost));
+        assert!(!w.is_open());
+        // Nothing to interrupt.
+        w.is_now(State::Idle);
+        w.press(ESC);
+        assert!(!w.is_open());
     }
 
     #[test]

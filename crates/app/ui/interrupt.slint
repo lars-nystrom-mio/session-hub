@@ -1,0 +1,81 @@
+// Asks before a session is interrupted. Nobody is to stop its work by mistake, so this is strict about keys.
+import { Look, Button } from "look.slint";
+
+// It is always there and only hidden, since one that is made when it is asked for would miss a key that comes at once.
+export component InterruptDialog inherits Rectangle {
+    // The session.
+    in property <string> name;
+    out property <bool> is-open;
+    // The person's answer. It has closed already.
+    callback interrupt();
+    callback keep();
+
+    property <string> asks: "Interrupt " + root.name + "?";
+    property <string> tells: "It stops what it is doing now. What it has done so far stays, and you can write to it to have it go on.";
+    property <string> keys-are: "Enter interrupts, Escape lets it go on.";
+    // Someone who presses Esc and Enter in one go meant the message box.
+    property <bool> too-soon;
+
+    public function open() {
+        root.is-open = true;
+        root.too-soon = true;
+        keys.focus();
+    }
+    public function close() {
+        root.is-open = false;
+        root.too-soon = false;
+    }
+    function answer(stop: bool) {
+        if (root.is-open) {
+            root.close();
+            if (stop) { root.interrupt(); } else { root.keep(); }
+        }
+    }
+    // Every key is for the dialog, and one that is held down has done its part. Also for the message box, should it
+    // have the focus all the same.
+    public function key(e: KeyEvent) -> EventResult {
+        if (!e.repeat) {
+            if (e.text == Key.Escape) {
+                root.answer(false);
+            } else if (e.text == Key.Return && !root.too-soon
+                && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta) {
+                root.answer(true);
+            }
+        }
+        accept
+    }
+
+    visible: root.is-open;
+    background: #000000a0;
+    Timer { interval: 400ms; running: root.too-soon; triggered => { root.too-soon = false; } }
+    // Clicks beside it do nothing, so that a double-click on the button doesn't close it again.
+    TouchArea { scroll-event(e) => { accept } }
+    Rectangle {
+        width: 484px;
+        height: inside.preferred-height;
+        background: Look.card;
+        border-width: 1px;
+        border-color: Look.edge;
+        border-radius: 8.8px;
+        accessible-role: groupbox;
+        accessible-label: root.asks + " " + root.tells + " " + root.keys-are;
+        keys := FocusScope {
+            focus-on-click: false;
+            key-pressed(e) => { root.key(e) }
+            inside := VerticalLayout {
+                padding: 19.8px;
+                spacing: 11px;
+                Text { text: root.asks; color: Look.text; font-size: 16.5px; font-weight: 700; wrap: word-wrap; }
+                Text { text: root.tells; color: Look.text; font-size: Look.size; wrap: word-wrap; }
+                HorizontalLayout {
+                    padding-top: 4.4px;
+                    alignment: start;
+                    spacing: 8.8px;
+                    Button { text: "Interrupt"; stops: true; clicked => { root.answer(true); } }
+                    Button { text: "Keep working"; clicked => { root.answer(false); } }
+                }
+                Text { text: root.keys-are; color: Look.dim; font-size: Look.small; }
+            }
+        }
+    }
+}

@@ -4,6 +4,7 @@ Newest first. Add a line when something is settled that a later reader would oth
 
 | Date | Decision | Why |
 | --- | --- | --- |
+| 2027-01-01 | Interrupt and Esc ask first. Enter interrupts and Esc lets the work go on, but a key that is held down does neither. | Work was stopped by mistake too easily. |
 | 2027-01-01 | Use is shown as what it would have cost at the API's prices, and the window says "worth" and "at API prices". | It is the one figure that weighs models and kinds of tokens together, and Claude Code works it out. Sessions run on a subscription, so it must not look like a bill. |
 | 2027-01-01 | A `/clear` in a terminal is followed when the session is taken back, and only when Claude Code's hooks have told for certain which conversation came after which. | Transcripts only allow a guess, and another session's conversation in this one would be worse than an old one coming back. |
 | 2027-01-01 | Notifications on the desktop come from the window, through an icon by the clock. They are on from the start, and say nothing of what a question or a command says. | It needs no new dependency and nothing registered in Windows. The newer kind needs a registry entry and a COM component to hear a click. When the window is closed there is Slack. |
