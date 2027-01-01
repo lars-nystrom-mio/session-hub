@@ -4,6 +4,7 @@ use crate::paths::home;
 use crate::used::millionths;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub fn claude_path() -> Option<PathBuf> {
@@ -61,6 +62,39 @@ pub fn messages_given(transcript: &Path) -> std::io::Result<Vec<String>> {
         said_in(text).map(as_typed)
     });
     Ok(given.collect())
+}
+
+/// Which of the messages that were `sent`, in that order, a message in a transcript is made of. Claude Code makes one of
+/// those that wait at the same time, with a line break between them, or two after the text of one with a picture. A
+/// picture without text can't be told from nothing, so there it only counts between two others.
+pub fn made_of(given: &str, sent: &[&str]) -> Range<usize> {
+    let run = |from: usize| {
+        if sent[from].is_empty() && !given.is_empty() {
+            return None;
+        }
+        let mut rest = given;
+        for (i, text) in sent.iter().enumerate().skip(from) {
+            let more = || rest.strip_prefix('\n').filter(|_| i > from);
+            let after = rest.strip_prefix(text);
+            let after = after.or_else(|| more()?.strip_prefix(text))?;
+            if after.is_empty() {
+                return Some(from..i + 1);
+            }
+            rest = match text.is_empty() {
+                true => after,
+                false => after.strip_prefix('\n')?,
+            };
+        }
+        None
+    };
+    // A command is always by itself, and its parts are written down without the space around them.
+    let command =
+        |text: &&str| text.starts_with('/') && text.split_whitespace().eq(given.split_whitespace());
+    let command = || sent.iter().position(command).map(|i| i..i + 1);
+    (0..sent.len())
+        .find_map(run)
+        .or_else(command)
+        .unwrap_or(0..0)
 }
 
 /// What the conversation has cost in the first `length` bytes of its transcript, in millionths of a dollar. Claude Code
@@ -147,6 +181,38 @@ mod tests {
         std::fs::write(&file, [&first, &long, "\n", said].concat()).unwrap();
         assert_eq!(cost_in(&file, u64::MAX).unwrap(), 500_000);
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn messages_that_waited_together_are_found_in_one() {
+        // As Claude Code 2.1.358 joined them, with the text blocks as `messages_given` gives them.
+        for (given, sent, found) in [
+            ("one", &["one"][..], 0..1),
+            ("one \n\n\ntwo\nthree", &["one \n\n", "two", "three"], 0..3),
+            (
+                "two\nthree",
+                &["one", "/cmd x", "two", "three", "four"],
+                2..4,
+            ),
+            ("one\none", &["one", "one", "one"], 0..2),
+            ("/cmd x", &["one", "/cmd  x "], 1..2),
+            // Pictures.
+            ("with picture\n\ntwo", &["with picture", "two"], 0..2),
+            ("with picture\n\n\ntwo", &["with picture", "\ntwo"], 0..2),
+            ("one\nwith picture", &["one", "with picture"], 0..2),
+            ("one\ntwo", &["one", "", "two"], 0..3),
+            ("two", &["", "two"], 1..2),
+            ("", &[""], 0..1),
+            // A line of a longer message is no message.
+            ("yes\ngo\nnow", &["go"], 0..0),
+            ("yes\ngo", &["go"], 0..0),
+            ("go\nnow", &["go"], 0..0),
+            ("\ngo", &["go"], 0..0),
+            ("one\nthree", &["one", "two", "three"], 0..0),
+            ("one", &[], 0..0),
+        ] {
+            assert_eq!(made_of(given, sent), found, "{given:?} {sent:?}");
+        }
     }
 
     #[test]

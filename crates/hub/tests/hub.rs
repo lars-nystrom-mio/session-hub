@@ -1963,7 +1963,8 @@ fn a_change_that_was_lost_on_the_way_is_told_again() {
     let lose = |window: &mut Window, change: &dyn Fn(), line: &str| {
         send(&hub, &id, "permission").unwrap();
         window.until("asked", |w| !w.needs.is_empty());
-        send(&hub, &id, "die").unwrap();
+        // A command, or it would become one message with the next.
+        send(&hub, &id, "/die").unwrap();
         change();
         send(&hub, &id, "never read").unwrap();
         window.until("told", |w| w.last().text.contains(line));
@@ -2001,6 +2002,51 @@ fn a_change_that_was_lost_on_the_way_is_told_again() {
         &|| set_repos(&hub, &id, &[&other]),
         "- Added: ",
     );
+    quit(&hub);
+}
+
+#[test]
+fn changes_told_in_messages_that_become_one_are_told_once() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    told_with(&hub, &mut window, &id, "hello");
+    send(&hub, &id, "permission").unwrap();
+    window.until("asked", |w| !w.needs.is_empty());
+    let first = window.needs[0].id.clone();
+    let changes = ["First", "Second", "Third"];
+    for (change, text) in changes.iter().zip(["permission", "more", "and more"]) {
+        write_note(&hub, &id, 0, change);
+        send(&hub, &id, text).unwrap();
+    }
+    // The same was said before, in a message of its own.
+    send(&hub, &id, "hello").unwrap();
+    let request = Request::Answer {
+        session: id.clone(),
+        need: first.clone(),
+        answer: Answer::Refuse,
+        pictures: vec![],
+    };
+    hub.ask(request).unwrap();
+    window.until("asked again", |w| {
+        w.needs.first().is_some_and(|n| n.id != first)
+    });
+    // Claude has all four, in one message.
+    quit(&hub);
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until("on again", |w| {
+        w.state == State::Idle && w.last().text.contains("The hub was restarted")
+    });
+    assert_eq!(told_with(&hub, &mut window, &id, "hello").0, NOTHING);
+    let transcript = transcript_in(&folder.0.join("claude/projects"), &id).unwrap();
+    let given = hub_core::claude::messages_given(&transcript).unwrap();
+    for change in changes {
+        let line = format!("): {change}\n");
+        let all: usize = given.iter().map(|g| g.matches(&line).count()).sum();
+        assert_eq!(all, 1, "{change} in {given:#?}");
+    }
     quit(&hub);
 }
 

@@ -19,7 +19,9 @@ use crate::wording::{Versions, version_of};
 use crate::worktree::{Worktree, make, name_for, remove_if_merged};
 use base64::prelude::*;
 use hub_core::account::{Account, api_key};
-use hub_core::claude::{claude_path, cost_in, messages_given, projects_dir, transcript_in};
+use hub_core::claude::{
+    claude_path, cost_in, made_of, messages_given, projects_dir, transcript_in,
+};
 use hub_core::commands::{Command, commands_of, is_clear, is_command, is_for_the_terminal};
 use hub_core::conversation::{CUT_OFF, Item, Kind, LOST, items_of, read_transcript};
 use hub_core::figures::{Figures, Refusal, UNKNOWN};
@@ -1090,18 +1092,12 @@ impl Inner {
             if known == Some(true) {
                 let transcript =
                     transcript_in(&self.projects(), self.sessions[at].record.conversation());
-                let mut given = transcript
-                    .and_then(|t| messages_given(&t).ok())
-                    .unwrap_or_default();
-                texts.retain(|Said { text, .. }| {
-                    // Claude Code writes the parts of a command down without the space around them.
-                    let command = text.starts_with('/');
-                    let same = |g: &String| {
-                        g == text || command && g.split_whitespace().eq(text.split_whitespace())
-                    };
-                    let found = given.iter().rposition(same);
-                    found.map(|i| given.swap_remove(i)).is_none()
-                });
+                let given = transcript.and_then(|t| messages_given(&t).ok());
+                // The newest first, since the same may have been said before.
+                for g in given.into_iter().flatten().rev() {
+                    let sent: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
+                    texts.drain(made_of(&g, &sent));
+                }
                 texts.insert(0, CUT_OFF.into());
                 self.add(at, vec![Item::new(Kind::Report, "", CUT_OFF)]);
             }
@@ -1168,14 +1164,19 @@ impl Inner {
         if record.telling.is_empty() {
             return vec![];
         }
-        let (given, mut from) = (self.given(at), 0);
+        // Which message, and how far into it, since Claude Code makes one of those that wait at the same time.
+        let (given, mut from) = (self.given(at), (0, 0));
         for (i, t) in record.telling.iter().enumerate() {
-            from = from.max(t.after);
-            let left = given.iter().skip(from);
-            let Some(place) = left.map(|g| g.contains(&t.text)).position(|has| has) else {
+            from = from.max((t.after, 0));
+            let place = given.iter().enumerate().skip(from.0).find_map(|(n, g)| {
+                let begin = if n == from.0 { from.1 } else { 0 };
+                let found = g[begin..].find(&t.text)?;
+                Some((n, begin + found + t.text.len()))
+            });
+            let Some(place) = place else {
                 return record.telling[i..].to_vec();
             };
-            from += place + 1;
+            from = place;
         }
         vec![]
     }

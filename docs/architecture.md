@@ -78,7 +78,7 @@ On Windows they go through an icon by the clock (`notify.rs`), which Windows sho
 
 A conversation keeps the wording of its instructions that it began with (`wording.rs`), also when the app is updated. A new one, or one begun again with `/clear`, gets the newest. What belongs to the session is filled in at each start: the folders, the notes, and the parts about a worktree and about earlier conversations. So these make no new version.
 
-What is filled in at a later start doesn't reach Claude by that. Claude Code writes down the instructions of a conversation's first request and goes by those until a compact, whatever it is started with (seen with 2.1.358). `--system-prompt-snapshot off` turns that off, and is only used in a terminal, since every change would cost a new prompt cache. That is why changed notes and folders are told in a message.
+What is filled in at a later start doesn't reach Claude by that. Claude Code writes down the instructions of a conversation's first request and goes by those until a compact, whatever it is started with (seen with 2.1.358). `--system-prompt-snapshot off` turns that off, and is only used in a terminal, since every change would cost a new prompt cache. That is why changed notes and folders are told in a message. The first request after a compact writes down the instructions anew, with the notes and folders that its process was started with.
 
 A version is a hash of the text, and `instructions/<version>.json` has the text. The tools' descriptions, and what else the hub says along the way, have a version of their own. A conversation can't keep those, since they go with what the hub can do. Together they are written as `3f2a1c9b+77aa01bc`. A conversation from before versions were kept, or whose text can't be found, keeps the newest text from then on and counts as `unknown`.
 
@@ -122,18 +122,22 @@ These cost time to find. Keep them in mind when writing the real version.
 - Remove `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the environment, or the session is billed to the key instead of the subscription.
 - Never pass `--bare`: it ignores the subscription's sign-in.
 - Pass the role's instructions and the MCP settings as files. `claude.cmd` can't take line breaks in an argument, and a token on the command line is visible to other programs.
-- Claude Code writes down the system prompt of a conversation's first request and uses it from then on, until a compact. What `--append-system-prompt-file` says at a later start is ignored. `--system-prompt-snapshot off` writes nothing down. The terminal has it, so that what begins there gets its instructions from the hub's next start.
+- Claude Code writes down the system prompt of a conversation's first request and uses it from then on, until a compact. What `--append-system-prompt-file` says at a later start is ignored. After a compact the next request writes down new ones, also when another process makes it. `--system-prompt-snapshot off` writes nothing down and goes by what the process was started with. The next process without it goes by the old ones again, unless the conversation was compacted meanwhile. The terminal has it, so that what begins there gets its instructions from the hub's next start.
 - Use `--resume` only when a transcript exists, otherwise `--session-id`.
 - Permission requests and questions arrive as `can_use_tool` control requests when `--permission-prompt-tool stdio` is set.
 - Set `alwaysLoad` for the hub in the MCP settings. Otherwise Claude Code hides the tools until the model searches for them.
 - A refused API request ends the turn with `subtype: "success"` and `is_error: true`. Only `is_error` tells.
 - An interrupt during a permission request withdraws it with `control_cancel_request`. The turn then ends as `error_during_execution`, with a diagnostic for its error text that isn't meant for people.
 - The answer to `initialize` lists the commands and skills that work with `-p`, before any message and without using tokens. They differ between folders, so the hub keeps them per session.
-- A message that comes during a turn reaches Claude with the next tool result, in the same turn. Only one that comes after the last tool call gets a turn of its own.
+- A message that comes during a turn reaches Claude with the next tool result, in the same turn. Only one that comes after the last tool call waits for the next turn.
+- Messages that wait for the next turn become one, with a line break between them, and get one answer. After the text of a message with a picture there are two line breaks. One that begins with `/` stays by itself, also when it is a path. `made_of` in `claude.rs` finds them again.
+- The transcript has each message word for word, also one that came during a turn: line breaks, backslashes, spaces at the ends, and the text next to a picture (seen with 2.1.358). After one with a picture comes a line of Claude Code's own, `[Image: source: …]`.
+- `queued_turn_count` in a turn's result only counts messages with the `origin` of a person, which the hub doesn't send, so it is always 0 (#151).
+- When `--add-dir` has changed since the last start, Claude Code tells Claude so itself with the next message. It says nothing of where sessions can start.
 - A message's `content` can be a list with pictures in base64 and a text. Claude Code looks for a command in the last one, so the text comes last. It makes large pictures smaller by itself (2000 pixels in 2.1.358), and writes the list to the transcript as it is.
 - An answer to `AskUserQuestion` only holds text. A message with pictures that is written just before the `control_response` reaches Claude in the same request as the answer.
 - A compact, by itself or by command, is a `compact_boundary` line, in the stream and in the transcript. The session keeps its id. `/clear` gives it a new one, after a `conversation_reset` line.
-- `initialize` can ask for hooks, which then arrive as `hook_callback` control requests. `PreCompact` and `SessionStart` with the source `compact` work so. `SessionStart` when the process starts doesn't. What the latter answers as `additionalContext` becomes part of the system prompt.
+- `initialize` can ask for hooks, which then arrive as `hook_callback` control requests. `PreCompact` and `SessionStart` with the source `compact` work so. `SessionStart` when the process starts doesn't. What the latter answers as `additionalContext` comes after the summary, as a system message in the conversation, and stays there when it is resumed.
 - A timer that goes off begins a turn after a `command_lifecycle` line with a `wakeup_source`. What the timer tools returned, such as when it goes off, is in `tool_use_result` of the line with the result.
 - `set_model` and `set_permission_mode` control requests change a running session.
 - `get_usage` with `skip_behaviors` tells how much of the plan is used. Without it, Claude Code reads through a week of conversations first.

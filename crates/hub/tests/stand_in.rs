@@ -130,8 +130,28 @@ fn a_conversation_keeps_its_instructions_until_a_compact() {
     assert_eq!(last_text(&s.until("result")), "You are a test.");
     s.send("/compact");
     s.until("result");
-    s.send("instructions");
-    assert_eq!(last_text(&s.until("result")), "You are another.");
+    s.end();
+    // It is the next request that counts, and not the compact.
+    for role in ["You are a third.", "You are a fourth."] {
+        let mut s = Session::start_as(&folder, id, true, role);
+        s.send("instructions");
+        assert_eq!(last_text(&s.until("result")), "You are a third.");
+        s.end();
+    }
+}
+
+#[test]
+fn messages_that_wait_become_one() {
+    let folder = Folder::new();
+    let mut s = Session::start(&folder, Uuid::new_v4(), false);
+    s.send("slow");
+    for text in ["one ", "two", "/src/a is a path", "three"] {
+        s.send(text);
+    }
+    s.until("result");
+    for text in ["one \ntwo", "/src/a is a path", "three"] {
+        assert_eq!(last_text(&s.until("result")), format!("You said: {text}"));
+    }
 }
 
 #[test]
