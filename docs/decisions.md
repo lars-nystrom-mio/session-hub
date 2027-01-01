@@ -4,6 +4,7 @@ Newest first. Add a line when something is settled that a later reader would oth
 
 | Date | Decision | Why |
 | --- | --- | --- |
+| 2027-01-01 | Use is shown as what it would have cost at the API's prices, and the window says "worth" and "at API prices". | It is the one figure that weighs models and kinds of tokens together, and Claude Code works it out. Sessions run on a subscription, so it must not look like a bill. |
 | 2027-01-01 | Notifications on the desktop come from the window, through an icon by the clock. They are on from the start, and say nothing of what a question or a command says. | It needs no new dependency and nothing registered in Windows. The newer kind needs a registry entry and a COM component to hear a click. When the window is closed there is Slack. |
 | 2027-01-01 | A conversation keeps the instructions that it began with. A new text reaches new conversations, and those begun again with `/clear`. | Anthropic advises it, and otherwise nothing that came of a conversation could be tied to one text. The tools' descriptions can't be kept, so they have a version of their own. |
 | 2027-01-01 | Each session's record counts how the work went, in numbers and fixed words. Sessions can add a note on what got in the way, in a file of its own on the PC. | The owner wants to see if a change to the instructions helped, without what was said ending up anywhere else. |

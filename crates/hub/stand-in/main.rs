@@ -14,11 +14,16 @@
 //! | `slow` | writes 200 words, 20 ms apart |
 //! | `fail` | a turn that the API refused |
 //! | `beyond` | the plan is used up, and it goes on at extra cost |
+//! | `dear` | a turn that costs much more than the others |
+//! | `late` | costs a dollar more after the turn has ended |
 //! | `die` | ends in the middle of the turn, with something on stderr |
 //! | `call` | uses one of the hub's tools: `call report {"kind":"DONE",…}` |
 //! | `/compact` | replaces what was said with a summary |
 //! | `notes` | says what it was given when it was compacted |
 //! | `count` | says how many messages the person has sent in the whole conversation |
+//!
+//! Each turn costs a cent, and `dear` a dollar. The total runs on within a process. One that ends by itself writes it to
+//! the transcript, and the next one goes on from the last that was written there, also after another that was killed.
 //!
 //! In a message that the hub passes on, the first word after the heading counts.
 //!
@@ -51,6 +56,8 @@ struct Claude {
     queued: Vec<Value>,
     /// When the timer goes off that it has set itself.
     wakes: Option<Instant>,
+    /// In dollars, as Claude Code says it with each result.
+    cost: f64,
 }
 
 /// Why a turn stopped before its end.
@@ -126,11 +133,21 @@ fn main() {
         hook: None,
         given: String::new(),
         queued: vec![],
+        cost: cost_in(&before),
         wakes: job.then(|| Instant::now() + Duration::from_millis(900)),
     };
     while let Some(content) = claude.next_message() {
         claude.turn(&content);
     }
+    claude.end();
+}
+
+/// What the last process that ended by itself wrote.
+fn cost_in(transcript: &str) -> f64 {
+    let all = transcript.lines().rev();
+    let mut all = all.filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    let last = all.find(|v| v["type"] == "cost-state");
+    last.and_then(|v| v["totalCostUSD"].as_f64()).unwrap_or(0.0)
 }
 
 fn refuse(why: &str) -> ! {
@@ -214,6 +231,15 @@ impl Claude {
         kind == "interrupt"
     }
 
+    fn end(&self) {
+        // Without a first message there is no conversation to write it to.
+        if self.transcript.exists() {
+            self.keep(
+                json!({"type":"cost-state","sessionId":self.session,"totalCostUSD":self.cost}),
+            );
+        }
+    }
+
     /// Claude Code takes `manual` and says `default`.
     fn mode(&self) -> &str {
         if self.mode == "manual" {
@@ -248,7 +274,9 @@ impl Claude {
             Some((head, body)) if head.starts_with("[hub]") => body,
             _ => text,
         };
-        let played = match body.split_whitespace().next().unwrap_or("") {
+        let first = body.split_whitespace().next().unwrap_or("");
+        self.cost += if first == "dear" { 1.0 } else { 0.01 };
+        let played = match first {
             "tool" => self.read_a_file(),
             "permission" | "/ask" => self.ask_permission(),
             "question" => self.ask_a_question(),
@@ -283,6 +311,12 @@ impl Claude {
                 ));
                 return self.result(json!({"subtype":"success","is_error":false,"result":"","local_command":"compact"}));
             }
+            "late" => {
+                let said = self.say_all("The rest runs on.");
+                self.result(json!({"subtype":"success","is_error":false,"result":"Done.","terminal_reason":"completed"}));
+                self.cost += 1.0;
+                return drop(said);
+            }
             "die" => {
                 self.stream("I was about to");
                 eprintln!("the stand-in was told to die");
@@ -310,7 +344,10 @@ impl Claude {
                 self.result(json!({"subtype":"error_during_execution","is_error":true,
                     "errors":["[ede_diagnostic] result_type=user"],"terminal_reason":"aborted_streaming"}));
             }
-            Err(Cut::InputClosed) => std::process::exit(0),
+            Err(Cut::InputClosed) => {
+                self.end();
+                std::process::exit(0)
+            }
         }
     }
 
@@ -543,7 +580,7 @@ impl Claude {
 
     fn result(&self, mut v: Value) {
         v["type"] = "result".into();
-        v["total_cost_usd"] = 0.01.into();
+        v["total_cost_usd"] = self.cost.into();
         v["queued_turn_count"] = self.queued.len().into();
         self.out(v);
     }

@@ -4,6 +4,7 @@
 //! Only numbers, versions, dates and fixed words are kept here, and never anything that was said.
 use crate::pull::Pull;
 use crate::session::{Role, Session};
+use crate::used::Used;
 use chrono::{Days, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,6 +70,9 @@ pub struct Day {
 pub struct Counts {
     #[serde(skip_serializing_if = "is_nothing")]
     pub turns: u32,
+    /// What the turns that ended on this day would have cost at the API's prices, in millionths of a dollar.
+    #[serde(skip_serializing_if = "is_nothing")]
+    pub cost: u64,
     /// Turns that failed, processes that ended by themselves, and starts that Claude Code or git refused.
     #[serde(skip_serializing_if = "is_nothing")]
     pub errors: u32,
@@ -114,6 +118,7 @@ impl Waits {
 impl Counts {
     fn add(&mut self, other: &Counts) {
         self.turns += other.turns;
+        self.cost += other.cost;
         self.errors += other.errors;
         self.silent += other.silent;
         self.direct += other.direct;
@@ -231,6 +236,16 @@ impl Figures {
         add(self.on(&today(), &now));
     }
 
+    pub fn used(&self) -> Used {
+        let of = |d: &Day| Used {
+            total: d.counts.cost,
+            day: d.day.clone(),
+            that_day: d.counts.cost,
+        };
+        let any = self.days.iter().filter(|d| d.counts.cost > 0);
+        any.map(of).collect::<Vec<_>>().iter().collect()
+    }
+
     pub fn refused(&mut self, why: Refusal) {
         let word = why.word().into();
         self.count(|c| *c.refused.entry(word).or_default() += 1);
@@ -316,7 +331,8 @@ impl Figures {
     }
 }
 
-fn today() -> String {
+/// As days are written here, in the PC's time zone.
+pub fn today() -> String {
     Local::now().date_naive().to_string()
 }
 

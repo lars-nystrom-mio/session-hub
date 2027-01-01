@@ -264,6 +264,7 @@ export component SessionList inherits Rectangle {
     callback new();
     in property <string> account;
     in property <string> signed-in-as;
+    in property <string> used-today;
     in property <string> build;
     in property <string> hub-build;
     // How many requests wait for the person, and whether they are what is shown.
@@ -323,6 +324,7 @@ export component SessionList inherits Rectangle {
         VerticalLayout {
             padding: 13px;
             padding-left: 20px;
+            if root.used-today != "": Text { text: root.used-today; color: Look.dim; font-size: Look.tiny; wrap: word-wrap; }
             if root.account != "": Text { text: root.account; color: Look.dim; font-size: Look.tiny; wrap: word-wrap; }
             if root.signed-in-as != "": Text { text: root.signed-in-as; color: Look.dim; font-size: Look.tiny; overflow: elide; }
             Text { text: root.build; color: Look.dim; font-size: Look.tiny; overflow: elide; }

@@ -1,6 +1,6 @@
 //! When something was said or done, in the PC's own time zone. Times are seconds since 1970, and 0 is unknown.
 use chrono::{DateTime, Datelike, Local, NaiveDate};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn local(at: u64) -> Option<DateTime<Local>> {
     let at = i64::try_from(at).ok().filter(|t| *t > 0)?;
@@ -10,6 +10,14 @@ fn local(at: u64) -> Option<DateTime<Local>> {
 pub fn now() -> u64 {
     let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH);
     since_1970.map_or(0, |d| d.as_secs())
+}
+
+/// How long until the next day begins.
+pub fn to_midnight() -> Duration {
+    let now = Local::now().naive_local();
+    let next = now.date().succ_opt().and_then(|d| d.and_hms_opt(0, 0, 1));
+    let left = next.and_then(|n| (n - now).to_std().ok());
+    left.unwrap_or(Duration::from_secs(3600))
 }
 
 /// `14:05`

@@ -20,6 +20,7 @@ use hub::terminal::InTerminal;
 use hub_core::account::{Account, Window as Period};
 use hub_core::asked::{Ask as Asked, asked_by};
 use hub_core::conversation::{Item, Kind};
+use hub_core::figures::today;
 use hub_core::notes::Note;
 use hub_core::pull::Pull;
 use hub_core::search::Found;
@@ -28,6 +29,7 @@ use hub_core::settings::{ForNew, Settings, Told};
 use hub_core::slack::{Going, How, Keys, NEW_APP};
 use hub_core::steps::{now, progress};
 use hub_core::untold::{Name, Untold};
+use hub_core::used::Used;
 use hub_core::wire::{Answer, NewSession, Outcome, Request};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, TimerMode, VecModel, Weak};
 use std::cell::RefCell;
@@ -76,6 +78,8 @@ pub struct Window {
     to_save: slint::Timer,
     /// Runs while something waits for the person, to show for how long.
     waits: slint::Timer,
+    /// Runs out at midnight, when nothing has been used today.
+    midnight: slint::Timer,
     /// What the person has folded or opened in the list. Orchestrators are open from the start, while `PUT_AWAY`,
     /// `ARCHIVED` and `done_under` are folded.
     turned: HashSet<String>,
@@ -161,6 +165,7 @@ impl Window {
             send_when_pasted: None,
             to_save: slint::Timer::default(),
             waits: slint::Timer::default(),
+            midnight: slint::Timer::default(),
             turned: HashSet::new(),
             list,
             account: Account::default(),
@@ -541,6 +546,32 @@ impl Window {
         app.set_costs(warning.into());
     }
 
+    /// What all sessions have used today, and under its name what the orchestrator that is shown has used.
+    fn show_used(&self) {
+        let app = self.app.unwrap();
+        let all = self.entries.iter().map(|e| &e.session.used);
+        let all = all.chain(self.archived.iter().map(|a| &a.used));
+        let day = today();
+        let today = worth(all.map(|u| u.on(&day)).sum());
+        if today.is_empty() {
+            self.midnight.stop();
+        } else {
+            let left = clock::to_midnight();
+            self.midnight
+                .start(TimerMode::SingleShot, left, || with(|w| w.show_used()));
+        }
+        app.set_used_today(match today.as_str() {
+            "" => "".into(),
+            _ => format!("Today: use {today}").into(),
+        });
+        if let Some(at) = self.find(&self.selected) {
+            // First, since the names of many repositories don't fit.
+            let parts = [used_by(&self.entries, at), about(&self.entries[at].session)];
+            let parts = parts.into_iter().filter(|p| !p.is_empty());
+            app.set_about(parts.collect::<Vec<_>>().join(" · ").into());
+        }
+    }
+
     fn find(&self, id: &str) -> Option<usize> {
         self.entries.iter().position(|e| e.session.id == id)
     }
@@ -696,7 +727,7 @@ impl Window {
         let parent = s.parent.as_ref().and_then(|p| self.find(p));
         let under = parent.map_or("", |at| &self.entries[at].session.name);
         app.set_under(under.into());
-        app.set_about(about(s).into());
+        self.show_used();
         app.set_busy(matches!(s.state, State::Working | State::Waiting));
         app.set_in_terminal(s.state == State::Terminal);
         app.set_can_open(matches!(s.state, State::Idle | State::Stopped));
@@ -1363,6 +1394,7 @@ impl Window {
 
     fn show_list(&mut self) {
         self.show_account();
+        self.show_used();
         self.show_rows();
         self.show_needs();
         self.show_plan();
@@ -1839,6 +1871,31 @@ fn account_in_words(a: &Account, now: SystemTime) -> String {
     parts.join(" · ")
 }
 
+/// What an orchestrator has used, its sessions included. Nothing for another session.
+fn used_by(all: &[Entry], at: usize) -> String {
+    let s = &all[at].session;
+    if s.role != Role::Orchestrator {
+        return String::new();
+    }
+    let own = |o: &&Entry| o.session.id == s.id || o.session.parent.as_ref() == Some(&s.id);
+    let used: Used = all.iter().filter(own).map(|e| &e.session.used).collect();
+    match worth(used.total) {
+        none if none.is_empty() => none,
+        worth => format!("Use {worth}"),
+    }
+}
+
+/// In words that don't make it look like a bill, since sessions run on a subscription. Nothing for nothing.
+fn worth(millionths: u64) -> String {
+    let cents = (millionths + 5_000) / 10_000;
+    let (dollars, cents) = (cents / 100, cents % 100);
+    match millionths {
+        0 => String::new(),
+        1..5_000 => "worth less than $0.01 at API prices".into(),
+        _ => format!("worth ${dollars}.{cents:02} at API prices"),
+    }
+}
+
 /// `31 Dec 03:40 · c3f822c`, from what `crates/version` says.
 pub fn build_in_words(version: &str) -> String {
     let mut parts = version.split(' ');
@@ -2265,6 +2322,24 @@ mod tests {
     use hub_core::session::Reported;
     use serde_json::json;
 
+    #[test]
+    fn an_orchestrator_has_used_what_its_sessions_have() {
+        assert_eq!(worth(0), "");
+        assert_eq!(worth(4_999), "worth less than $0.01 at API prices");
+        assert_eq!(worth(5_000), "worth $0.01 at API prices");
+        assert_eq!(worth(12_995_000), "worth $13.00 at API prices");
+        let mut all = entries();
+        for (e, n) in all.iter_mut().zip(1..) {
+            e.session.used = Used {
+                total: n * 1_000_000,
+                ..Used::default()
+            };
+        }
+        // `checkout` is the first, and its four sessions come after it.
+        assert_eq!(used_by(&all, 0), "Use worth $15.00 at API prices");
+        assert_eq!(used_by(&all, 1), "");
+    }
+
     fn entries() -> Vec<Entry> {
         let samples = crate::samples::samples().into_iter();
         let entry = |s: crate::samples::Sample| Entry {
@@ -2398,6 +2473,7 @@ mod tests {
         let mut turned = HashSet::new();
         assert!(list_archived(&[], &turned, 0).is_empty());
         let mut a = Archived {
+            used: Used::default(),
             file: "Kassan 1.zip".into(),
             name: "Kassan".into(),
             at: 1_798_709_063,

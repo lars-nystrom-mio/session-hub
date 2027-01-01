@@ -28,6 +28,8 @@ export component App inherits Window {
     // What the sessions run on, and a warning when it costs extra.
     in property <string> account;
     in property <string> signed-in-as;
+    // By all sessions. Empty when it is nothing.
+    in property <string> used-today;
     in property <string> costs;
 
     // The list on the left.
@@ -243,6 +245,7 @@ export component App inherits Window {
                 sessions: root.sessions;
                 account: root.account;
                 signed-in-as: root.signed-in-as;
+                used-today: root.used-today;
                 build: root.build;
                 hub-build: root.hub-build;
                 selected: root.on-a-page && !root.memory-open ? "" : root.selected;

@@ -14,6 +14,7 @@ use crate::store::{Record, read, read_from};
 use hub_core::conversation::Item;
 use hub_core::pictures;
 use hub_core::session::Archived;
+use hub_core::used::Used;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -40,6 +41,9 @@ struct Contents {
     at: u64,
     /// Ids, the orchestrator's first.
     sessions: Vec<String>,
+    /// By all of them, so that the day's sum doesn't need their records.
+    #[serde(default)]
+    used: Used,
 }
 
 #[derive(Clone)]
@@ -138,7 +142,14 @@ impl Archive {
         std::fs::create_dir_all(&self.folder).map_err(in_words)?;
         let zip = self.folder.join(file);
         let (part, moving) = (zip.with_extension("part"), zip.with_extension("moving"));
+        let record = |id: &String| read(&self.sessions.join(id).join("session.json"), id).ok();
+        let used: Vec<_> = ids
+            .iter()
+            .filter_map(record)
+            .map(|r| r.figures.used())
+            .collect();
         let contents = Contents {
+            used: used.iter().collect(),
             version: VERSION,
             name: name.into(),
             at,
@@ -400,6 +411,7 @@ fn about(path: &Path) -> Answer<Archived> {
         name: c.name,
         at: c.at,
         sessions: c.sessions.len() - 1,
+        used: c.used,
         bytes: path.metadata().map_or(0, |m| m.len()),
         busy: false,
         problem: String::new(),
