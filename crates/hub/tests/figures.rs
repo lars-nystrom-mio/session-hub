@@ -288,3 +288,18 @@ fn what_is_archived_is_summed_up_too() {
     t.quit();
     assert_eq!(t.summary(), before);
 }
+
+#[test]
+fn a_start_that_fails_is_an_error() {
+    let t = Trial::new();
+    let work = t.folder.0.join("work");
+    std::fs::remove_dir_all(&work).unwrap();
+    let request = Request::Send {
+        session: t.id.clone(),
+        text: "hello".into(),
+        pictures: vec![],
+    };
+    assert!(t.hub.ask(request).unwrap_err().contains("is gone"));
+    t.own(|r| sum(r, |c| c.errors) == 1);
+    t.quit();
+}

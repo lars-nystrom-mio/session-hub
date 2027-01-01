@@ -28,6 +28,17 @@ pub fn is_clear(text: &str, known: &[Command]) -> bool {
     name == CLEAR || CLEAR_TOO.contains(&name) && known.iter().all(|c| c.name != name)
 }
 
+/// Whether a message is a command that only a terminal has, such as `/exit`. It says nothing to Claude. `known` are the
+/// commands that work in the app.
+pub fn is_for_the_terminal(text: &str, known: &[Command]) -> bool {
+    let first = text.split_whitespace().next().unwrap_or("");
+    let name = first.strip_prefix('/').filter(|n| !n.contains('/'));
+    name.is_some_and(|name| {
+        let is = |c: &Command| c.name == name || c.aliases.iter().any(|a| a == name);
+        !known.iter().any(is)
+    })
+}
+
 /// The commands in Claude Code's answer to `initialize`. With `-p` it leaves out most that need a terminal.
 pub fn commands_of(answer: &Value) -> Vec<Command> {
     let all = answer["commands"].as_array().into_iter().flatten();
@@ -72,6 +83,17 @@ fn command_of(v: &Value) -> Option<Command> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn some_commands_are_only_for_a_terminal() {
+        let known = [Command {
+            name: "deliver".into(),
+            ..Command::default()
+        }];
+        let only = |text: &str| is_for_the_terminal(text, &known);
+        assert!(only("/exit") && only("/model opus"));
+        assert!(!only("/deliver 12") && !only("go on") && !only("/home/me/file is wrong"));
+    }
 
     #[test]
     fn only_what_works_here() {

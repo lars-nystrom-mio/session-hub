@@ -23,8 +23,8 @@ pub struct Figures {
     pub now: Versions,
     /// One for each day and each set of versions, in the order that they came.
     pub days: Vec<Day>,
-    /// What waits for the person. The session says so itself, so it isn't kept here.
-    #[serde(skip)]
+    /// What waits for the person.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<Waiting>,
 }
 
@@ -174,38 +174,61 @@ impl Refusal {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum On {
     Question,
     Permission,
-    Approval,
+    /// The go for a plan.
+    Go,
+    /// What to do with finished work.
+    Review,
 }
 
-/// Since when, in microseconds since 1970. No two of a session's begin in the same one.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Waiting(On, u64);
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Waiting {
+    on: On,
+    /// In microseconds since 1970. No two of a session's begin in the same one.
+    since: u64,
+    /// What the session ran with then, which may have changed when the answer comes.
+    #[serde(default)]
+    ran: Versions,
+}
 
-fn waiting(s: &Session) -> Vec<Waiting> {
+impl Waiting {
+    /// A session has at most one review, and reporting it again doesn't make it another.
+    fn is(&self, other: &Waiting) -> bool {
+        self.on == other.on && (self.on == On::Review || self.since == other.since)
+    }
+}
+
+fn waiting(s: &Session, ran: &Versions) -> Vec<Waiting> {
+    let wait = |on, since| Waiting {
+        on,
+        since,
+        ran: ran.clone(),
+    };
     let needs = s.needs.iter().map(|n| match n.is_question() {
-        true => Waiting(On::Question, n.asked),
-        false => Waiting(On::Permission, n.asked),
+        true => wait(On::Question, n.asked),
+        false => wait(On::Permission, n.asked),
     });
-    let questions = s.questions.iter().map(|q| Waiting(On::Question, q.since));
+    let questions = s.questions.iter().map(|q| wait(On::Question, q.since));
     let gate = s.plan.as_ref().and_then(|p| p.gate.as_ref());
-    let gate = gate.map(|g| Waiting(On::Approval, g.since));
+    let gate = gate.map(|g| wait(On::Go, g.since));
     // Also while it works on something else, unlike what the window shows.
     let over = s.pull.as_ref().is_some_and(Pull::is_over);
     let review = s.reported.as_ref().filter(|r| r.kind == "IN_REVIEW");
     let review = review.filter(|r| !r.seen && !over);
-    let review = review.map(|r| Waiting(On::Approval, r.at * 1_000_000));
+    let review = review.map(|r| wait(On::Review, r.at * 1_000_000));
     let all = needs.chain(questions).chain(gate).chain(review);
     // An earlier hub may not have written down when.
-    all.filter(|w| w.1 > 0).collect()
+    all.filter(|w| w.since > 0).collect()
 }
 
 impl Figures {
     pub fn count(&mut self, add: impl FnOnce(&mut Counts)) {
-        add(self.on(&today()));
+        let now = self.now.clone();
+        add(self.on(&today(), &now));
     }
 
     pub fn refused(&mut self, why: Refusal) {
@@ -213,12 +236,12 @@ impl Figures {
         self.count(|c| *c.refused.entry(word).or_default() += 1);
     }
 
-    fn on(&mut self, day: &str) -> &mut Counts {
-        let same = |d: &Day| d.day == day && d.ran == self.now;
+    fn on(&mut self, day: &str, ran: &Versions) -> &mut Counts {
+        let same = |d: &Day| d.day == day && d.ran == *ran;
         let at = self.days.iter().rposition(same).unwrap_or_else(|| {
             self.days.push(Day {
                 day: day.into(),
-                ran: self.now.clone(),
+                ran: ran.clone(),
                 counts: Counts::default(),
             });
             self.days.len() - 1
@@ -235,7 +258,8 @@ impl Figures {
         };
         told(&mut self.now);
         // What was counted before the first one belongs to it.
-        let before = self.days.iter_mut().map(|d| &mut d.ran);
+        let waited = self.waiting.iter_mut().map(|w| &mut w.ran);
+        let before = self.days.iter_mut().map(|d| &mut d.ran).chain(waited);
         before.filter(|r| r.instructions.is_empty()).for_each(told);
     }
 
@@ -243,36 +267,52 @@ impl Figures {
     pub fn runs(&mut self, claude: &str, model: &str) -> bool {
         (self.now.claude, self.now.model) = (claude.into(), model.into());
         let before = self.days.len();
-        self.on(&today());
+        self.count(|_| {});
         self.days.len() > before
     }
 
     /// Count what no longer waits. Called each time something about the session may have changed. `now` is in
     /// microseconds since 1970.
     pub fn follow(&mut self, session: &Session, now: u64) {
-        let new = waiting(session);
-        let old = std::mem::take(&mut self.waiting);
-        for Waiting(on, since) in old.into_iter().filter(|w| !new.contains(w)) {
+        for Waiting { on, since, ran } in self.no_longer_waits(session) {
+            // It went on to something else before the person had decided.
+            let kind = session.reported.as_ref().map_or("", |r| r.kind.as_str());
+            if on == On::Review && !matches!(kind, "IN_REVIEW" | "DONE" | "PARKED") {
+                continue;
+            }
             let took = now.saturating_sub(since) / 1_000_000;
-            self.count(|c| {
-                let waits = match on {
-                    On::Question => &mut c.questions,
-                    On::Permission => &mut c.permissions,
-                    On::Approval => &mut c.approvals,
-                };
-                waits.add(&Waits {
-                    n: 1,
-                    total: took,
-                    longest: took,
-                });
+            let c = self.on(&today(), &ran);
+            let waits = match on {
+                On::Question => &mut c.questions,
+                On::Permission => &mut c.permissions,
+                On::Go | On::Review => &mut c.approvals,
+            };
+            waits.add(&Waits {
+                n: 1,
+                total: took,
+                longest: took,
             });
         }
+    }
+
+    /// Take over what waits now, and give what did before and doesn't any more.
+    fn no_longer_waits(&mut self, session: &Session) -> Vec<Waiting> {
+        let mut new = waiting(session, &self.now);
+        let old = std::mem::take(&mut self.waiting);
+        let mut gone = vec![];
+        for w in old {
+            match new.iter_mut().find(|n| n.is(&w)) {
+                Some(n) => *n = w,
+                None => gone.push(w),
+            }
+        }
         self.waiting = new;
+        gone
     }
 
     /// What it asked Claude Code for was called off, and nobody answered. That isn't counted.
     pub fn called_off(&mut self, session: &Session) {
-        self.waiting = waiting(session);
+        self.no_longer_waits(session);
     }
 }
 
@@ -493,6 +533,37 @@ mod tests {
             f.follow(&with(after), 160 * S);
             assert_eq!(f.days[0].counts.approvals.total, 60);
         }
+    }
+
+    #[test]
+    fn a_review_that_is_reported_again_is_the_same() {
+        let report = |kind: &str, at: u64| json!({"reported":{"kind":kind,"summary":"","at":at}});
+        let mut f = Figures::default();
+        f.follow(&with(report("IN_REVIEW", 100)), 100 * S);
+        // Also when another hub has taken over meanwhile.
+        let mut f: Figures = serde_json::from_value(json!(f)).unwrap();
+        f.follow(&with(report("IN_REVIEW", 130)), 130 * S);
+        assert!(f.days.is_empty());
+        f.follow(&with(report("DONE", 220)), 220 * S);
+        let approvals = &f.days[0].counts.approvals;
+        assert_eq!((approvals.n, approvals.total), (1, 120));
+        // It had a question instead, so nothing was approved.
+        f.follow(&with(report("IN_REVIEW", 300)), 300 * S);
+        f.follow(&with(report("QUESTION", 310)), 310 * S);
+        assert_eq!(f.days[0].counts.approvals.n, 1);
+    }
+
+    #[test]
+    fn a_wait_belongs_to_the_version_it_began_with() {
+        let mut f = Figures::default();
+        let asks = json!({"questions":[{"id":"q","name":"q","text":"","choices":[],"recommend":1,"why":"",
+            "since":S}]});
+        f.starts("aa", "t", "");
+        f.follow(&with(asks), 2 * S);
+        f.starts("bb", "t", "");
+        f.follow(&session(), 9 * S);
+        assert_eq!(f.days.len(), 1);
+        assert_eq!(f.days[0].ran.instructions, "aa");
     }
 
     #[test]

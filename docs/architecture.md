@@ -81,7 +81,7 @@ A version is a hash of the text, and `instructions/<version>.json` has the text.
 
 - Turns, errors, turns without a report, and messages that the person wrote to it past its orchestrator.
 - Starts that the hub refused, by `Refusal` in `figures.rs` in core.
-- How long questions, permission requests and approvals waited. An approval is a plan that waits for the go, or work in review. The hub compares what waits at each save, so nothing has to say that a wait is over. A permission request or a question from Claude Code that was called off, or that ended with its process, isn't counted. A question that an orchestrator takes back is. A review ends when the hub hears that the pull request is merged, which can be a while after it was.
+- How long questions, permission requests and approvals waited. An approval is a plan that waits for the go, or work in review. The hub compares what waits at each save, so nothing has to say that a wait is over. A permission request or a question from Claude Code that was called off, or that ended with its process, isn't counted. A question that an orchestrator takes back is. A review ends when the hub hears that the pull request is merged, which can be a while after it was, or when the session reports `DONE` or `PARKED`. One that is reported again is the same review, and one that the session left for a question or other work isn't counted. A wait counts for the versions that it began with.
 
 `figures.cmd` sums them up per version, for the last seven days or the period that is asked for. It reads the files itself, those in the archive too, so no hub has to run.
 

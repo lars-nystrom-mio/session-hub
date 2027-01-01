@@ -19,7 +19,7 @@ use crate::worktree::{Worktree, make, name_for, remove_if_merged};
 use base64::prelude::*;
 use hub_core::account::{Account, api_key};
 use hub_core::claude::{claude_path, messages_given, projects_dir, transcript_in};
-use hub_core::commands::{Command, commands_of, is_clear};
+use hub_core::commands::{Command, commands_of, is_clear, is_for_the_terminal};
 use hub_core::conversation::{CUT_OFF, Item, Kind, LOST, items_of, read_transcript};
 use hub_core::figures::{Figures, Refusal, UNKNOWN};
 use hub_core::notes::{self, as_text};
@@ -607,6 +607,7 @@ impl Inner {
             Err(e) => {
                 self.note(at, "got no worktree");
                 if self.sessions[at].record.session.state == State::Queued {
+                    self.had_an_error(at);
                     self.could_not_start(at, &e);
                 }
             }
@@ -2067,9 +2068,11 @@ impl Inner {
         self.note(at, "is back from a terminal");
         if !new.is_empty() {
             if self.sessions[at].is_child() {
-                let theirs = new.iter().filter(|i| i.kind == Kind::User).count() as u32;
-                let figures = &mut self.sessions[at].record.figures;
-                figures.count(|c| c.direct += theirs);
+                let r = &mut self.sessions[at];
+                let said =
+                    |i: &&Item| i.kind == Kind::User && !is_for_the_terminal(&i.text, &r.commands);
+                let theirs = new.iter().filter(said).count() as u32;
+                r.record.figures.count(|c| c.direct += theirs);
             }
             self.add(at, vec![Item::new(Kind::Note, "", "In a terminal")]);
             self.add(at, new);
@@ -2158,6 +2161,19 @@ impl Inner {
 
     /// Start a process. True when Claude has the conversation from before.
     fn launch(&mut self, at: usize) -> Answer<bool> {
+        let started = self.try_to_launch(at);
+        if started.is_err() {
+            self.had_an_error(at);
+        }
+        started
+    }
+
+    fn had_an_error(&mut self, at: usize) {
+        self.sessions[at].record.figures.count(|c| c.errors += 1);
+        self.save(at);
+    }
+
+    fn try_to_launch(&mut self, at: usize) -> Answer<bool> {
         let (mut command, resume) = self.with_launch(at, |l| (l.command(), l.resume))?;
         let id = self.sessions[at].record.session.id.clone();
         if let Some(c) = &self.config.claude_config {
@@ -2214,6 +2230,7 @@ impl Inner {
             self.sessions[at].record.unanswered.clear();
             self.save(at);
             self.add(at, vec![Item::new(Kind::Error, "Claude stopped", why)]);
+            self.had_an_error(at);
             self.tell_parent(at, "stopped unexpectedly");
         }
         if to_terminal && !self.quitting {
@@ -2956,6 +2973,7 @@ impl Inner {
             self.set_state(at, State::Idle);
         }
         if v["is_error"] == true && !aborted {
+            self.had_an_error(at);
             self.tell_parent(at, "had an error and has stopped working");
         } else if !aborted && !self.quitting {
             self.tell_if_silent(at);
@@ -2992,10 +3010,7 @@ impl Inner {
              or tell the person if it keeps failing.",
             s.name
         );
-        let record = &mut self.sessions[at].record;
-        record.owes = false;
-        record.figures.count(|c| c.errors += 1);
-        self.save(at);
+        self.sessions[at].record.owes = false;
         self.wake_parent(at, &text);
     }
 
