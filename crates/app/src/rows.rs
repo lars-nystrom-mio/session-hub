@@ -1,9 +1,9 @@
 //! A conversation as the window's list wants it. What a row looks like is made when the row comes into view.
 use crate::color::colored;
 use crate::feed::{Answered, Change, Feed, Fold, Part, Row, Steps};
-use crate::markdown::{Block, typed};
 use crate::{Cell, Line, Piece, RowKind, RowView, TableRow, Tone, Went, clock, pictures, words};
 use hub_core::conversation::{Item, Kind};
+use hub_core::markdown::{Block, typed};
 use hub_core::passed;
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, StyledText, VecModel};
 use std::borrow::Cow;
@@ -204,10 +204,33 @@ fn person_view(feed: &Feed, item: usize, text: &str) -> RowView {
 
 /// The person's words as the blocks in their bubble. Too much text for one row is shown as it is, without its middle.
 fn pieces(words: &str) -> Vec<Piece> {
+    cut_to_fit(words, typed(words))
+}
+
+/// The same for a question, which `blocks` are made from.
+pub fn pieces_of(words: &str, blocks: Vec<Block>) -> ModelRc<Piece> {
+    model(cut_to_fit(words, blocks).into_iter())
+}
+
+/// A sentence or two about something, which nothing goes missing in.
+pub fn remark(text: &str) -> StyledText {
+    match &typed(text)[..] {
+        [
+            Block::Text {
+                md,
+                marker,
+                quote: false,
+                ..
+            },
+        ] if marker.is_empty() => styled(md),
+        _ => StyledText::from_plain_text(text),
+    }
+}
+
+fn cut_to_fit(words: &str, blocks: Vec<Block>) -> Vec<Piece> {
     if words.is_empty() {
         return vec![];
     }
-    let blocks = typed(words);
     let code = blocks.iter().map(|b| match b {
         Block::Code { text, .. } => text.len(),
         _ => 0,

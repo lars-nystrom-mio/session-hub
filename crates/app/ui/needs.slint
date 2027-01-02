@@ -2,12 +2,14 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Look, Button, Field } from "look.slint";
 import { Lights, PullView } from "list.slint";
-import { Line, Mono } from "conversation.slint";
+import { Line, Mono, Piece, Pieces } from "conversation.slint";
 import { Pictures, Pasting } from "pictures.slint";
 
-// `advice` says that it is recommended, and why.
-export struct Choice { label: string, about: string, advice: string, picked: bool }
-export struct Question { text: string, multi: bool, options: [Choice], other: string }
+// Said about a choice. `advice` is that it is recommended, and why.
+export struct Remark { text: styled-text, advice: bool }
+export struct Choice { label: string, about: [Remark], picked: bool }
+// `pieces` is the text as it is shown.
+export struct Question { text: string, pieces: [Piece], multi: bool, options: [Choice], other: string }
 export struct NeedView {
     id: string,
     // The id of the session that asks.
@@ -72,8 +74,13 @@ component Option inherits Rectangle {
         VerticalLayout {
             horizontal-stretch: 1;
             Text { text: o.label; color: Look.text; font-size: Look.size; wrap: word-wrap; }
-            if o.about != "": Text { text: o.about; color: Look.dim; font-size: Look.small; wrap: word-wrap; }
-            if o.advice != "": Text { text: o.advice; color: Look.accent; font-size: Look.small; wrap: word-wrap; }
+            for a in o.about: StyledText {
+                text: a.text;
+                default-color: a.advice ? Look.accent : Look.dim;
+                default-font-size: Look.small;
+                link-color: Look.accent;
+                min-width: 0px;
+            }
         }
     }
 }
@@ -169,15 +176,16 @@ export component NeedCard inherits Rectangle {
                     spacing: 2px;
                     HorizontalLayout {
                         spacing: 7px;
+                        // Or a list at its end would run into the choices.
+                        padding-bottom: q.pieces.length > 1 ? 7px : 0px;
                         if need.plan: Text { text: "Q" + (qi + 1); color: Look.warn; font-size: Look.size; }
-                        Text {
-                            text: q.text;
-                            color: Look.text;
-                            font-size: Look.size;
-                            font-weight: need.plan ? 400 : 600;
-                            wrap: word-wrap;
-                            min-width: 0px;
+                        Pieces {
+                            pieces: q.pieces;
+                            room: all.width - 10px - (need.plan ? 28px : 0px);
+                            edge: Look.edge;
+                            can-copy: false;
                             horizontal-stretch: 1;
+                            link(url) => { root.link(url); }
                         }
                     }
                     if q.multi: Text { text: "Pick one or several"; color: Look.dim; font-size: Look.small; }

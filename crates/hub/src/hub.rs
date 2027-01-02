@@ -2005,7 +2005,7 @@ impl Inner {
                 if answer.is_empty() && pictures.is_empty() {
                     return Err("The answer doesn't fit what was asked.".into());
                 }
-                let text = format!("{}\n{answer}", asked.text);
+                let text = with_answer(&asked.text, answer);
                 let questions = vec![asked.text.clone()];
                 self.send_answers(at, Kind::User, Said::new(text, pictures), questions)?;
             }
@@ -3365,7 +3365,7 @@ impl Inner {
             ),
             Chosen::Choose(answers) => {
                 input["answers"] = json!(answers);
-                let said: Vec<_> = answers.iter().map(|(q, a)| format!("{q}\n{a}")).collect();
+                let said: Vec<_> = answers.iter().map(|(q, a)| with_answer(q, a)).collect();
                 (
                     json!({"behavior":"allow","updatedInput":input}),
                     Item {
@@ -4355,6 +4355,17 @@ impl Run {
 }
 
 /// So that an orchestrator knows that it needn't describe them.
+/// What the person was asked and what they answered, for the session. After several lines the answer stands apart, or it
+/// would be read as part of a list that the question ends with.
+fn with_answer(question: &str, answer: &str) -> String {
+    let apart = if question.contains('\n') {
+        "\n\n"
+    } else {
+        "\n"
+    };
+    format!("{question}{apart}{answer}")
+}
+
 fn along(pictures: &[String]) -> String {
     match pictures.len() {
         0 => String::new(),

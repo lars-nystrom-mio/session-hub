@@ -1633,6 +1633,7 @@ dependencies = [
  "base64",
  "flate2",
  "hub-core",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "tiny_http",
@@ -1648,6 +1649,7 @@ name = "hub-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "pulldown-cmark",
  "serde",
  "serde_json",
 ]
@@ -3932,7 +3934,6 @@ dependencies = [
  "hub-core",
  "i-slint-compiler",
  "image",
- "pulldown-cmark",
  "rfd",
  "serde_json",
  "slint",

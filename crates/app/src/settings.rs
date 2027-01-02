@@ -1,7 +1,7 @@
 //! What the page with the app's settings shows.
-use crate::markdown::{Block, blocks};
 use crate::rows::styled;
 use crate::{Amount, Paragraph};
+use hub_core::markdown::{Block, blocks};
 use slint::{ModelRc, VecModel};
 
 /// What the person can pick, and what is chosen now if someone has written another number in the file.

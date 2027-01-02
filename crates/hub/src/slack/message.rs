@@ -3,9 +3,11 @@
 //! All text shows as it was written: a command or a name must not be able to look like something else, or like a button.
 //! Slack runs the lines of a plain text together, so what has lines is rich text, or code when it can be allowed.
 use hub_core::asked::{Ask, all_of, items, of_request, says, warnings};
+use hub_core::markdown::{Block, asked};
 use hub_core::session::Session;
 use hub_core::slack::How;
 use hub_core::wire::{Answer as Given, Request};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -153,7 +155,7 @@ pub fn answered(s: &Session, ask: &Ask, said: &Said) -> Value {
     }
     // The choices that weren't taken are of no use any more.
     for (question, answer) in &said.answers {
-        blocks.push(rich(vec![bold(&cut(question, PART))]));
+        blocks.extend(question_of(&cut(question, PART)));
         let answer = cut(answer, PART);
         blocks.push(rich(vec![plain_part("You answered: "), bold(&answer)]));
     }
@@ -206,13 +208,12 @@ fn body(ask: &Ask) -> Option<Vec<Value>> {
             all.extend(code(&all_of(n)));
         }
         Ask::Need(_) | Ask::Question(_) => {
-            let asked = questions(ask);
-            for (n, q) in asked.iter().enumerate() {
-                if asked.len() > 1 {
+            let all_asked = questions(ask);
+            for (n, q) in all_asked.iter().enumerate() {
+                if all_asked.len() > 1 {
                     all.push(rich(vec![bold(&format!("Question {}", n + 1))]));
                 }
-                let parts = parts(&q.text, letters);
-                all.extend(parts.iter().map(|p| rich(vec![bold(p)])));
+                all.extend(question_of(&q.text));
                 for (n, c) in q.choices.iter().enumerate() {
                     let mut one = vec![bold(&format!("{}. {}", n + 1, c.label))];
                     if !c.about.is_empty() {
@@ -390,6 +391,99 @@ fn rich(all: Vec<Value>) -> Value {
 
 fn plain_part(text: &str) -> Value {
     json!({"type":"text","text":some(text)})
+}
+
+/// A question as in the window: what is asked in bold, and lists and code as such. One that is too long for that is
+/// shown as it was written.
+fn question_of(text: &str) -> Vec<Value> {
+    let blocks: Vec<_> = asked(text).iter().filter_map(drawn).collect();
+    if blocks.is_empty() || blocks.len() > 20 || blocks.iter().any(|b| size_of(b) > PART) {
+        return parts(text, letters)
+            .iter()
+            .map(|p| rich(vec![plain_part(p)]))
+            .collect();
+    }
+    blocks
+}
+
+fn drawn(block: &Block) -> Option<Value> {
+    Some(match block {
+        Block::Text {
+            md, indent, marker, ..
+        } => {
+            let mut all = inline(md, false);
+            if !marker.is_empty() {
+                let before = "\u{a0}".repeat(4 * *indent as usize);
+                all.insert(0, plain_part(&format!("{before}{marker} ")));
+            }
+            rich(all)
+        }
+        Block::Heading { md, .. } => rich(inline(md, true)),
+        Block::Code { text, .. } => json!({"type":"rich_text","elements":[
+            {"type":"rich_text_preformatted","elements":[plain_part(text)]}]}),
+        Block::Table { rows } => {
+            let rows: Vec<_> = rows.iter().map(|r| r.join(" | ")).collect();
+            rich(vec![plain_part(&rows.join("\n"))])
+        }
+        Block::Rule => return None,
+    })
+}
+
+/// The marks in a text become styles. A link shows where it goes, and can't be pressed.
+fn inline(md: &str, heading: bool) -> Vec<Value> {
+    let (mut all, mut goes_to): (Vec<(String, [bool; 3])>, _) = (vec![], vec![]);
+    let (mut strong, mut slanted) = (usize::from(heading), 0);
+    for e in Parser::new(md) {
+        let (text, code) = match e {
+            Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => (t.to_string(), false),
+            Event::Code(t) => (t.to_string(), true),
+            Event::SoftBreak | Event::HardBreak => ("\n".into(), false),
+            Event::Start(Tag::Strong) => {
+                strong += 1;
+                continue;
+            }
+            Event::End(TagEnd::Strong) => {
+                strong -= 1;
+                continue;
+            }
+            Event::Start(Tag::Emphasis) => {
+                slanted += 1;
+                continue;
+            }
+            Event::End(TagEnd::Emphasis) => {
+                slanted -= 1;
+                continue;
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                goes_to.push(dest_url);
+                continue;
+            }
+            Event::End(TagEnd::Link) => match goes_to.pop() {
+                Some(url) if !all.last().is_some_and(|(t, _)| t.ends_with(&*url)) => {
+                    (format!(" ({url})"), false)
+                }
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let style = [strong > 0, slanted > 0, code];
+        match all.last_mut() {
+            Some((last, same)) if *same == style => *last += &text,
+            _ => all.push((text, style)),
+        }
+    }
+    let one = |(text, style): (String, [bool; 3])| {
+        let names = ["bold", "italic", "code"].into_iter().zip(style);
+        let style: serde_json::Map<_, _> = names
+            .filter(|(_, is)| *is)
+            .map(|(name, _)| (name.to_string(), true.into()))
+            .collect();
+        match style.is_empty() {
+            true => json!({"type":"text","text":text}),
+            false => json!({"type":"text","text":text,"style":style}),
+        }
+    };
+    all.into_iter().map(one).collect()
 }
 
 /// Slack turns down the whole message for an empty text.
@@ -686,6 +780,26 @@ mod tests {
         assert_eq!(texts(&blocks[2]), first);
         assert_eq!(texts(&blocks[3]), ["2. Everywhere"]);
         assert_eq!(ids(&blocks), ["pick 0", "pick 1"]);
+
+        let text =
+            "Read `a*b` <!here> now? It takes [a day](https://e.com).\n\n- One\n\n```\nsbx ls\n```";
+        let blocks: Value = question_of(text).into();
+        check(&blocks);
+        let t = |text: &str| json!({"type":"text","text":text});
+        let styled = |text: &str, style| json!({"type":"text","text":text,"style":style});
+        let first = json!([
+            styled("Read ", json!({"bold":true})),
+            styled("a*b", json!({"bold":true,"code":true})),
+            styled(" <!here> now?", json!({"bold":true})),
+            t(" It takes a day (https://e.com)."),
+        ]);
+        let inside = |n: usize| &blocks[n]["elements"][0];
+        assert_eq!(inside(0)["elements"], first);
+        assert_eq!(inside(1)["elements"], json!([t("• "), t("One")]));
+        assert_eq!(inside(2)["type"], "rich_text_preformatted");
+        let long = question_of(&"x ".repeat(2000));
+        check(&long.clone().into());
+        assert_eq!(long.len(), 2);
     }
 
     #[test]

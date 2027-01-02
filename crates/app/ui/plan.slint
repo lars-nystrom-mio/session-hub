@@ -223,6 +223,7 @@ export component PlanPanel inherits Rectangle {
                     beside-plan: true;
                     submit => { root.submit(root.go.id); }
                     write(q, text) => { root.write(root.go.id, q, text); }
+                    link(url) => { root.link(url); }
                 }
                 if root.items.length == 0: VerticalLayout {
                     padding: 17.6px;

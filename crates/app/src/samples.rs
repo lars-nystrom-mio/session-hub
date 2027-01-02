@@ -721,11 +721,14 @@ fn old_endpoint() -> Question {
     Question {
         id: "old-endpoint".into(),
         name: "old-endpoint".into(),
-        text: "When can the old endpoint for one article go away?".into(),
+        text: "When can the old endpoint for one article go away? Two things still call it:\n\n\
+               1. **The till app** reads `GET /stock/{id}` at every scan.\n\
+               2. **The nightly export** does so once per article, and is *easy to change*."
+            .into(),
         choices: vec![
             choice(
                 "With this release",
-                "The till app has to be updated the same day.",
+                "The till app has to be updated the same day, or `/stock/{id}` gives it 404.",
             ),
             choice(
                 "After the summer",
