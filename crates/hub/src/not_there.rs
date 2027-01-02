@@ -31,7 +31,9 @@ pub fn not_there(name: &str, folder: &Path, fits: Option<&Fits>) -> (String, Ite
             has_file,
         }) => {
             let how = match has_file {
-                true => "Make one from its sbxenv.yaml in a terminal, approve what it asks for,",
+                true => {
+                    "Make one from its sbxenv.yaml in a terminal, approve what it asks for, sign in if it asks you to,"
+                }
                 false => "Make one in a terminal, sign it in as the README says,",
             };
             let command = how_to_make(top, name, *has_file);
@@ -135,8 +137,8 @@ mod tests {
         assert_eq!(same, told);
         let (how, command) = shown.text.split_once("\n\n").unwrap();
         assert!(how.ends_with(
-            "none. Make one from its sbxenv.yaml in a terminal, approve what it asks for, and then tell the \
-             orchestrator that it is ready."
+            "none. Make one from its sbxenv.yaml in a terminal, approve what it asks for, sign in if it \
+             asks you to, and then tell the orchestrator that it is ready."
         ));
         assert_eq!(command, "```\nsbx env run --clone /w/shop\n```");
         for fits in [Fits::NoClone("box".into()), Fits::Unsafe("box".into())] {
