@@ -113,7 +113,9 @@ pub fn remove_if_merged(w: &Worktree) -> Result<bool, String> {
     }
     let turn = turn_in(&w.repo);
     let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-    if !git(&w.path, &["status", "--porcelain"])?.is_empty() {
+    // Said in so many words, since the person's settings may leave new files out.
+    let status = ["status", "--porcelain", "--untracked-files=normal"];
+    if !git(&w.path, &status)?.is_empty() {
         return Ok(false);
     }
     // A skill may have made another worktree inside this one, which git would delete along with it.
@@ -144,7 +146,14 @@ fn turn_in(repo: &Path) -> Arc<Mutex<()>> {
 
 /// Fetch, and give the commit that the default branch is at.
 fn newest(repo: &Path) -> Result<String, String> {
-    if git(repo, &["remote", "get-url", "origin"]).is_err() {
+    if let Err(e) = git(repo, &["remote", "get-url", "origin"]) {
+        // Git fails for a repository without a server too, so its settings say which it is. Without --local, git lists
+        // the person's own settings and is content when it can't read the repository.
+        let only_its_own = ["config", "--local", "--includes", "--list", "--name-only"];
+        let settings = git(repo, &only_its_own)?;
+        if settings.lines().any(|s| s == "remote.origin.url") {
+            return Err(e);
+        }
         return git(repo, &["rev-parse", "HEAD"]);
     }
     let fetch = || git(repo, &["fetch", "--quiet", "origin"]);
@@ -153,17 +162,16 @@ fn newest(repo: &Path) -> Result<String, String> {
         let taken = e.contains("cannot lock ref");
         if taken { fetch() } else { Err(e) }
     })?;
-    let named = git(
-        repo,
-        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    );
-    let names = named
-        .into_iter()
-        .chain(["origin/main".into(), "origin/master".into()]);
-    let mut commits =
-        names.filter_map(|n| git(repo, &["rev-parse", "--verify", "--quiet", &n]).ok());
-    commits
-        .next()
+    // Many clones have no origin/HEAD. Git leaves out what isn't there, so an error is a real one.
+    let names = ["HEAD", "main", "master"].map(|n| format!("refs/remotes/origin/{n}"));
+    let [head, main, master] = names.each_ref().map(String::as_str);
+    let format = "--format=%(refname) %(objectname)";
+    let there = git(repo, &["for-each-ref", format, head, main, master])?;
+    let all: Vec<_> = there.lines().filter_map(|l| l.split_once(' ')).collect();
+    let commit = |name: &String| all.iter().find(|(n, _)| n == name).map(|(_, c)| *c);
+    let first = names.iter().find_map(commit);
+    first
+        .map(Into::into)
         .ok_or("The repository's default branch was not found.".into())
 }
 
@@ -370,6 +378,64 @@ mod tests {
         assert!(!w.path.exists());
         // The session may be woken again.
         assert_eq!(make(&r.clone_folder(), "work").unwrap(), Some(w));
+    }
+
+    #[test]
+    fn a_server_that_git_cannot_name_is_an_error() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        // It is in the person's checkout, but not on the server.
+        commit(&w.path, "a.txt", "one\ntwo\n");
+        let work = run(&w.path, &["rev-parse", "HEAD"]);
+        run(&mine, &["merge", "-q", &work]);
+        let config = mine.join(".git").join("config");
+        let good = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, format!("{good}\n[remote \"origin\"]\n\turl\n")).unwrap();
+        assert!(make(&mine, "x").is_err());
+        assert!(remove_if_merged(&w).is_err());
+        assert!(w.path.join("a.txt").is_file());
+        std::fs::write(&config, good).unwrap();
+        let x = make(&mine, "x").unwrap().unwrap();
+        assert_ne!(run(&x.path, &["rev-parse", "HEAD"]), work);
+        assert_eq!(remove_if_merged(&w), Ok(false));
+    }
+
+    #[test]
+    fn a_repository_that_git_cannot_read_is_not_one_without_a_server() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        std::fs::remove_file(mine.join(".git").join("HEAD")).unwrap();
+        // It ends there, and doesn't go on to ask for HEAD, which may be back by then.
+        let e = newest(&mine).unwrap_err();
+        assert!(e.starts_with("git config"), "{e}");
+    }
+
+    #[test]
+    fn a_clone_that_does_not_know_the_default_branch_uses_main() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        run(&r.server(), &["branch", "-m", "trunk", "main"]);
+        commit(&r.server(), "new.txt", "new\n");
+        run(&mine, &["fetch", "-q", "origin"]);
+        // First origin/HEAD names a branch that is gone, and then there is none.
+        run(&mine, &["update-ref", "-d", "refs/remotes/origin/trunk"]);
+        let w = make(&mine, "a").unwrap().unwrap();
+        assert!(w.path.join("new.txt").is_file());
+        run(&mine, &["remote", "set-head", "origin", "-d"]);
+        let w = make(&mine, "b").unwrap().unwrap();
+        assert!(w.path.join("new.txt").is_file());
+    }
+
+    #[test]
+    fn new_files_keep_it_also_when_status_leaves_them_out() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        run(&mine, &["config", "status.showUntrackedFiles", "no"]);
+        let w = make(&mine, "work").unwrap().unwrap();
+        std::fs::write(w.path.join("new.txt"), "x").unwrap();
+        assert_eq!(remove_if_merged(&w), Ok(false));
+        assert!(w.path.join("new.txt").is_file());
     }
 
     #[test]
