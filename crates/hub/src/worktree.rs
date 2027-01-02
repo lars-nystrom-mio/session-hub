@@ -21,6 +21,16 @@ const REFUSED: [Duration; 3] = [
     Duration::from_millis(1500),
 ];
 
+/// A file in git's folder for a worktree from when its removal begins. Git deletes the files first and that folder last,
+/// and goes on alone if the hub ends.
+const REMOVING: &str = "session-hub-removes";
+
+/// Git may still be at a removal for this long.
+const REMOVAL: Duration = Duration::from_secs(600);
+
+/// What isn't committed. Said in so many words, since the person's settings may leave new files out.
+const STATUS: [&str; 3] = ["status", "--porcelain", "--untracked-files=normal"];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Worktree {
     /// The person's checkout.
@@ -45,18 +55,32 @@ impl Worktree {
         self
     }
 
+    /// Where git keeps what belongs to it, if git has finished making it.
+    fn git_dir(&self) -> Option<PathBuf> {
+        let link = std::fs::read_to_string(self.path.join(".git")).ok()?;
+        let dir = self.path.join(link.strip_prefix("gitdir:")?.trim());
+        // Only a worktree's has `commondir`. Git writes `index` when all files are there, so files that are missing
+        // although it exists were deleted by someone.
+        let all = ["HEAD", "commondir", "index"];
+        all.iter().all(|f| dir.join(f).is_file()).then_some(dir)
+    }
+
+    /// The hub ended before git had begun a removal, or git took too long to begin. Nothing was deleted then.
+    fn drop_old_mark(&self) {
+        let Some(mark) = self.git_dir().map(|d| d.join(REMOVING)) else {
+            return;
+        };
+        let since = mark.metadata().and_then(|m| m.modified());
+        let is_old = since.is_ok_and(|t| t.elapsed().is_ok_and(|e| e >= REMOVAL));
+        if is_old && git(&self.path, &STATUS).is_ok_and(|s| s.is_empty()) {
+            let _ = std::fs::remove_file(mark);
+        }
+    }
+
     /// An error when the folder isn't a whole worktree. Git finds the person's checkout from a folder that has lost its
     /// `.git`, so nothing may work there. Quick, since it only looks at a few files.
     pub fn is_whole(&self) -> Result<(), String> {
-        let link = std::fs::read_to_string(self.path.join(".git")).unwrap_or_default();
-        let to = link.strip_prefix("gitdir:").map(str::trim);
-        // Only a worktree's has `commondir`. Git writes `index` when all files are there, so files that are missing
-        // although it exists were deleted by someone.
-        let whole = to.is_some_and(|to| {
-            let git_dir = self.path.join(to);
-            let has = |file| git_dir.join(file).is_file();
-            has("HEAD") && has("commondir") && has("index")
-        });
+        let whole = self.git_dir().is_some_and(|d| !d.join(REMOVING).exists());
         whole.then_some(()).ok_or_else(|| {
             format!(
                 "The folder {} isn't a whole worktree. Git may still be at work on it, or was cut off while it made or \
@@ -106,6 +130,7 @@ pub fn make(folder: &Path, name: &str) -> Result<Option<Worktree>, String> {
     let is_empty = |f: &Path| f.read_dir().is_ok_and(|mut all| all.next().is_none());
     if made.path.is_dir() && !is_empty(&made.path) {
         // Left by a hub that ended before it could write this down, or by git. There may be work in it.
+        made.drop_old_mark();
         made.is_whole()?;
         return Ok(Some(made.with_folder()));
     }
@@ -262,12 +287,11 @@ pub fn remove_if_merged(w: &Worktree) -> Result<bool, String> {
     if !w.path.is_dir() {
         return Ok(true);
     }
-    w.is_whole()?;
     let turn = turn_in(&w.repo);
     let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-    // Said in so many words, since the person's settings may leave new files out.
-    let status = ["status", "--porcelain", "--untracked-files=normal"];
-    if !git(&w.path, &status)?.is_empty() {
+    w.drop_old_mark();
+    w.is_whole()?;
+    if !git(&w.path, &STATUS)?.is_empty() {
         return Ok(false);
     }
     // A skill may have made another worktree inside this one, which git would delete along with it.
@@ -287,9 +311,34 @@ pub fn remove_if_merged(w: &Worktree) -> Result<bool, String> {
     if merged.ok() != Some(git(&w.repo, &["rev-parse", &format!("{main}^{{tree}}")])?) {
         return Ok(false);
     }
+    let Some(git_dir) = w.git_dir() else {
+        return Ok(false);
+    };
+    let path = w.path.to_string_lossy();
+    // Git leaves its own lock when it was cut off from making it, and its child finished. Others are someone's.
+    if text_in(&git_dir.join("locked")).is_ok_and(|why| why.trim() == "initializing") {
+        git(&w.repo, &["worktree", "unlock", &path])?;
+    }
+    // The fetch may have taken a while, and a file that is missing below was deleted by git.
+    if !git(&w.path, &STATUS)?.is_empty() {
+        return Ok(false);
+    }
+    let mark = git_dir.join(REMOVING);
+    std::fs::write(&mark, "").map_err(|e| format!("The worktree could not be marked: {e}"))?;
     // Without --force, git refuses if something has changed since.
-    git(&w.repo, &["worktree", "remove", &w.path.to_string_lossy()])?;
-    Ok(true)
+    let removed = git(&w.repo, &["worktree", "remove", &path]);
+    let all_there = |s: String| !s.lines().any(|l| l.starts_with(" D"));
+    // One that took too long may still be at it.
+    if removed
+        .as_ref()
+        .is_err_and(|e| e.starts_with("git worktree failed"))
+        && w.git_dir().is_some()
+        && git(&w.path, &STATUS).is_ok_and(all_there)
+    {
+        // Git refused.
+        let _ = std::fs::remove_file(mark);
+    }
+    removed.map(|_| true)
 }
 
 /// To hold while working in a repository. Two fetches of the same news at once make one of them fail.
@@ -826,6 +875,78 @@ mod tests {
         drop(held);
         assert!(w.path.join("sub").join("b.txt").is_file());
         assert!(make(&mine, "work").is_err());
+    }
+
+    #[test]
+    fn one_that_is_being_removed_is_not_whole() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        // So many that git is at it for a while, before it comes to `.git`.
+        let exclude = mine.join(".git").join("info").join("exclude");
+        std::fs::write(
+            exclude,
+            ".a/
+/.claude/worktrees/
+",
+        )
+        .unwrap();
+        let many = w.path.join(".a");
+        std::fs::create_dir(&many).unwrap();
+        for n in 0..1500 {
+            std::fs::write(many.join(format!("{n:04}")), "").unwrap();
+        }
+        let first = many.join("0000");
+        let it = w.clone();
+        let removal = std::thread::spawn(move || remove_if_merged(&it));
+        while first.exists() && !removal.is_finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(w.is_whole().is_err());
+        assert_eq!(removal.join().unwrap(), Ok(true));
+    }
+
+    #[test]
+    fn one_that_git_was_cut_off_from_removing_is_an_error() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        let mark = kept_by_git(&w).join(REMOVING);
+        let leave_mark = || {
+            std::fs::write(&mark, "").unwrap();
+            let file = std::fs::File::options().write(true).open(&mark).unwrap();
+            let then = std::time::SystemTime::now() - REMOVAL;
+            file.set_modified(then).unwrap();
+        };
+        // Git had not begun, but may still be about to at first.
+        std::fs::write(&mark, "").unwrap();
+        assert!(make(&mine, "work").is_err());
+        leave_mark();
+        assert_eq!(make(&mine, "work").unwrap(), Some(w.clone()));
+        assert_eq!(w.is_whole(), Ok(()));
+        // And here it had.
+        leave_mark();
+        std::fs::remove_file(w.path.join("a.txt")).unwrap();
+        assert!(make(&mine, "work").is_err());
+        assert!(remove_if_merged(&w).is_err());
+        std::fs::remove_dir_all(&w.path).unwrap();
+        assert_eq!(make(&mine, "work").unwrap(), Some(w.clone()));
+        assert_eq!(w.is_whole(), Ok(()));
+    }
+
+    #[test]
+    fn one_that_git_refused_to_remove_stays_whole() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        let path = w.path.to_string_lossy();
+        run(&mine, &["worktree", "lock", "--reason", "mine", &path]);
+        assert!(remove_if_merged(&w).is_err());
+        assert_eq!(w.is_whole(), Ok(()));
+        // Git leaves this one when it was cut off from making it, and its child then finished.
+        run(&mine, &["worktree", "unlock", &path]);
+        std::fs::write(kept_by_git(&w).join("locked"), "initializing").unwrap();
+        assert_eq!(remove_if_merged(&w), Ok(true));
     }
 
     #[test]
