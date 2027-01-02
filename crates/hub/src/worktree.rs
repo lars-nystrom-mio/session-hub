@@ -43,6 +43,27 @@ impl Worktree {
         }
         self
     }
+
+    /// An error when the folder isn't a whole worktree. Git finds the person's checkout from a folder that has lost its
+    /// `.git`, so nothing may work there. Quick, since it only looks at a few files.
+    pub fn is_whole(&self) -> Result<(), String> {
+        let link = std::fs::read_to_string(self.path.join(".git")).unwrap_or_default();
+        let to = link.strip_prefix("gitdir:").map(str::trim);
+        // Only a worktree's has `commondir`. Git writes `index` when all files are there, so files that are missing
+        // although it exists were deleted by someone.
+        let whole = to.is_some_and(|to| {
+            let git_dir = self.path.join(to);
+            let has = |file| git_dir.join(file).is_file();
+            has("HEAD") && has("commondir") && has("index")
+        });
+        whole.then_some(()).ok_or_else(|| {
+            format!(
+                "The folder {} isn't a whole worktree. Git may still be at work on it, or was cut off while it made or \
+                 removed it. It is left as it is, since there may be work in it.",
+                self.path.display()
+            )
+        })
+    }
 }
 
 /// A name for a session's worktree. Two orchestrators may use the same name for a session, so it has the id too.
@@ -81,17 +102,26 @@ pub fn make(folder: &Path, name: &str) -> Result<Option<Worktree>, String> {
     };
     let turn = turn_in(repo);
     let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-    let start = newest(repo)?;
-    if made.path.is_dir() {
-        // Left by a hub that ended before it could write this down.
+    let is_empty = |f: &Path| f.read_dir().is_ok_and(|mut all| all.next().is_none());
+    if made.path.is_dir() && !is_empty(&made.path) {
+        // Left by a hub that ended before it could write this down, or by git. There may be work in it.
+        made.is_whole()?;
         return Ok(Some(made.with_folder()));
     }
+    let start = newest(repo)?;
     keep_out_of_status(repo, &common)?;
     // Forget worktrees whose folders are gone, since this one may have had the same.
     git(repo, &["worktree", "prune"])?;
     let to = made.path.to_string_lossy();
     // No branch: its name is the session's business.
-    git(repo, &["worktree", "add", "--detach", &to, &start])?;
+    let mut add = vec!["worktree", "add", "--detach", &to, &start];
+    // Git keeps one locked while it makes it, and refuses to make it again. Without `index` it never finished, so nobody
+    // has worked there. Forced twice, git forgets it. It still never writes in a folder that has something in it.
+    let before = common.join("worktrees").join(name);
+    if before.join("locked").exists() && !before.join("index").exists() {
+        add.extend(["-f", "-f"]);
+    }
+    git(repo, &add)?;
     Ok(Some(made.with_folder()))
 }
 
@@ -111,6 +141,7 @@ pub fn remove_if_merged(w: &Worktree) -> Result<bool, String> {
     if !w.path.is_dir() {
         return Ok(true);
     }
+    w.is_whole()?;
     let turn = turn_in(&w.repo);
     let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
     // Said in so many words, since the person's settings may leave new files out.
@@ -234,7 +265,12 @@ mod tests {
             std::fs::create_dir(server.join("sub")).unwrap();
             commit(&server, "sub/b.txt", "b\n");
             let (from, to) = (server.to_string_lossy(), r.clone_folder());
-            run(&r.0, &["clone", "-q", &from, &to.to_string_lossy()]);
+            // Also for what the hub runs, so that the PC's own setting doesn't change files.
+            let same_ends = ["clone", "-q", "-c", "core.autocrlf=false"];
+            run(
+                &r.0,
+                &[&same_ends[..], &[&from, &to.to_string_lossy()]].concat(),
+            );
             r
         }
         fn clone_folder(&self) -> PathBuf {
@@ -436,6 +472,103 @@ mod tests {
         std::fs::write(w.path.join("new.txt"), "x").unwrap();
         assert_eq!(remove_if_merged(&w), Ok(false));
         assert!(w.path.join("new.txt").is_file());
+    }
+
+    /// Where git keeps what belongs to a worktree.
+    fn kept_by_git(w: &Worktree) -> PathBuf {
+        run(&w.path, &["rev-parse", "--absolute-git-dir"]).into()
+    }
+
+    #[test]
+    fn one_that_is_half_made_is_an_error_and_stays() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        // What git leaves when it is ended while it writes the files.
+        let git_dir = kept_by_git(&w);
+        std::fs::rename(git_dir.join("index"), git_dir.join("index.lock")).unwrap();
+        std::fs::write(git_dir.join("locked"), "initializing").unwrap();
+        std::fs::remove_file(w.path.join("a.txt")).unwrap();
+        let e = make(&mine, "work").unwrap_err();
+        assert!(e.contains(&*w.path.to_string_lossy()), "{e}");
+        assert!(remove_if_merged(&w).is_err());
+        assert!(w.path.join("sub").join("b.txt").is_file());
+        // Git still has it written down as locked when the folder is gone.
+        std::fs::remove_dir_all(&w.path).unwrap();
+        assert_eq!(make(&mine, "work").unwrap(), Some(w.clone()));
+        assert!(w.path.join("a.txt").is_file());
+    }
+
+    #[test]
+    fn what_git_keeps_of_a_locked_one_is_not_forgotten() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        commit(&w.path, "new.txt", "new\n");
+        let work = run(&w.path, &["rev-parse", "HEAD"]);
+        run(&mine, &["worktree", "lock", &w.path.to_string_lossy()]);
+        std::fs::remove_dir_all(&w.path).unwrap();
+        assert!(make(&mine, "work").is_err());
+        let list = run(&mine, &["worktree", "list", "--porcelain"]);
+        assert!(list.contains(&work), "{list}");
+    }
+
+    #[test]
+    fn one_without_its_link_to_git_is_an_error_and_stays() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        std::fs::remove_file(w.path.join(".git")).unwrap();
+        std::fs::write(w.path.join("new.txt"), "work").unwrap();
+        // Git finds the person's checkout from there.
+        let top = run(&w.path, &["rev-parse", "--show-toplevel"]);
+        assert!(top.ends_with("min klon"), "{top}");
+        assert!(make(&mine, "work").is_err());
+        assert!(remove_if_merged(&w).is_err());
+        assert!(w.path.join("new.txt").is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_that_git_could_only_remove_half_of_is_an_error() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        // Another program reads a file, and doesn't let anyone delete it meanwhile.
+        let mut how = std::fs::OpenOptions::new();
+        let how = std::os::windows::fs::OpenOptionsExt::share_mode(how.read(true), 1);
+        let held = how.open(w.path.join("sub").join("b.txt")).unwrap();
+        assert!(remove_if_merged(&w).is_err());
+        drop(held);
+        assert!(w.path.join("sub").join("b.txt").is_file());
+        assert!(make(&mine, "work").is_err());
+    }
+
+    #[test]
+    fn a_whole_one_is_taken_as_it_is() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        run(&w.path, &["switch", "-q", "-c", "feature"]);
+        std::fs::remove_file(w.path.join("a.txt")).unwrap();
+        std::fs::remove_dir_all(w.path.join("sub")).unwrap();
+        std::fs::write(w.path.join("new.txt"), "x").unwrap();
+        run(&mine, &["worktree", "lock", &w.path.to_string_lossy()]);
+        let again = make(&mine, "work").unwrap().unwrap();
+        assert_eq!(again, w);
+        let status = run(&w.path, &["status", "--porcelain"]);
+        assert!(status.contains("D a.txt") && status.contains("?? new.txt"));
+        assert_eq!(run(&w.path, &["branch", "--show-current"]), "feature");
+    }
+
+    #[test]
+    fn an_empty_folder_in_its_place_is_used() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let place = mine.join(".claude").join("worktrees").join("work");
+        std::fs::create_dir_all(&place).unwrap();
+        let w = make(&mine, "work").unwrap().unwrap();
+        assert!(w.path.join(".git").is_file() && w.path.join("a.txt").is_file());
     }
 
     #[test]
