@@ -4,6 +4,7 @@ pub mod asked;
 pub mod claude;
 pub mod commands;
 pub mod conversation;
+pub mod delivery;
 pub mod figures;
 pub mod notes;
 pub mod passed;

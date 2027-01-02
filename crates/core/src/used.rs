@@ -9,6 +9,17 @@ pub fn millionths(dollars: &Value) -> Option<u64> {
     Some((d * 1e6).round() as u64)
 }
 
+/// In words that don't make it look like a bill, since sessions run on a subscription. Nothing for nothing.
+pub fn worth(millionths: u64) -> String {
+    let cents = (millionths + 5_000) / 10_000;
+    let (dollars, cents) = (cents / 100, cents % 100);
+    match millionths {
+        0 => String::new(),
+        1..5_000 => "worth less than $0.01 at API prices".into(),
+        _ => format!("worth ${dollars}.{cents:02} at API prices"),
+    }
+}
+
 /// In millionths of a dollar.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

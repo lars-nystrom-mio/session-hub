@@ -1363,10 +1363,10 @@ impl Inner {
         if let Some(p) = &new.parent {
             self.find(p)?;
         }
-        let id = Uuid::new_v4().to_string();
+        let (id, created) = (Uuid::new_v4().to_string(), now());
         let record = Record {
             version: VERSION,
-            created: now(),
+            created,
             session: Session {
                 id: id.clone(),
                 name: name.into(),
@@ -1411,7 +1411,7 @@ impl Inner {
             known: None,
             telling: vec![],
             running: Running::default(),
-            figures: Figures::default(),
+            figures: Figures::of(new.role, created),
         };
         let saved = self.store.save(&record);
         saved.map_err(|e| format!("The session could not be saved: {e}"))?;
@@ -1458,6 +1458,7 @@ impl Inner {
         let record = &mut self.sessions[at].record;
         record.in_turn = true;
         record.session.put_away = false;
+        record.figures.goes_on();
         let plan = record.session.plan.as_mut();
         if let Some(gate) = plan.and_then(|p| p.gate.as_mut())
             && kind == Kind::User
@@ -1786,8 +1787,8 @@ impl Inner {
         refuse(
             Refusal::Order,
             format!(
-                "{key} waits for {}. You will hear when nothing is left. If the person has decided not to wait, or it was \
-             done outside the app, change the item's after in the plan first.",
+                "{key} waits for {}. You will hear when nothing is left. If it doesn't have to wait, or it was done outside \
+             the app, change the item's after in the plan first.",
                 left.join(", and for ")
             ),
         )
@@ -2180,6 +2181,7 @@ impl Inner {
             r.record.in_turn = false;
             r.record.unanswered.truncate(kept);
             r.record.running.end();
+            r.record.figures.stopped(now());
             self.save(at);
         }
         let r = &mut self.sessions[at];
