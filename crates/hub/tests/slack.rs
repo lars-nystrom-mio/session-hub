@@ -52,12 +52,15 @@ fn answer(http: &tiny_http::Server, address: &str, told: &Sender<(String, String
         let key = request.headers().iter();
         let key = key.filter(|h| h.field.equiv("Authorization"));
         let key = key.map(|h| h.value.to_string()).collect::<String>();
-        let what = serde_json::from_reader(request.as_reader()).unwrap();
+        let what: Value = serde_json::from_reader(request.as_reader()).unwrap();
         let good = match &*method {
             "apps.connections.open" => "Bearer xapp-good",
             _ => "Bearer xoxb-good",
         };
         let answer = match key == good {
+            true if what["blocks"].to_string().contains("unlucky") => {
+                json!({"ok":false,"error":"invalid_blocks"})
+            }
             true => json!({"ok":true,"url":address,"channel":"D1","ts":format!("{n}.0")}),
             false => json!({"ok":false,"error":"invalid_auth"}),
         };
@@ -289,9 +292,14 @@ fn a_command_is_allowed_from_slack_by_the_person_only() {
     press(&mut line, &asked, "8.0", "pick 1", ME);
     let changed = slack.next("chat.update");
     assert!(
-        changed["text"].as_str().unwrap().contains("No"),
+        changed["text"] == "You answered." && changed["blocks"][2].to_string().contains(r#""No""#),
         "{changed}"
     );
+    // One that Slack turns down is told without what it is.
+    session(&hub, &folder, &question.replace("Now?", "unlucky?"));
+    slack.next("chat.postMessage");
+    let told = slack.next("chat.postMessage");
+    assert!(told["blocks"].to_string().contains("in the app"), "{told}");
     session(&hub, &folder, "question");
     let asked = slack.next("chat.postMessage");
     let picked = json!({"question 0":{"choice":{"selected_option":{"value":"1"}}},

@@ -31,3 +31,17 @@ pub(crate) fn line(v: &serde_json::Value, most: usize) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     text.chars().take(most).collect()
 }
+
+/// The same for what a person reads. One that is too long ends after a whole word, and shows that there was more.
+pub(crate) fn sentence(v: &serde_json::Value, most: usize) -> String {
+    let all = line(v, usize::MAX);
+    if all.chars().count() <= most {
+        return all;
+    }
+    let cut: String = all.chars().take(most - 1).collect();
+    let end = match all[cut.len()..].starts_with(' ') {
+        true => cut.len(),
+        false => cut.rfind(' ').unwrap_or(cut.len()),
+    };
+    format!("{}…", &cut[..end])
+}

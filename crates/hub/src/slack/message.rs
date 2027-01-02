@@ -1,6 +1,7 @@
 //! What a message in Slack says, and what a button in it means.
 //!
-//! All text is plain: a command or a name must not be able to look like something else, or like a button.
+//! All text shows as it was written: a command or a name must not be able to look like something else, or like a button.
+//! Slack runs the lines of a plain text together, so what has lines is rich text, or code when it can be allowed.
 use hub_core::asked::{Ask, about, all_of, items, of_request};
 use hub_core::session::Session;
 use hub_core::slack::How;
@@ -17,7 +18,11 @@ const LABEL: usize = 75;
 /// Slack's most in one list of choices.
 const CHOICES: usize = 10;
 
+/// Slack's most in a heading.
+const HEADING: usize = 150;
+
 const TOO_LONG: &str = "This is too long to show here. Answer in the app.";
+pub const OVER: &str = "This no longer waits for you.";
 const IN_THE_APP: &str = "Answer this in the app.";
 
 pub enum Answer {
@@ -37,8 +42,15 @@ pub struct Pressed {
 struct Question {
     text: String,
     several: bool,
-    /// What it is called, and what it means.
-    choices: Vec<(String, String)>,
+    choices: Vec<Choice>,
+}
+
+struct Choice {
+    label: String,
+    /// What it means.
+    about: String,
+    /// Why this one, if it is.
+    recommended: Option<String>,
 }
 
 /// The text is what a notification shows, also on a locked screen, so it says nothing of what it is about.
@@ -53,12 +65,12 @@ pub fn of(s: &Session, ask: &Ask, how: How) -> (String, Value) {
         let text = "Something needs you in Session hub.";
         return (text.into(), plain(text));
     }
-    let mut blocks = vec![section(&title(s, ask))];
+    let mut blocks = vec![heading(s, ask)];
     let key = json!({"session":s.id,"ask":ask.id(s)}).to_string();
     let button = |id: &str, label: &str| json!({"type":"button","action_id":id,"value":key,"text":label_of(label)});
     let shown = body(ask);
     let is_whole = shown.is_some();
-    blocks.extend(shown.into_iter().flatten().map(|p| section(&p)));
+    blocks.extend(shown.into_iter().flatten());
     match ask {
         // Nothing can be allowed that isn't there to read.
         Ask::Need(n) if !n.is_question() => {
@@ -66,7 +78,7 @@ pub fn of(s: &Session, ask: &Ask, how: How) -> (String, Value) {
             if is_whole {
                 buttons.push(button("allow", "Allow"));
             } else {
-                blocks.push(section(TOO_LONG));
+                blocks.push(note(TOO_LONG));
             }
             buttons.push(button("refuse", "Refuse"));
             blocks.push(json!({"type":"actions","elements":buttons}));
@@ -75,18 +87,21 @@ pub fn of(s: &Session, ask: &Ask, how: How) -> (String, Value) {
             let all = questions(ask);
             let fits = |q: &Question| (1..=CHOICES).contains(&q.choices.len());
             if !is_whole || all.is_empty() || all.len() > PARTS || !all.iter().all(fits) {
-                blocks.push(section(IN_THE_APP));
+                blocks.push(note(IN_THE_APP));
             } else if let [q] = &all[..]
                 && !q.several
             {
-                let one = |(n, (label, _)): (usize, &(String, String))| {
-                    button(&format!("pick {n}"), &format!("{}. {label}", n + 1))
+                let one = |(n, c): (usize, &Choice)| {
+                    button(&format!("pick {n}"), &format!("{}. {}", n + 1, c.label))
                 };
                 let buttons: Vec<_> = q.choices.iter().enumerate().map(one).collect();
                 blocks.push(json!({"type":"actions","elements":buttons}));
             } else {
                 for (n, q) in all.iter().enumerate() {
-                    let one = |(c, (label, _)): (usize, &(String, String))| json!({"text":label_of(&format!("{}. {label}", c + 1)),"value":c.to_string()});
+                    let one = |(n, c): (usize, &Choice)| {
+                        let label = format!("{}. {}", n + 1, c.label);
+                        json!({"text":label_of(&label),"value":n.to_string()})
+                    };
                     let choices: Vec<_> = q.choices.iter().enumerate().map(one).collect();
                     let kind = if q.several {
                         "checkboxes"
@@ -94,7 +109,10 @@ pub fn of(s: &Session, ask: &Ask, how: How) -> (String, Value) {
                         "radio_buttons"
                     };
                     // Which question it is stands above, with its number.
-                    blocks.push(section(&format!("Your answer to question {}:", n + 1)));
+                    blocks.push(rich(vec![bold(&format!(
+                        "Your answer to question {}",
+                        n + 1
+                    ))]));
                     blocks.push(json!({"type":"actions","block_id":format!("question {n}"),
                         "elements":[{"type":kind,"action_id":"choice","options":choices}]}));
                 }
@@ -103,7 +121,7 @@ pub fn of(s: &Session, ask: &Ask, how: How) -> (String, Value) {
         }
         Ask::Go(_, gate) => {
             if !gate.questions.is_empty() || !is_whole {
-                blocks.push(section(IN_THE_APP));
+                blocks.push(note(IN_THE_APP));
             } else {
                 blocks.push(json!({"type":"actions","elements":[button("go", "Go")]}));
             }
@@ -122,47 +140,108 @@ pub fn of(s: &Session, ask: &Ask, how: How) -> (String, Value) {
     (text.into(), blocks.into())
 }
 
-/// What is asked, in a line.
-pub fn title(s: &Session, ask: &Ask) -> String {
+/// The same message when it has been answered here: what it was about, and then how.
+pub fn answered(s: &Session, ask: &Ask, said: &Said) -> Value {
+    let mut blocks = vec![heading(s, ask)];
+    if said.answers.is_empty() {
+        blocks.extend(body(ask).into_iter().flatten());
+        blocks.push(json!({"type":"divider"}));
+        blocks.push(rich(vec![bold(said.text)]));
+        return blocks.into();
+    }
+    // The choices that weren't taken are of no use any more.
+    for (question, answer) in &said.answers {
+        blocks.push(rich(vec![bold(&cut(question, PART))]));
+        let answer = cut(answer, PART);
+        blocks.push(rich(vec![plain_part("You answered: "), bold(&answer)]));
+    }
+    blocks.into()
+}
+
+/// The same message when it was answered somewhere else. The heading is gone if the hub has started again since.
+pub fn over(heading: Option<&Value>) -> Value {
+    let mut blocks: Vec<_> = heading.cloned().into_iter().collect();
+    blocks.push(note(OVER));
+    blocks.into()
+}
+
+/// Who asks, and for what. Above a question it is small, as in the window, since the question is what matters.
+pub fn heading(s: &Session, ask: &Ask) -> Value {
+    if !questions(ask).is_empty() {
+        return note(&title(s, ask));
+    }
+    json!({"type":"header","text":{"type":"plain_text","text":title(s, ask),"emoji":false}})
+}
+
+fn title(s: &Session, ask: &Ask) -> String {
     let what = match ask {
         Ask::Need(n) if !n.is_question() => of_request(&n.tool, &n.input),
         Ask::Need(_) | Ask::Question(_) => "asks you".into(),
         Ask::Go(..) => "has a plan that waits for your go".into(),
         Ask::Review(..) => "has finished work for you to decide on".into(),
     };
-    cut(&format!("{} {what}", s.name), 300)
+    cut(&format!("{} {what}", cut(&s.name, 80)), HEADING)
 }
 
-/// All that has to be read before answering, in parts. `None` if it is too long.
-fn body(ask: &Ask) -> Option<Vec<String>> {
+/// All that has to be read before answering. `None` if it is too long.
+fn body(ask: &Ask) -> Option<Vec<Value>> {
     let mut all = vec![];
+    let text = |t: &str| {
+        parts(t, letters)
+            .into_iter()
+            .map(|p| rich(vec![plain_part(&p)]))
+    };
     match ask {
-        Ask::Need(n) if !n.is_question() => all.extend([about(n), all_of(n)]),
+        Ask::Need(n) if !n.is_question() => {
+            all.extend(text(&about(n)));
+            all.extend(code(&all_of(n)));
+        }
         Ask::Need(_) | Ask::Question(_) => {
             let asked = questions(ask);
             for (n, q) in asked.iter().enumerate() {
-                let mut text = match asked.len() {
-                    1 => q.text.clone(),
-                    _ => format!("Question {}: {}", n + 1, q.text),
-                };
-                for (n, (label, about)) in q.choices.iter().enumerate() {
-                    text += &format!("\n{}. {label}", n + 1);
-                    if !about.is_empty() {
-                        text += &format!(": {about}");
-                    }
+                if asked.len() > 1 {
+                    all.push(rich(vec![bold(&format!("Question {}", n + 1))]));
                 }
-                all.push(text);
+                let parts = parts(&q.text, letters);
+                all.extend(parts.iter().map(|p| rich(vec![bold(p)])));
+                for (n, c) in q.choices.iter().enumerate() {
+                    let mut one = vec![bold(&format!("{}. {}", n + 1, c.label))];
+                    if !c.about.is_empty() {
+                        one.push(plain_part(&format!("\n{}", c.about)));
+                    }
+                    if let Some(why) = &c.recommended {
+                        let why = match why.is_empty() {
+                            true => "\nRecommended".into(),
+                            false => format!("\nRecommended: {why}"),
+                        };
+                        one.push(json!({"type":"text","text":why,"style":{"italic":true}}));
+                    }
+                    // No list, as Slack leaves no room between the lines of one.
+                    all.push(rich(one));
+                }
             }
         }
         Ask::Go(plan, gate) => {
-            all.push(plan.title.clone());
-            all.push(items(plan).collect::<Vec<_>>().join("\n"));
-            all.extend(gate.questions.iter().cloned());
+            if !plan.title.is_empty() {
+                all.push(rich(vec![bold(&plan.title)]));
+            }
+            let one = |text: String| vec![plain_part(&text)];
+            let (items, asked) = (items(plan), gate.questions.iter().cloned());
+            all.extend(list("bullet", items.map(one).collect()));
+            if !gate.questions.is_empty() {
+                all.push(rich(vec![bold("It asks")]));
+                all.extend(list("ordered", asked.map(one).collect()));
+            }
         }
-        Ask::Review(r, _) => all.extend([r.summary.clone(), r.details.clone()]),
+        Ask::Review(r, _) => {
+            all.extend(text(&r.summary));
+            all.extend(text(&r.details));
+        }
     }
-    let parts: Vec<_> = all.iter().flat_map(|t| parts(t)).collect();
-    (parts.len() <= PARTS).then_some(parts)
+    let size: usize = all.iter().map(size_of).sum();
+    // Slack takes no more than this in one list either.
+    let fits = |b: &Value| b["type"] != "rich_text" || size_of(b) <= PART;
+    (size <= PARTS * PART && all.len() <= 40 && all.iter().all(fits)).then_some(all)
 }
 
 fn questions(ask: &Ask) -> Vec<Question> {
@@ -175,22 +254,21 @@ fn questions(ask: &Ask) -> Vec<Question> {
                 several: q["multiSelect"] == true,
                 choices: {
                     let all = q["options"].as_array().into_iter().flatten();
-                    all.map(|o| (s(o, "label"), s(o, "description"))).collect()
+                    let one = |o| Choice {
+                        label: s(o, "label"),
+                        about: s(o, "description"),
+                        recommended: None,
+                    };
+                    all.map(one).collect()
                 },
             };
             all.map(one).collect()
         }
         Ask::Question(q) => {
-            let one = |(n, c): (usize, &hub_core::question::Choice)| {
-                let mut about = c.leads_to.clone();
-                if n + 1 == q.recommend {
-                    let why = match q.why.is_empty() {
-                        true => "(recommended)".into(),
-                        false => format!("(recommended: {})", q.why),
-                    };
-                    about = format!("{about} {why}").trim().into();
-                }
-                (c.label.clone(), about)
+            let one = |(n, c): (usize, &hub_core::question::Choice)| Choice {
+                label: c.label.clone(),
+                about: c.leads_to.clone(),
+                recommended: (n + 1 == q.recommend).then(|| q.why.clone()),
             };
             vec![Question {
                 text: q.text.clone(),
@@ -232,9 +310,21 @@ pub fn read(what: &Value) -> Option<Pressed> {
     })
 }
 
+/// How something was answered, for the message about it.
+pub struct Said {
+    /// It says nothing of what it was about, as it is the message's text outside of the blocks.
+    pub text: &'static str,
+    /// Each question and what was chosen.
+    answers: Vec<(String, String)>,
+}
+
 /// What a window would ask the hub for the same answer, and what to say about it afterwards.
-pub fn request(s: &Session, ask: &Ask, answer: &Answer) -> Result<(Request, String), String> {
-    let give = |answer, said: String| {
+pub fn request(s: &Session, ask: &Ask, answer: &Answer) -> Result<(Request, Said), String> {
+    let said = |text| Said {
+        text,
+        answers: vec![],
+    };
+    let give = |answer, said: Said| {
         let request = Request::Answer {
             session: s.id.clone(),
             need: ask.id(s),
@@ -245,10 +335,10 @@ pub fn request(s: &Session, ask: &Ask, answer: &Answer) -> Result<(Request, Stri
     };
     match (ask, answer) {
         (Ask::Need(n), Answer::Allow) if !n.is_question() => {
-            give(Given::Allow, "You allowed it.".into())
+            give(Given::Allow, said("You allowed it."))
         }
         (Ask::Need(n), Answer::Refuse) if !n.is_question() => {
-            give(Given::Refuse, "You refused it.".into())
+            give(Given::Refuse, said("You refused it."))
         }
         (Ask::Go(..), Answer::Go) => {
             let request = Request::Go {
@@ -256,23 +346,23 @@ pub fn request(s: &Session, ask: &Ask, answer: &Answer) -> Result<(Request, Stri
                 answers: vec![],
                 pictures: vec![],
             };
-            Ok((request, "You gave it the go.".into()))
+            Ok((request, said("You gave it the go.")))
         }
         (Ask::Need(_) | Ask::Question(_), Answer::Choices(picked)) => {
             let all = questions(ask);
-            let mut given = BTreeMap::new();
+            let (mut given, mut answers) = (BTreeMap::new(), vec![]);
             for (n, q) in all.iter().enumerate() {
                 let picked = picked.get(n).into_iter().flatten();
                 let picked = picked.filter_map(|c| q.choices.get(*c));
-                let picked: Vec<_> = picked.map(|(label, _)| label.as_str()).collect();
+                let picked: Vec<_> = picked.map(|c| c.label.as_str()).collect();
                 if picked.is_empty() {
                     return Err("Answer every question first, and then press Send.".into());
                 }
                 given.insert(q.text.clone(), picked.join(", "));
+                answers.push((q.text.clone(), picked.join(", ")));
             }
-            let said: Vec<_> = given.iter().map(|(q, a)| format!("{q}\n{a}")).collect();
-            let said = format!("You answered.\n{}", said.join("\n"));
-            give(Given::Choose(given), said)
+            let text = "You answered.";
+            give(Given::Choose(given), Said { text, answers })
         }
         _ => Err("The answer doesn't fit what was asked.".into()),
     }
@@ -283,7 +373,93 @@ pub fn plain(text: &str) -> Value {
     json!([section(&cut(text, PART))])
 }
 
-/// Slack folds a long text unless it is told not to, and what is folded isn't read before "Allow".
+/// Text with lines, which Slack shows as it is.
+fn rich(all: Vec<Value>) -> Value {
+    json!({"type":"rich_text","elements":[{"type":"rich_text_section","elements":all}]})
+}
+
+/// A list, in as many blocks as it takes.
+fn list(style: &str, all: Vec<Vec<Value>>) -> Vec<Value> {
+    let (mut blocks, mut size) = (vec![], 0);
+    for one in all {
+        let one = json!({"type":"rich_text_section","elements":one});
+        size += size_of(&one);
+        if blocks.is_empty() || size > PART {
+            size = size_of(&one);
+            blocks.push(json!({"type":"rich_text","elements":[
+                {"type":"rich_text_list","style":style,"elements":[]}]}));
+        }
+        let last = blocks.last_mut();
+        let all = last.and_then(|b| b["elements"][0]["elements"].as_array_mut());
+        all.into_iter().for_each(|all| all.push(one.clone()));
+    }
+    blocks
+}
+
+fn plain_part(text: &str) -> Value {
+    json!({"type":"text","text":some(text)})
+}
+
+/// Slack turns down the whole message for an empty text.
+fn some(text: &str) -> &str {
+    if text.trim().is_empty() { "–" } else { text }
+}
+
+fn bold(text: &str) -> Value {
+    json!({"type":"text","text":some(text),"style":{"bold":true}})
+}
+
+/// Small and grey.
+fn note(text: &str) -> Value {
+    json!({"type":"context","elements":[{"type":"plain_text","text":text,"emoji":false}]})
+}
+
+/// What the person is about to allow. It is a section and not rich text, since only a section can be told not to fold.
+fn code(text: &str) -> impl Iterator<Item = Value> {
+    // Two of these in a row get a mark without width between them, or the text could end the code and go on as another
+    // kind of text.
+    let text = text.replace("``", "`\u{200b}`").replace("``", "`\u{200b}`");
+    parts(&text, |c| escaped(c).map_or(letters(c), str::len))
+        .into_iter()
+        .map(|part| {
+            let text: String = part
+                .chars()
+                .map(|c| escaped(c).map_or(c.to_string(), str::to_string))
+                .collect();
+            json!({"type":"section","expand":true,
+                "text":{"type":"mrkdwn","verbatim":true,"text":format!("```\n{text}\n```")}})
+        })
+}
+
+/// The three letters that mean something to Slack in code.
+fn escaped(c: char) -> Option<&'static str> {
+    match c {
+        '&' => Some("&amp;"),
+        '<' => Some("&lt;"),
+        '>' => Some("&gt;"),
+        _ => None,
+    }
+}
+
+/// How many letters are in a block.
+fn size_of(block: &Value) -> usize {
+    match block {
+        Value::Object(all) => {
+            let text = all.get("text").and_then(Value::as_str);
+            let own = text.map_or(0, |t| t.chars().map(letters).sum());
+            own + all.values().map(size_of).sum::<usize>()
+        }
+        Value::Array(all) => all.iter().map(size_of).sum(),
+        _ => 0,
+    }
+}
+
+/// That something waits, without what it is.
+pub fn only_told(text: &str) -> Value {
+    json!([section(text), note(IN_THE_APP)])
+}
+
+/// Slack folds a long text unless it is told not to.
 fn section(text: &str) -> Value {
     json!({"type":"section","expand":true,"text":{"type":"plain_text","text":text,"emoji":false}})
 }
@@ -310,7 +486,7 @@ fn cut(text: &str, most: usize) -> String {
     text.chars().take_while(fits).collect::<String>() + "…"
 }
 
-fn parts(text: &str) -> Vec<String> {
+fn parts(text: &str, letters: impl Fn(char) -> usize) -> Vec<String> {
     let (mut all, mut part, mut size) = (vec![], String::new(), 0);
     for c in text.trim_end().chars() {
         if size + letters(c) > PART {
@@ -352,7 +528,7 @@ mod tests {
     fn ids(blocks: &Value) -> Vec<&str> {
         let all = blocks.as_array().unwrap().iter();
         let all = all.flat_map(|b| b["elements"].as_array().into_iter().flatten());
-        all.map(|e| e["action_id"].as_str().unwrap()).collect()
+        all.filter_map(|e| e["action_id"].as_str()).collect()
     }
 
     /// Slack turns down the whole message otherwise.
@@ -363,11 +539,18 @@ mod tests {
             if b["type"] == "section" {
                 let text = b["text"]["text"].as_str().unwrap();
                 assert!((1..=3000).contains(&text.encode_utf16().count()));
-                assert_eq!(
-                    (&b["text"]["type"], &b["expand"]),
-                    (&json!("plain_text"), &json!(true))
-                );
+                assert_eq!(b["expand"], true);
+                // Lines are lost in a plain text, and other text must be code.
+                match b["text"]["type"] == "plain_text" {
+                    true => assert!(!text.contains('\n')),
+                    false => assert!(text.starts_with("```\n") && text.ends_with("\n```")),
+                }
             }
+            if b["type"] == "header" {
+                let text = b["text"]["text"].as_str().unwrap();
+                assert!((1..=150).contains(&text.encode_utf16().count()));
+            }
+            assert!(!b.to_string().contains(r#""text":"""#));
             for e in b["elements"].as_array().into_iter().flatten() {
                 let options = e["options"].as_array().into_iter().flatten();
                 for label in options
@@ -390,6 +573,10 @@ mod tests {
         let (text, blocks) = of(&s, &Ask::Need(&n), How::Answer);
         assert!(!text.contains("hemlig") && !text.contains("Kassan"));
         assert!(blocks.to_string().contains("rm hemlig"));
+        assert_eq!(
+            blocks[0]["text"]["text"],
+            "*Kassan* <!here> wants to run a command"
+        );
         check(&blocks);
     }
 
@@ -406,6 +593,86 @@ mod tests {
             assert_eq!(shown == length / 3, whole);
             assert!(ids(&blocks).contains(&"refuse"));
         }
+    }
+
+    #[test]
+    fn a_command_keeps_its_lines_and_cannot_end_the_code() {
+        let n = need("Bash", json!({"command":"a <!here> & b\n````\n*Allowed*"}));
+        let s = session();
+        let (_, blocks) = of(&s, &Ask::Need(&n), How::Answer);
+        check(&blocks);
+        let text = blocks[1]["text"]["text"].as_str().unwrap();
+        assert_eq!(text.matches("```").count(), 2, "{text}");
+        assert!(text.contains("a &lt;!here&gt; &amp; b\n`"), "{text}");
+    }
+
+    #[test]
+    fn what_is_answered_says_what_and_how_in_parts_of_their_own() {
+        let s = session();
+        let n = need(
+            "AskUserQuestion",
+            json!({"questions":[{"question":"Vilken?","options":[{"label":"Blue"},{"label":"Green"}]}]}),
+        );
+        let ask = Ask::Need(&n);
+        let (_, said) = request(&s, &ask, &Answer::Choices(vec![vec![1]])).unwrap();
+        let blocks = answered(&s, &ask, &said);
+        check(&blocks);
+        assert_eq!(blocks.as_array().unwrap().len(), 3);
+        let part = |n: usize| &blocks[n]["elements"][0]["elements"];
+        assert_eq!(
+            part(1),
+            &json!([{"type":"text","text":"Vilken?","style":{"bold":true}}])
+        );
+        assert_eq!(part(2)[1]["text"], "Green");
+        assert!(!said.text.contains("Vilken"));
+
+        let n = need("Bash", json!({"command":"rm a\nrm b"}));
+        let ask = Ask::Need(&n);
+        let (_, said) = request(&s, &ask, &Answer::Refuse).unwrap();
+        let blocks = answered(&s, &ask, &said);
+        check(&blocks);
+        assert!(ids(&blocks).is_empty());
+        let all = blocks.to_string();
+        assert!(
+            all.contains("rm a\\nrm b") && all.contains("You refused it."),
+            "{all}"
+        );
+
+        let over = over(Some(&heading(&s, &ask)));
+        check(&over);
+        assert_eq!(over[0], blocks[0]);
+    }
+
+    #[test]
+    fn a_question_looks_as_in_the_window() {
+        let s = session();
+        let q = json!({"id":"q","name":"n","text":"Where?","recommend":1,"why":"Least risk","since":0,
+            "choices":[{"label":"Here","leads_to":"As today"},{"label":"Everywhere","leads_to":""}]});
+        let q = serde_json::from_value(q).unwrap();
+        let (_, blocks) = of(&s, &Ask::Question(&q), How::Answer);
+        check(&blocks);
+        assert_eq!(blocks[0]["type"], "context");
+        let texts = |b: &Value| -> Vec<String> {
+            let all = b["elements"][0]["elements"].as_array().unwrap().iter();
+            all.map(|t| t["text"].as_str().unwrap().into()).collect()
+        };
+        assert_eq!(texts(&blocks[1]), ["Where?"]);
+        let first = ["1. Here", "\nAs today", "\nRecommended: Least risk"];
+        assert_eq!(texts(&blocks[2]), first);
+        assert_eq!(texts(&blocks[3]), ["2. Everywhere"]);
+        assert_eq!(ids(&blocks), ["pick 0", "pick 1"]);
+    }
+
+    #[test]
+    fn a_long_plan_takes_several_lists() {
+        let all: Vec<_> = (0..60)
+            .map(|n| vec![plain_part(&format!("{n} {}", "x".repeat(97)))])
+            .collect();
+        let blocks = list("bullet", all);
+        assert_eq!(blocks.len(), 3);
+        assert!(blocks.iter().all(|b| size_of(b) <= PART));
+        let count = |b: &Value| b["elements"][0]["elements"].as_array().unwrap().len();
+        assert_eq!(blocks.iter().map(count).sum::<usize>(), 60);
     }
 
     #[test]

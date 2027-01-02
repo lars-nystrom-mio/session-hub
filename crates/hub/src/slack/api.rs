@@ -98,6 +98,10 @@ fn in_words(error: &str) -> Trouble {
         "message_not_found",
         "cant_update_message",
         "edit_window_closed",
+        "invalid_blocks",
+        "invalid_blocks_format",
+        "msg_blocks_too_long",
+        "msg_too_long",
     ];
     Trouble {
         text,
