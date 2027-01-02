@@ -114,9 +114,13 @@ pub fn make(folder: &Path, name: &str) -> Result<Option<Worktree>, String> {
     git(repo, &["worktree", "prune"])?;
     let to = made.path.to_string_lossy();
     // No branch: its name is the session's business.
-    // Forced twice, git also forgets one that it was cut off from making and whose folder is gone. It never writes in
-    // a folder that has something in it.
-    let add = ["worktree", "add", "-f", "-f", "--detach", &to, &start];
+    let mut add = vec!["worktree", "add", "--detach", &to, &start];
+    // Git keeps one locked while it makes it, and refuses to make it again. Without `index` it never finished, so nobody
+    // has worked there. Forced twice, git forgets it. It still never writes in a folder that has something in it.
+    let before = common.join("worktrees").join(name);
+    if before.join("locked").exists() && !before.join("index").exists() {
+        add.extend(["-f", "-f"]);
+    }
     git(repo, &add)?;
     Ok(Some(made.with_folder()))
 }
@@ -493,6 +497,20 @@ mod tests {
         std::fs::remove_dir_all(&w.path).unwrap();
         assert_eq!(make(&mine, "work").unwrap(), Some(w.clone()));
         assert!(w.path.join("a.txt").is_file());
+    }
+
+    #[test]
+    fn what_git_keeps_of_a_locked_one_is_not_forgotten() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        commit(&w.path, "new.txt", "new\n");
+        let work = run(&w.path, &["rev-parse", "HEAD"]);
+        run(&mine, &["worktree", "lock", &w.path.to_string_lossy()]);
+        std::fs::remove_dir_all(&w.path).unwrap();
+        assert!(make(&mine, "work").is_err());
+        let list = run(&mine, &["worktree", "list", "--porcelain"]);
+        assert!(list.contains(&work), "{list}");
     }
 
     #[test]
