@@ -26,6 +26,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+Run one test suite at a time: they can disturb each other.
+
 `cargo fmt` and the checks above don't cover the example module:
 
 ```
@@ -55,7 +57,9 @@ cargo build && node tools/look.mjs
 
 It draws the layout and the window with the same content and writes the pictures to `target/look`. Open each `<state>-both.png` and fix what isn't meant to differ before handing it over. The figures only tell where to look first. Meant to differ: the model button, copy icons, times, account and version lines, answer fields where the layout has buttons, and a plan's items on "Needs you". A change that is meant to look different changes the page in `docs/design` too. It needs Playwright: `npm ci --prefix tools`, run from the root of the repository, installs the version in `tools/package-lock.json`. Windows uses Edge. Linux also needs Playwright's Chromium (`npm exec --prefix tools -- playwright install chromium`), `xvfb-run` and the font [Selawik](https://github.com/microsoft/Selawik/releases), which has the widths of Segoe UI. CI does the same on Windows and keeps the pictures as `look`.
 
-For a change to the window, also run it with the sample conversations (`cargo run -- --samples`, or `--samples checkout` to open one of them), look at your own screenshots and fix what looks wrong before handing it over. On Linux: `xvfb-run`, with `libxkbcommon-x11-0` installed. Set `SESSION_HUB_DIR` to a scratch folder so that real data is left alone.
+To try a hub of your own, set `SESSION_HUB_DIR` to a scratch folder for every command. Without it, `session-hub quit` ends the owner's real hub.
+
+For a change to the window, also run it with the sample conversations (`cargo run -- --samples`, or `--samples checkout` to open one of them), look at your own screenshots and fix what looks wrong before handing it over. On Linux: `xvfb-run`, with `libxkbcommon-x11-0` installed. Set `SESSION_HUB_DIR` here too, so that real data is left alone.
 
 ## Planning
 
@@ -70,7 +74,8 @@ Claude may squash-merge its own pull requests here once CI is green and no quest
 - Run the code-review skill as soon as the pull request is open, while CI runs. Give the level: `medium`, or `low` for a few lines or only text. Push the fixes together.
 - Fix what it finds in your change. Anything else it finds becomes an issue, unless there is one already. Review again only if the fixes changed the design or added behaviour.
 - Something broken that isn't part of the issue gets an issue of its own too, unless it stops your work.
+- A test that fails once and then passes gets an issue, unless there is one.
 - A change without Rust or Slint doesn't need the cargo checks locally, since CI runs them.
 - CI has to be green on the pull request's last commit before the merge.
-- If `main` has moved, rebase locally and run the checks there. Push the rebase and wait for CI only if there were conflicts or `main` changed the same files. Otherwise leave it unpushed, since a push starts CI anyway, and merge the commit that CI has passed.
+- If `main` has moved, rebase locally and run the checks there. Push the rebase and wait for CI only if there were conflicts or `main` changed the same files. Otherwise leave it unpushed, since a push starts CI anyway, and merge the commit that CI has passed. If the only files that both you and `main` changed are `.md` files, and the rebase had no conflicts, run the checks locally but don't wait for CI again.
 - Force-push only your own branch. Delete it after the merge with `git push origin --delete <branch>`. `gh pr merge --delete-branch` may try to switch to `main`, which is checked out elsewhere.
