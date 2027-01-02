@@ -188,7 +188,7 @@ These cost time to find. Keep them in mind when writing the real version.
 - Start processes without a console window, and the hub detached from the window.
 
 **Two writers**
-- Two processes must never write one conversation. Wait for the old one to end before resuming or opening a terminal, and hold a lock file so that only one hub runs.
+- Two processes must never write one conversation. Wait for the old one to end before resuming or opening a terminal, and hold a lock file so that only one hub runs. The threads that archive hold it too. A hub that quits doesn't wait for them, and the next one waits up to three seconds for the lock. By then the old process has ended, and `recover` goes on with what it left.
 - After `/clear` in a terminal, the new conversation's transcript doesn't say which one it came after. `session_id` in its lines is the one that the process began with, also when the person has been in another since. Only the hooks tell: `SessionEnd` with the reason `clear`, and then `SessionStart` with the source `clear`. Run through a shell, some of them were lost. With `args` the program is run directly, and none were.
 - `claude agents --json --all` lists the sessions that are open in terminals, each with a `pid`. One that still asks whether to trust a folder isn't listed yet.
 

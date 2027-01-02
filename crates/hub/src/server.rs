@@ -17,6 +17,9 @@ const TIME_TO_GREET: Duration = Duration::from_secs(5);
 const BACKLOG: usize = 10_000;
 /// How long windows get to take the last lines when the hub ends.
 const TIME_TO_END: Duration = Duration::from_secs(1);
+/// How long a new hub waits for the last one's process to end. Longer than `TIME_TO_END`, since the last one may have
+/// the lock until then, and shorter than a window waits before it starts another.
+const TIME_TO_TAKE_OVER: Duration = Duration::from_secs(3);
 
 pub struct Server {
     hub: Arc<Hub>,
@@ -43,7 +46,16 @@ impl Server {
     /// `version` is what windows hear that this hub is.
     pub fn start(config: Config, version: &'static str) -> Result<Self, StartError> {
         let address_file = config.data.join(ADDRESS_FILE);
-        Self::around(Hub::start(config)?, address_file, version)
+        let end = Instant::now() + TIME_TO_TAKE_OVER;
+        let hub = loop {
+            match Hub::start(config.clone()) {
+                Err(StartError::AlreadyRunning) if Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                started => break started?,
+            }
+        };
+        Self::around(hub, address_file, version)
     }
 
     /// See `Hub::start_as_in_a_sandbox`.

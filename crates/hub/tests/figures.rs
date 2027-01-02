@@ -3,7 +3,7 @@ mod common;
 
 use common::{Folder, LONG, STAND_IN};
 use hub::figures::summary;
-use hub::hub::{Config, Hub};
+use hub::hub::{Config, Hub, StartError};
 use hub::store::{Record, Store};
 use hub::terminal::InTerminal;
 use hub_core::claude::transcript_in;
@@ -106,7 +106,15 @@ impl Trial {
     }
 
     fn restart(&mut self) {
-        self.hub = Hub::start(config(&self.folder)).unwrap();
+        let end = Instant::now() + LONG;
+        self.hub = loop {
+            match Hub::start(config(&self.folder)) {
+                // Someone may still work on an archive.
+                Err(StartError::AlreadyRunning) if Instant::now() < end => {}
+                started => break started.unwrap(),
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
     }
 
     /// Open it in a terminal, type this there, and close it.
@@ -141,7 +149,7 @@ impl Trial {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        // The hub doesn't wait for this when it quits, and the next one in the same process would be in its way.
+        // The hub doesn't wait for this when it quits.
         let done = || {
             let all = std::fs::read_dir(self.data().join("archive"));
             let all: Vec<_> = all.into_iter().flatten().flatten().collect();

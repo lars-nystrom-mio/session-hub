@@ -249,6 +249,25 @@ fn a_new_hub_is_found() {
     other.quit(server);
 }
 
+#[test]
+fn a_hub_waits_for_the_last_one_to_be_gone() {
+    let folder = Folder::new();
+    let data = folder.0.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let lock = std::fs::File::create(data.join("hub.lock")).unwrap();
+    lock.lock().unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            lock.unlock().unwrap();
+        });
+        let server = start(&folder);
+        let mut window = Window::open(&folder, Timing::default());
+        window.until_connected();
+        window.quit(server);
+    });
+}
+
 /// What went wrong in the trial's first run: the hub had stopped reading, and nothing noticed.
 #[test]
 fn a_hub_that_does_not_answer_is_noticed() {

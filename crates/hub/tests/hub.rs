@@ -3211,6 +3211,50 @@ fn an_orchestrator_is_archived_and_brought_back() {
     quit(&hub);
 }
 
+/// Once the last hub has given up the lock.
+fn next_hub_in(folder: &Folder) -> Hub {
+    let end = Instant::now() + LONG;
+    loop {
+        match Hub::start(config(folder)) {
+            Ok(hub) => return hub,
+            Err(StartError::AlreadyRunning) if Instant::now() < end => {}
+            Err(e) => panic!("{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn the_next_hub_waits_until_nobody_works_on_an_archive() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    // So much that the hub has ended long before it is packed.
+    let own = folder.0.join("data/sessions").join(&id);
+    std::fs::write(own.join("much.txt"), vec![7; 30_000_000]).unwrap();
+    hub.ask(Request::PutAway {
+        session: id.clone(),
+        away: true,
+    })
+    .unwrap();
+    hub.ask(Request::Archive { session: id }).unwrap();
+    quit(&hub);
+
+    let hub = next_hub_in(&folder);
+    assert!(!own.exists());
+    let seen = updates(&hub);
+    let file = archived(&seen).remove(0).file;
+    hub.ask(Request::BringBack { file }).unwrap();
+    quit(&hub);
+
+    let hub = next_hub_in(&folder);
+    assert!(own.join("much.txt").exists());
+    let archive = std::fs::read_dir(folder.0.join("data/archive")).unwrap();
+    assert_eq!(archive.count(), 0);
+    session(&hub, "Beställningar");
+    quit(&hub);
+}
+
 #[test]
 fn every_session_keeps_a_list_of_its_steps() {
     let folder = Folder::new();

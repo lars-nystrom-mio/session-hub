@@ -50,8 +50,8 @@ use std::fs::File;
 use std::io::{BufReader, ErrorKind, Seek, SeekFrom};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -72,6 +72,7 @@ const TIME_TO_LOOK: Duration = Duration::from_secs(8);
 /// After this many tries a turn that never finishes is left to the person.
 const TRIES: u32 = 3;
 
+#[derive(Clone)]
 pub struct Config {
     /// The hub's own files.
     pub data: PathBuf,
@@ -256,7 +257,7 @@ impl Hub {
             place,
             slack: slack::start(desk),
             going: Going::default(),
-            lock,
+            lock: Arc::new(Lock(lock)),
         };
         inner.log.note("hub started");
         inner.load();
@@ -328,7 +329,18 @@ struct Inner {
     tools: Tools,
     /// Where sessions run.
     place: Place,
-    lock: File,
+    /// Whoever works on an archive has it too, so that the next hub can't begin on the same one before that is done.
+    lock: Arc<Lock>,
+}
+
+/// Says that a hub runs here, until the last who has it is done or the process ends.
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Closing the file isn't enough where a process that is just being started has a copy of it.
+        let _ = self.0.unlock();
+    }
 }
 
 struct Run {
@@ -409,8 +421,6 @@ impl Inner {
             self.log.note(&used);
         }
         self.log.note("hub ended");
-        // Closing the file isn't enough where a process that is just being started has a copy of it.
-        let _ = self.lock.unlock();
     }
 
     /// When the next idle session is due to have its process ended.
@@ -2049,8 +2059,10 @@ impl Inner {
         );
         self.tell(&self.told_archived());
         let (archive, queue) = (self.archive.clone(), self.queue.clone());
+        let lock = self.lock.clone();
         std::thread::spawn(move || {
             let packed = archive.pack(&file, &name, when, &ids);
+            drop(lock);
             let _ = queue.send(Message::Packed(id, file, packed));
         });
         Ok(())
@@ -2102,8 +2114,10 @@ impl Inner {
         (found.busy, found.problem) = (true, String::new());
         self.tell(&self.told_archived());
         let (archive, queue, file) = (self.archive.clone(), self.queue.clone(), file.to_string());
+        let lock = self.lock.clone();
         std::thread::spawn(move || {
             let ids = archive.unpack(&file);
+            drop(lock);
             let _ = queue.send(Message::Unpacked(file, ids));
         });
         Ok(())
