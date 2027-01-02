@@ -99,7 +99,17 @@ A version is a hash of the text, and `instructions/<version>.json` has the text.
 - Starts that the hub refused, by `Refusal` in `figures.rs` in core.
 - How long questions, permission requests and approvals waited. An approval is a plan that waits for the go, or work in review. The hub compares what waits at each save, so nothing has to say that a wait is over. A permission request or a question from Claude Code that was called off, or that ended with its process, isn't counted. A question that an orchestrator takes back is. A review ends when the hub hears that the pull request is merged, which can be a while after it was, or when the session reports `DONE` or `PARKED`. One that is reported again is the same review, and one that the session left for a question or other work isn't counted. A wait counts for the versions that it began with.
 
-`figures.cmd` sums them up per version, for the last seven days or the period that is asked for. It reads the files itself, those in the archive too, so no hub has to run.
+A delivery's figures also say how it went as a whole (`delivery.rs` in core): how it ended, on what day, how long it took from when it was started, and how much of that it waited for the person. There is one of these for each session, so nothing that happens to a session can count it twice. It counts for the versions that it began with. The hub looks at each save:
+
+- `merged` when it hears that the pull request is merged, which can be a while after it was. That is final.
+- `done` at `DONE` with no pull request, or with one that nothing is known of, as in a plan. It stands when the session is woken for something more. Only a pull request that is then open, closed or merged changes it.
+- `closed` when it hears that the pull request was closed without being merged, until there is another or this one is open or merged after all.
+- `parked` at `PARKED`, until the session reports something else. When it is parked again, the last time counts.
+- `stopped` when the person ends the session or puts its orchestrator away and nothing else has come of it, until someone writes to it. One that never got to start isn't counted, and one that is open in a terminal goes on until its orchestrator is archived. So one that is merged after its orchestrator was put away or archived counts as stopped, unless the orchestrator comes back and the hub hears of it.
+
+The waiting is that of the session's own questions, permission requests and review, as above, and a minute with two of them counts once. What still waits at the end is part of it. A question that goes by way of the orchestrator waits there, and isn't. The cost is all that the session has used, also after the end, since a turn's cost is known after the report in it. A delivery that was started before this was kept isn't counted: nobody knows how long it had waited.
+
+`figures.cmd` sums them up per version, for the last seven days or the period that is asked for. It reads the files itself, those in the archive too, so no hub has to run. For each way that deliveries ended it gives how many there were, and the medians of theirs, since a few long ones would hide the rest in an average.
 
 A session can say in a report what made its work harder. That is text, so it is only in `hindered.jsonl`, with the version and the session's id. It isn't in the log, the record, the summary or what the orchestrator gets.
 

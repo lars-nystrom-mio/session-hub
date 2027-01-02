@@ -29,7 +29,7 @@ use hub_core::settings::{ForNew, Settings, Told};
 use hub_core::slack::{Going, How, Keys, NEW_APP};
 use hub_core::steps::{now, progress};
 use hub_core::untold::{Name, Untold};
-use hub_core::used::Used;
+use hub_core::used::{Used, worth};
 use hub_core::wire::{Answer, NewSession, Outcome, Request};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, TimerMode, VecModel, Weak};
 use std::cell::RefCell;
@@ -1938,17 +1938,6 @@ fn used_by(all: &[Entry], at: usize) -> String {
     match worth(used.total) {
         none if none.is_empty() => none,
         worth => format!("Use {worth}"),
-    }
-}
-
-/// In words that don't make it look like a bill, since sessions run on a subscription. Nothing for nothing.
-fn worth(millionths: u64) -> String {
-    let cents = (millionths + 5_000) / 10_000;
-    let (dollars, cents) = (cents / 100, cents % 100);
-    match millionths {
-        0 => String::new(),
-        1..5_000 => "worth less than $0.01 at API prices".into(),
-        _ => format!("worth ${dollars}.{cents:02} at API prices"),
     }
 }
 

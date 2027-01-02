@@ -1363,10 +1363,10 @@ impl Inner {
         if let Some(p) = &new.parent {
             self.find(p)?;
         }
-        let id = Uuid::new_v4().to_string();
+        let (id, created) = (Uuid::new_v4().to_string(), now());
         let record = Record {
             version: VERSION,
-            created: now(),
+            created,
             session: Session {
                 id: id.clone(),
                 name: name.into(),
@@ -1411,7 +1411,7 @@ impl Inner {
             known: None,
             telling: vec![],
             running: Running::default(),
-            figures: Figures::default(),
+            figures: Figures::of(new.role, created),
         };
         let saved = self.store.save(&record);
         saved.map_err(|e| format!("The session could not be saved: {e}"))?;
@@ -1458,6 +1458,7 @@ impl Inner {
         let record = &mut self.sessions[at].record;
         record.in_turn = true;
         record.session.put_away = false;
+        record.figures.goes_on();
         let plan = record.session.plan.as_mut();
         if let Some(gate) = plan.and_then(|p| p.gate.as_mut())
             && kind == Kind::User
@@ -1786,8 +1787,8 @@ impl Inner {
         refuse(
             Refusal::Order,
             format!(
-                "{key} waits for {}. You will hear when nothing is left. If the person has decided not to wait, or it was \
-             done outside the app, change the item's after in the plan first.",
+                "{key} waits for {}. You will hear when nothing is left. If it doesn't have to wait, or it was done outside \
+             the app, change the item's after in the plan first.",
                 left.join(", and for ")
             ),
         )
@@ -1889,6 +1890,13 @@ impl Inner {
             }
         }
         self.note(at, "is being archived");
+        for one in 0..self.sessions.len() {
+            // Put away while it was open in a terminal, so nothing has ended it yet.
+            if mine(&self.sessions[one]) {
+                self.sessions[one].record.figures.stopped(now());
+                self.save(one);
+            }
+        }
         let all = std::mem::take(&mut self.sessions);
         let (mut packing, rest): (Vec<Run>, Vec<Run>) = all.into_iter().partition(mine);
         self.sessions = rest;
@@ -2180,6 +2188,10 @@ impl Inner {
             r.record.in_turn = false;
             r.record.unanswered.truncate(kept);
             r.record.running.end();
+            // In a terminal it goes on.
+            if r.record.session.state != State::Terminal {
+                r.record.figures.stopped(now());
+            }
             self.save(at);
         }
         let r = &mut self.sessions[at];
@@ -2386,6 +2398,9 @@ impl Inner {
                     |i: &&Item| i.kind == Kind::User && !is_for_the_terminal(&i.text, &r.commands);
                 let theirs = new.iter().filter(said).count() as u32;
                 r.record.figures.count(|c| c.direct += theirs);
+                if theirs > 0 {
+                    r.record.figures.goes_on();
+                }
             }
             self.let_go(at);
             self.add(at, vec![Item::new(Kind::Note, "", "In a terminal")]);

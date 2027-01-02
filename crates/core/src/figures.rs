@@ -2,6 +2,7 @@
 //! a change to what sessions are told can be judged by what came of it.
 //!
 //! Only numbers, versions, dates and fixed words are kept here, and never anything that was said.
+use crate::delivery::{Delivery, Ended};
 use crate::pull::Pull;
 use crate::session::{Role, Session};
 use crate::used::Used;
@@ -27,6 +28,9 @@ pub struct Figures {
     /// What waits for the person.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<Waiting>,
+    /// Only for a delivery, and not for one that began before this was kept, since nobody knows how long it had waited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery: Option<Delivery>,
 }
 
 /// What a session runs with.
@@ -231,6 +235,14 @@ fn waiting(s: &Session, ran: &Versions) -> Vec<Waiting> {
 }
 
 impl Figures {
+    /// For a new session. `created` is in microseconds since 1970.
+    pub fn of(role: Role, created: u64) -> Self {
+        Figures {
+            delivery: (role == Role::Delivery).then(|| Delivery::new(created)),
+            ..Figures::default()
+        }
+    }
+
     pub fn count(&mut self, add: impl FnOnce(&mut Counts)) {
         let now = self.now.clone();
         add(self.on(&today(), &now));
@@ -274,7 +286,9 @@ impl Figures {
         told(&mut self.now);
         // What was counted before the first one belongs to it.
         let waited = self.waiting.iter_mut().map(|w| &mut w.ran);
-        let before = self.days.iter_mut().map(|d| &mut d.ran).chain(waited);
+        let delivery = self.delivery.iter_mut().map(|d| &mut d.ran);
+        let before = self.days.iter_mut().map(|d| &mut d.ran);
+        let before = before.chain(waited).chain(delivery);
         before.filter(|r| r.instructions.is_empty()).for_each(told);
     }
 
@@ -307,7 +321,31 @@ impl Figures {
                 total: took,
                 longest: took,
             });
+            if let Some(d) = &mut self.delivery {
+                d.has_waited(since, now);
+            }
         }
+        let waiting = self.waiting_since();
+        if let Some(d) = &mut self.delivery {
+            d.follow(session, &waiting, now);
+        }
+    }
+
+    fn waiting_since(&self) -> Vec<u64> {
+        self.waiting.iter().map(|w| w.since).collect()
+    }
+
+    /// The person wants the session to end. `now` is in microseconds since 1970.
+    pub fn stopped(&mut self, now: u64) {
+        let waiting = self.waiting_since();
+        if let Some(d) = &mut self.delivery {
+            d.stopped(&waiting, now);
+        }
+    }
+
+    /// Someone writes to the session.
+    pub fn goes_on(&mut self) {
+        self.delivery.iter_mut().for_each(Delivery::goes_on);
     }
 
     /// Take over what waits now, and give what did before and doesn't any more.
@@ -369,9 +407,11 @@ struct Sum {
     sessions: u32,
     with: BTreeSet<String>,
     own: Counts,
+    ended: Ended,
     /// For an orchestrator: its sessions.
     started: u32,
     theirs: Counts,
+    their_ended: Ended,
 }
 
 /// The days from `from` to `to`, by version of what sessions were told, as text to read.
@@ -406,6 +446,24 @@ pub fn sum_up<'a>(all: impl Iterator<Item = (Role, &'a Figures)>, from: &str, to
                 under.insert(key);
             }
         }
+        let end = figures.delivery.as_ref().and_then(|d| {
+            let end = d.end.as_ref()?;
+            let within = (from..=to).contains(&end.day.as_str());
+            within.then_some((&d.ran, end))
+        });
+        if let Some((ran, end)) = end {
+            // All that the session has used, since a turn's cost isn't known until after the report in it.
+            let cost = figures.used().total;
+            let key = (order(role), ran.told());
+            sums.entry(key.clone()).or_default().ended.add(end, cost);
+            mine.insert(key);
+            if !ran.under.is_empty() {
+                let key = (order(Role::Orchestrator), ran.under.clone());
+                let sum = sums.entry(key.clone()).or_default();
+                sum.their_ended.add(end, cost);
+                under.insert(key);
+            }
+        }
         for key in mine {
             sums.entry(key).or_default().sessions += 1;
         }
@@ -433,9 +491,13 @@ pub fn sum_up<'a>(all: impl Iterator<Item = (Role, &'a Figures)>, from: &str, to
         }
         text += &format!("  Sessions: {}\n", sum.sessions);
         text += &in_lines(&sum.own, *role != "orchestrator");
+        if *role == "delivery" {
+            text += &sum.ended.in_lines(took);
+        }
         if sum.started > 0 {
             text += &format!("  Sessions that worked for it: {}\n", sum.started);
-            text += &in_lines(&sum.theirs, true).replace("  ", "    ");
+            let theirs = in_lines(&sum.theirs, true) + &sum.their_ended.in_lines(took);
+            text.extend(theirs.lines().map(|l| format!("  {l}\n")));
         }
     }
     text
@@ -613,6 +675,29 @@ mod tests {
         assert_eq!(serde_json::from_str::<Figures>(&kept).unwrap(), f);
     }
 
+    #[test]
+    fn a_delivery_ends_with_the_version_it_began_with() {
+        let mut f = Figures::of(Role::Delivery, S);
+        f.starts("aa", "t", "oo+t");
+        f.starts("bb", "t", "pp+t");
+        let report = |kind: &str| json!({"reported":{"kind":kind,"summary":"","at":11}});
+        f.follow(&with(report("IN_REVIEW")), 11 * S);
+        f.follow(&with(report("DONE")), 71 * S);
+        let text = sum_up([(Role::Delivery, &f)].into_iter(), "2027-01-01", "9999");
+        let line = "done: 1, median 1 min from start to end, 1 min waiting for the person\n";
+        assert!(text.contains("delivery aa+t\n  Sessions: 1\n"), "{text}");
+        assert!(text.contains("orchestrator oo+t\n"), "{text}");
+        assert_eq!(text.matches(line).count(), 2, "{text}");
+
+        // One from before this was kept, and other kinds of sessions.
+        let old: Figures = serde_json::from_value(json!({"wording":"aa"})).unwrap();
+        for mut f in [old, Figures::of(Role::Exploration, S)] {
+            f.follow(&with(report("DONE")), 71 * S);
+            f.stopped(72 * S);
+            assert_eq!(f.delivery, None);
+        }
+    }
+
     fn day(day: &str, told: &str, under: &str, counts: Counts) -> Day {
         Day {
             day: day.into(),
@@ -661,12 +746,35 @@ mod tests {
             ]),
             of(vec![day("2027-01-01", "aa", "", turns(1))]),
         ];
-        let delivery = of(vec![
-            day("2026-12-31", "cc", "bb+t", direct.clone()),
-            day("2027-01-02", "cc", "bb+t", direct),
-        ]);
+        // Two minutes, of which one waiting, and the cost also of what came after the period.
+        let end = |how: &str, day: &str, took: u64| {
+            let end = json!({"how":how,"day":day,"took":took,"waited":60});
+            let ran = json!({"instructions":"cc","tools":"t","under":"bb+t"});
+            serde_json::from_value(json!({"ran":ran,"end":end})).unwrap()
+        };
+        let costs = Counts {
+            cost: 1_500_000,
+            ..direct.clone()
+        };
+        let delivery = Figures {
+            delivery: end("merged", "2027-01-01", 120),
+            ..of(vec![
+                day("2026-12-31", "cc", "bb+t", direct),
+                day("2027-01-02", "cc", "bb+t", costs),
+            ])
+        };
+        // It had no turn in the period, and was merged in it.
+        let merged = Figures {
+            delivery: end("merged", "2026-12-31", 7200),
+            ..of(vec![day("2026-12-30", "cc", "bb+t", turns(1))])
+        };
+        let later = Figures {
+            delivery: end("parked", "2027-01-02", 5),
+            ..Figures::default()
+        };
+        let deliveries = [delivery, merged, later];
         let all = orchestrators.iter().map(|o| (Role::Orchestrator, o));
-        let all = all.chain([(Role::Delivery, &delivery)]);
+        let all = all.chain(deliveries.iter().map(|d| (Role::Delivery, d)));
         let text = sum_up(all, "2026-12-31", "2027-01-01");
         let wanted = "\
 From 2026-12-31 to 2027-01-01
@@ -680,7 +788,7 @@ orchestrator bb+t, first used 2026-12-01
   Questions: 2, waited 1 h 0 min on average and 2 h 0 min at most
   Permission requests: 0
   Approvals: 0
-  Sessions that worked for it: 1
+  Sessions that worked for it: 2
     Turns: 4
     Errors: 0
     Turns that ended without a report: 1
@@ -688,6 +796,8 @@ orchestrator bb+t, first used 2026-12-01
     Questions: 0
     Permission requests: 0
     Approvals: 0
+    Deliveries that ended: 2
+      merged: 2, median 1 h 1 min from start to end, 1 min waiting for the person, worth $0.75 at API prices
 
 orchestrator aa+t, first used 2027-01-01
   Claude Code 2.1 with opus
@@ -699,9 +809,9 @@ orchestrator aa+t, first used 2027-01-01
   Permission requests: 0
   Approvals: 0
 
-delivery cc+t, first used 2026-12-31
+delivery cc+t, first used 2026-12-30
   Claude Code 2.1 with opus
-  Sessions: 1
+  Sessions: 2
   Turns: 4
   Errors: 0
   Turns that ended without a report: 1
@@ -709,6 +819,8 @@ delivery cc+t, first used 2026-12-31
   Questions: 0
   Permission requests: 0
   Approvals: 0
+  Deliveries that ended: 2
+    merged: 2, median 1 h 1 min from start to end, 1 min waiting for the person, worth $0.75 at API prices
 ";
         assert_eq!(text, wanted);
         let nothing = sum_up([].into_iter(), "2027-01-01", "2027-01-01");

@@ -9,11 +9,14 @@ use hub::terminal::InTerminal;
 use hub_core::claude::transcript_in;
 use hub_core::figures::{Counts, period, today};
 use hub_core::notes::{About, Note};
+use hub_core::pull::{PullState, Status};
 use hub_core::session::{Mode, Role, Setup, State, Update};
+use hub_core::used::worth;
 use hub_core::wire::{Answer, NewSession, Request};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
@@ -27,7 +30,12 @@ struct Trial {
 impl Trial {
     fn new() -> Self {
         let folder = Folder::new();
-        let hub = Hub::start(config(&folder)).unwrap();
+        let usual = config(&folder);
+        Trial::with(folder, usual)
+    }
+
+    fn with(folder: Folder, config: Config) -> Self {
+        let hub = Hub::start(config).unwrap();
         let work = folder.0.join("work");
         std::fs::create_dir_all(&work).unwrap();
         let new = NewSession {
@@ -139,7 +147,16 @@ impl Trial {
 
     fn summary(&self) -> String {
         let (from, to) = period(&[]).unwrap();
-        summary(&self.data(), &from, &to)
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let all = summary(&self.data(), &from, &to);
+            // A hub that runs may be replacing a record just then.
+            if !all.contains("could not be read") {
+                return all;
+            }
+            assert!(Instant::now() < end, "{all}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
@@ -495,4 +512,97 @@ fn a_start_that_fails_is_an_error() {
     assert!(t.hub.ask(request).unwrap_err().contains("is gone"));
     t.own(|r| sum(r, |c| c.errors) == 1);
     t.quit();
+}
+
+#[test]
+fn a_delivery_is_counted_once_however_often_it_is_woken() {
+    static SERVER: Mutex<PullState> = Mutex::new(PullState::Open);
+    let folder = Folder::new();
+    let asks = |folder: &Folder| Config {
+        ask_pull: |_| {
+            let (state, review) = (*SERVER.lock().unwrap(), None);
+            Ok(Status { state, review })
+        },
+        ..config(folder)
+    };
+    let first = asks(&folder);
+    let mut t = Trial::with(folder, first);
+    let item = json!({"repo":"sentinel","id":"1","title":"sentinel","start":"now"});
+    t.call("plan", json!({"items":[item]}));
+    t.own(|r| r.session.plan.is_some() && !r.in_turn);
+    let report = |kind: &str| {
+        let details = "https://github.com/sentinel/b/pull/7";
+        let report = json!({"kind":kind,"summary":"ok","details":details});
+        format!("call report {report}")
+    };
+    let new = |name: &str, brief: &str| json!({"name":name,"role":"delivery","brief":brief});
+    t.call("start_session", new("1", &report("IN_REVIEW")));
+    let state = |r: &Record| r.session.pull.as_ref().and_then(|p| p.state);
+    let one = t.until("1", |r| !r.in_turn && !r.reports.is_empty());
+    let ended = |n: u32| format!("  Deliveries that ended: {n}\n");
+    assert!(t.summary().contains(&ended(0)), "{}", t.summary());
+
+    *SERVER.lock().unwrap() = PullState::Merged;
+    t.hub.ask(Request::Look).unwrap();
+    t.until("1", |r| state(r) == Some(PullState::Merged));
+    let merged = |t: &Trial| {
+        let (all, told) = (t.summary(), "merged: 1, median ");
+        // For its own version and for its orchestrator's.
+        assert_eq!(all.matches(&ended(1)).count(), 2, "{all}");
+        assert_eq!(all.matches(told).count(), 2, "{all}");
+    };
+    merged(&t);
+
+    // It says that it is done, and the hub asks once more.
+    t.send(&one.session.id, &report("DONE"));
+    t.until("1", |r| {
+        r.reports.iter().any(|r| r.kind == "DONE") && state(r) == Some(PullState::Merged)
+    });
+    merged(&t);
+    t.quit();
+    t.hub = Hub::start(asks(&t.folder)).unwrap();
+    t.send(&one.session.id, &report("PARKED"));
+    t.until("1", |r| {
+        r.reports.iter().any(|r| r.kind == "PARKED") && !r.in_turn
+    });
+    merged(&t);
+    let (all, _) = t.store().load();
+    for r in all {
+        assert!(!json!(r.figures).to_string().contains("sentinel"));
+    }
+    t.archive();
+    t.quit();
+    merged(&t);
+    assert!(!t.summary().contains("sentinel"));
+}
+
+#[test]
+fn a_delivery_that_is_ended_before_it_is_done_was_stopped() {
+    let mut t = Trial::new();
+    let new = json!({"name":"1","role":"delivery","brief":"permission"});
+    t.call("start_session", new);
+    let one = t.until("1", |r| !r.session.needs.is_empty());
+    // The hub's own end isn't the person's.
+    t.quit();
+    assert!(t.summary().contains("Deliveries that ended: 0"));
+    t.restart();
+    let session = one.session.id.clone();
+    t.until("1", |r| r.resumed == 0 && !r.in_turn);
+    t.send(&session, "permission");
+    t.until("1", |r| !r.session.needs.is_empty());
+    t.hub.ask(Request::Stop { session }).unwrap();
+    t.until("1", |r| r.session.state == State::Stopped);
+    assert!(t.summary().contains("stopped: 1, median "));
+
+    // It goes on after all. The turn's cost comes after the report in it.
+    let report = json!({"kind":"DONE","summary":"ok","details":""});
+    t.send(&one.session.id, &format!("call report {report}"));
+    let one = t.until("1", |r| !r.reports.is_empty() && !r.in_turn);
+    let all = t.summary();
+    assert!(!all.contains("stopped") && all.contains("done: 1, median "));
+    let worth = worth(one.figures.used().total);
+    assert!(!worth.is_empty() && all.contains(&worth), "{all}");
+    t.archive();
+    t.quit();
+    assert_eq!(t.summary(), all);
 }
