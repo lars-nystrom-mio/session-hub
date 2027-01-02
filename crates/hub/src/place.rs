@@ -20,7 +20,7 @@ use hub_core::session::Role;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::env::current_exe;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -148,16 +148,25 @@ impl Site {
     }
 
     /// What has to be done before each start, in a sandbox: end what is left of the last process, and fetch the
-    /// transcript. When it fails, nothing may start. Takes time.
-    pub fn settle(&self, conversation: &str) -> Result<Ids, NotSettled> {
+    /// transcript. When it fails, nothing may start. Gives the ids of the messages that Claude has, and the session's
+    /// folder as it has to be written. Takes time.
+    pub fn settle(&self, conversation: &str, folder: &Path) -> Result<(Ids, PathBuf), NotSettled> {
         let Some(s) = &self.sandbox else {
-            return Ok(Ids::default());
+            return Ok((Ids::default(), folder.into()));
         };
         let sandbox = s.sandbox.as_ref().map_err(|e| NotSettled::from(*e))?;
         let conversation = conversation.parse();
         let conversation = conversation.map_err(|_| NotSettled::from(DAMAGED))?;
         let settled = sandbox.settle(conversation, &s.copy);
-        settled.map_err(|t| in_words(t, &sandbox.name))
+        let ids = settled.map_err(|t| in_words(t, &sandbox.name))?;
+        // One that is written as in the sandbox isn't on this disk.
+        let here = !folder.to_string_lossy().starts_with('/');
+        let folder = if here {
+            as_on_disk(folder)
+        } else {
+            folder.into()
+        };
+        Ok((ids, folder))
     }
 
     /// Start a process. `tell` gets everything from it, on other threads.
@@ -334,6 +343,8 @@ pub struct NotSettled {
     pub help: String,
     /// What sbx or something in the sandbox wrote. Only for the person.
     pub said: String,
+    /// Nothing is left of the last process all the same.
+    pub is_gone: bool,
 }
 
 impl From<&str> for NotSettled {
@@ -364,7 +375,7 @@ fn in_words(t: Trouble, name: &str) -> NotSettled {
             format!("The sandbox {name} did not answer in time."),
             "You can see how it is with: sbx ls. Then write to the session again.".into(),
         ),
-        Why::NotFetched => (
+        Why::NotFetched | Why::TooLarge => (
             format!(
                 "The sandbox {name} did not give the conversation, so it isn't known what Claude has been told."
             ),
@@ -375,25 +386,39 @@ fn in_words(t: Trouble, name: &str) -> NotSettled {
             "You can see how it is with: sbx ls. Then write to the session again.".into(),
         ),
     };
-    let said = t.said;
-    NotSettled { why, help, said }
+    NotSettled {
+        why,
+        help,
+        said: t.said,
+        is_gone: matches!(t.why, Why::Missing | Why::TooLarge),
+    }
+}
+
+/// A folder with large and small letters as they are on the disk. Windows finds it in any case, and a sandbox doesn't.
+/// Takes time.
+fn as_on_disk(folder: &Path) -> PathBuf {
+    let mut found = PathBuf::new();
+    for part in folder.components() {
+        let std::path::Component::Normal(name) = part else {
+            found.push(part);
+            continue;
+        };
+        let all = std::fs::read_dir(&found).into_iter().flatten().flatten();
+        let all: Vec<_> = all.map(|e| e.file_name()).collect();
+        let same = |n: &&OsString| {
+            n.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase()
+        };
+        let exact = all.iter().any(|n| n == name);
+        let real = all.iter().find(same).filter(|_| !exact);
+        found.push(real.map_or(name, |n| n.as_os_str()));
+    }
+    found
 }
 
 /// How a folder on this PC is written in a sandbox's clone, which has the same path. One that is written so already
 /// stays. `None` for one on the network.
 fn in_sandbox(folder: &Path) -> Option<String> {
-    // Windows finds it whatever letters are large, and a sandbox doesn't.
-    let real = folder
-        .canonicalize()
-        .ok()
-        .and_then(|f| f.to_str().map(String::from));
-    let plain = |p: &str| {
-        p.trim_start_matches(r"\\?\")
-            .replace('/', r"\")
-            .to_lowercase()
-    };
-    let same = |r: &String| folder.to_str().is_some_and(|f| plain(f) == plain(r));
-    let folder = real.filter(same).or(folder.to_str().map(String::from))?;
+    let folder = folder.to_str()?;
     let folder = folder.replace('\\', "/");
     let folder = folder.strip_prefix("//?/").unwrap_or(&folder);
     if folder.starts_with('/') {
@@ -491,14 +516,19 @@ mod tests {
         ] {
             assert_eq!(in_sandbox(Path::new(here)).as_deref(), there, "{here}");
         }
-        #[cfg(windows)]
-        {
-            let name = format!("Min Mapp {}", uuid::Uuid::new_v4());
-            let folder = std::env::temp_dir().join(&name);
-            std::fs::create_dir(&folder).unwrap();
-            let other = folder.to_str().unwrap().to_lowercase().replace('\\', "/");
-            assert!(in_sandbox(Path::new(&other)).unwrap().ends_with(&name));
-            std::fs::remove_dir(folder).unwrap();
-        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_is_spelled_as_it_is_on_the_disk() {
+        let name = format!("Min Mapp {}", uuid::Uuid::new_v4());
+        let folder = std::env::temp_dir().join(&name);
+        std::fs::create_dir_all(folder.join("Repo")).unwrap();
+        // Some part above may have a short name such as RUNNER~1, which stays.
+        let other = std::env::temp_dir().join(name.to_lowercase());
+        let there = as_on_disk(&other.join("REPO").join("not there"));
+        assert!(there.ends_with(Path::new(&name).join("Repo").join("not there")));
+        assert_eq!(as_on_disk(Path::new("/c/X")), Path::new("/c/X"));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

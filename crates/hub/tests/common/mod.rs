@@ -62,6 +62,11 @@ impl Made {
         calls.lines().map(String::from).collect()
     }
 
+    /// Whether Claude Code is, for this conversation.
+    pub fn is_running(&self, conversation: &str) -> bool {
+        self.folder.join("locks").join(conversation).exists()
+    }
+
     pub fn transcript(&self, conversation: impl ToString) -> Option<PathBuf> {
         let projects = self.folder.join("claude").join("projects");
         hub_core::claude::transcript_in(&projects, &conversation.to_string())

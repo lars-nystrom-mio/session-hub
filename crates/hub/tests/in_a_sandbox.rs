@@ -445,6 +445,8 @@ fn an_answer_from_before_it_was_stopped_is_not_used_later() {
     t.stop(&two);
     t.until(&two, State::Stopped);
     wait_for("answered", || (t.made.calls().len() == 3).then_some(()));
+    // Until the hub has heard it too.
+    std::thread::sleep(Duration::from_millis(1500));
     t.made.does("");
     t.turn(&two, "hello again");
     assert_eq!(t.made.calls(), ["free", "start", "free", "free", "start"]);
@@ -466,18 +468,53 @@ fn what_comes_while_the_sandbox_is_seen_to_goes_on_by_itself() {
     t.until(&two, State::Idle);
 
     // Nor does a hub that ends wait for it.
-    t.send(&two, "die");
-    wait_for("died", || {
-        (t.given(&two).iter().filter(|g| *g == "die").count() == 2).then_some(())
-    });
+    // A command that ends Claude Code before it is in the transcript would do it again.
+    t.send(&two, "/compact die");
+    wait_for("died", || (!t.made.is_running(&two)).then_some(()));
     std::thread::sleep(Duration::from_millis(1000));
     let begun = Instant::now();
     t.end();
     assert!(begun.elapsed() < Duration::from_millis(1500));
+    let after = t.items(&two).last().unwrap().at;
     t.made.does("");
     t.again();
     t.turn(&two, "last");
     assert_eq!(t.times(&two, "last"), 1);
+    assert_eq!(t.times(&two, "/compact"), 0);
+    assert!(
+        !t.items(&two)
+            .iter()
+            .any(|i| i.title == "Claude stopped" && i.at > after)
+    );
+}
+
+#[test]
+fn stop_counts_while_the_sandbox_is_seen_to() {
+    let (t, two) = Try::with_two("hello");
+    t.made.does("slow");
+    t.send(&two, "die");
+    wait_for("died", || (t.times(&two, "die") == 1).then_some(()));
+    std::thread::sleep(Duration::from_millis(1000));
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    assert!(!t.items(&two).iter().any(|i| i.title == "Claude stopped"));
+}
+
+#[test]
+fn clear_works_when_the_sandbox_is_gone() {
+    let (t, two) = Try::with_two("hello");
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    std::fs::remove_dir_all(&t.made.folder).unwrap();
+    t.fails(&two, "hello again");
+    t.send(&two, "/clear");
+    wait_for("cleared", || {
+        t.record(&two).conversation.is_some().then_some(())
+    });
+    std::fs::create_dir_all(&t.made.folder).unwrap();
+    t.turn(&two, "after");
+    assert_eq!(t.times(&two, "hello again"), 0);
+    assert_eq!(t.times(&two, "after"), 1);
 }
 
 #[test]

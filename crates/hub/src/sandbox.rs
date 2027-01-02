@@ -59,6 +59,8 @@ pub enum Why {
     Silent,
     /// The transcript is there and couldn't be fetched, or it isn't known whether it is there.
     NotFetched,
+    /// The same, since it has more than is taken. Nothing is left of the last process.
+    TooLarge,
     /// sbx couldn't run anything in it.
     NotRun,
 }
@@ -230,7 +232,7 @@ fn take_answer(mut from: impl BufRead, to: &Path) -> Result<Option<Settled>, Why
         return Ok(None);
     };
     if size > LARGEST {
-        return Err(Why::NotFetched);
+        return Err(Why::TooLarge);
     }
     let copy = || {
         let mut file = File::create(to)?;
@@ -255,6 +257,7 @@ fn take_answer(mut from: impl BufRead, to: &Path) -> Result<Option<Settled>, Why
     };
     match copy() {
         Ok(copied) if copied == size => Ok(Some(Settled::Copied)),
+        Err(e) if e.kind() == ErrorKind::InvalidData => Err(Why::TooLarge),
         _ => Err(Why::NotFetched),
     }
 }
@@ -298,7 +301,7 @@ mod tests {
         assert_eq!(take("hub free 4\nabc"), Err(Why::NotFetched));
         assert_eq!(
             take(&format!("hub free {}\n", LARGEST + 1)),
-            Err(Why::NotFetched)
+            Err(Why::TooLarge)
         );
         assert_eq!(take("hub ended 4\na\r\nb"), Ok(Some(Settled::Copied)));
         assert_eq!(std::fs::read(&to).unwrap(), b"a\r\nb");
