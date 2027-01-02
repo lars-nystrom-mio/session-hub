@@ -1,7 +1,7 @@
 //! What the window says of the sandboxes that deliveries can run in.
 use crate::window::name_of;
 use crate::{PlaceLine, PlaceView};
-use hub_core::sandbox::{Fits, how_to_make};
+use hub_core::sandbox::{Fits, WHAT_IS_LOST, how_to_make};
 use slint::{ModelRc, VecModel};
 use std::path::{Path, PathBuf};
 
@@ -21,7 +21,9 @@ pub fn view(repos: &[PathBuf], fits: impl Fn(&Path) -> Option<Fits>, has_sbx: bo
         view.lines = ModelRc::new(VecModel::from(vec![line(GONE.into(), false, "")]));
         return view;
     }
-    let (mut lines, mut looking, mut unknown, mut missing) = (vec![], vec![], vec![], 0);
+    let (mut lines, mut looking, mut unknown) = (vec![], vec![], vec![]);
+    // To be made, without and with a file that says how.
+    let mut missing = [0, 0];
     for folder in repos {
         let repo = name_of(folder);
         lines.push(match fits(folder) {
@@ -34,10 +36,17 @@ pub fn view(repos: &[PathBuf], fits: impl Fn(&Path) -> Option<Fits>, has_sbx: bo
                 continue;
             }
             Some(Fits::One(name)) => line(format!("{repo} runs in the sandbox {name}."), true, ""),
-            Some(Fits::Nothing { top, name }) => {
-                missing += 1;
-                let text = "has no sandbox, so no delivery can start there yet. Make one in a terminal:";
-                line(format!("{repo} {text}"), false, &how_to_make(&top, &name))
+            Some(Fits::Nothing {
+                top,
+                name,
+                has_file,
+            }) => {
+                missing[usize::from(has_file)] += 1;
+                let from = if has_file { " from its sbxenv.yaml" } else { "" };
+                let text = format!(
+                    "{repo} has no sandbox, so no delivery can start there yet. Make one{from} in a terminal:"
+                );
+                line(text, false, &how_to_make(&top, &name, has_file))
             }
             Some(Fits::NoRepository) => {
                 let text = "isn't in a git repository, so no delivery can start in a sandbox there.";
@@ -46,14 +55,18 @@ pub fn view(repos: &[PathBuf], fits: impl Fn(&Path) -> Option<Fits>, has_sbx: bo
             Some(Fits::Unsafe(name)) => {
                 let text = format!(
                     "The sandbox {name} has a clone of {repo}, but no delivery can start there. It also has a folder \
-                     that leads to your own files, or one that isn't there any more."
+                     that leads to your own files, or one that isn't there any more. {WHAT_IS_LOST}"
                 );
                 line(text, false, "")
             }
             Some(Fits::NoClone(name)) => {
                 let text = "works in your own files and has no clone, so no delivery can start there. Only one made \
-                            with --clone can be used.";
-                line(format!("The sandbox {name} {text}"), false, "")
+                            with --clone, or with clone: true in its sbxenv.yaml, can be used.";
+                line(
+                    format!("The sandbox {name} {text} {WHAT_IS_LOST}"),
+                    false,
+                    "",
+                )
             }
             Some(Fits::Several(names)) => {
                 let (all, names) = (if names.len() == 2 { "both" } else { "all" }, and(&names));
@@ -76,11 +89,18 @@ pub fn view(repos: &[PathBuf], fits: impl Fn(&Path) -> Option<Fits>, has_sbx: bo
         );
         lines.push(line(text, false, ""));
     }
-    view.more = match (looking.len(), missing) {
-        (0, 0) => "".into(),
-        (0, 1) => "Then sign it in, as the README says.".into(),
-        (0, _) => "Then sign each of them in, as the README says.".into(),
-        (1, _) => format!("Looking for the sandbox of {}…", looking[0]).into(),
+    let sign_in = match missing[0] {
+        0 => "",
+        1 => "Then sign it in, as the README says.",
+        _ => "Then sign each of them in, as the README says.",
+    };
+    let approve = match missing[1] {
+        0 => "",
+        _ => "Then approve what it asks for, and sign in if it asks you to.",
+    };
+    view.more = match looking.len() {
+        0 => [sign_in, approve].join("\n").trim().into(),
+        1 => format!("Looking for the sandbox of {}…", looking[0]).into(),
         _ => format!("Looking for the sandboxes of {}…", and(&looking)).into(),
     };
     view.again = looking.is_empty() && lines.iter().any(|l| !l.good);
@@ -125,13 +145,25 @@ mod tests {
                 false
             )
         );
-        let (lines, more, again) = says(&[
-            one(),
+        let none = |has_file| {
             Some(Fits::Nothing {
                 top: "/w".into(),
                 name: "x".into(),
-            }),
-        ]);
+                has_file,
+            })
+        };
+        let (lines, more, _) = says(&[none(true), none(true)]);
+        let from_file = "r1 has no sandbox, so no delivery can start there yet. Make one from its sbxenv.yaml in a \
+                         terminal: sbx env run --clone /w";
+        assert_eq!(lines[1], from_file);
+        let approve = "Then approve what it asks for, and sign in if it asks you to.";
+        assert_eq!(more, approve);
+        let (_, more, _) = says(&[none(true), none(false)]);
+        assert_eq!(
+            more,
+            format!("Then sign it in, as the README says.\n{approve}")
+        );
+        let (lines, more, again) = says(&[one(), none(false)]);
         assert!(lines[1].ends_with("terminal: sbx create --clone --name x claude /w"));
         assert!(more.starts_with("Then sign it in") && again);
         let (lines, more, again) = says(&[None, one(), None]);

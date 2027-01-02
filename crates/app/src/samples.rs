@@ -67,6 +67,7 @@ pub fn sandbox_of(folder: PathBuf) -> SandboxFound {
         name if name == "stock" => Fits::Nothing {
             top: folder.clone(),
             name,
+            has_file: false,
         },
         name => Fits::One(name),
     };

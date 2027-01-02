@@ -1,7 +1,7 @@
 //! What the hub says about a delivery that the person wants in its repository's sandbox: to the orchestrator, and to the
 //! person when the sandbox can't be used.
 use hub_core::conversation::{Item, Kind, NOT_STARTED};
-use hub_core::sandbox::{Fits, how_to_make};
+use hub_core::sandbox::{Fits, WHAT_IS_LOST, how_to_make};
 use std::path::Path;
 
 /// What a delivery there doesn't have, which only its brief can make up for.
@@ -25,13 +25,21 @@ pub fn not_there(name: &str, folder: &Path, fits: Option<&Fits>) -> (String, Ite
             "Docker Sandboxes (sbx) isn't on this computer".into(),
             format!("Docker Sandboxes (sbx) isn't on this computer. Install it, {or_here}"),
         ),
-        Some(Fits::Nothing { top, name }) => (
-            format!("{repo} has none"),
-            format!(
-                "{repo} has none. Make one in a terminal, sign it in as the README says, {ready}\n\n```\n{}\n```",
-                how_to_make(top, name)
-            ),
-        ),
+        Some(Fits::Nothing {
+            top,
+            name,
+            has_file,
+        }) => {
+            let how = match has_file {
+                true => "Make one from its sbxenv.yaml in a terminal, approve what it asks for,",
+                false => "Make one in a terminal, sign it in as the README says,",
+            };
+            let command = how_to_make(top, name, *has_file);
+            (
+                format!("{repo} has none"),
+                format!("{repo} has none. {how} {ready}\n\n```\n{command}\n```"),
+            )
+        }
         Some(Fits::NoRepository) => (
             format!("{repo} isn't in a git repository"),
             format!(
@@ -41,15 +49,16 @@ pub fn not_there(name: &str, folder: &Path, fits: Option<&Fits>) -> (String, Ite
         Some(Fits::NoClone(sandbox)) => (
             format!("the one for {repo} has no clone of its own"),
             format!(
-                "the sandbox {sandbox} works in your own files and has no clone. Only one made with --clone can be \
-                 used. Make it anew, {or_here}"
+                "the sandbox {sandbox} works in your own files and has no clone. Only one made with --clone, or with \
+                 clone: true in its sbxenv.yaml, can be used. Remove it and make it again that way, {or_here} \
+                 {WHAT_IS_LOST}"
             ),
         ),
         Some(Fits::Unsafe(sandbox)) => (
             format!("the one for {repo} may reach the person's own files"),
             format!(
                 "the sandbox {sandbox} also has a folder that leads to your own files, or one that isn't there any \
-                 more. Make it anew without that folder, {or_here}"
+                 more. Remove it and make it again without that folder, {or_here} {WHAT_IS_LOST}"
             ),
         ),
         Some(Fits::Several(sandboxes)) => (
@@ -109,11 +118,12 @@ mod tests {
 
     #[test]
     fn why_it_did_not_start() {
-        let none = Fits::Nothing {
+        let none = |has_file| Fits::Nothing {
             top: "/w/shop".into(),
             name: "shop".into(),
+            has_file,
         };
-        let (told, shown) = not_there("7-pay", Path::new("/w/shop"), Some(&none));
+        let (told, shown) = not_there("7-pay", Path::new("/w/shop"), Some(&none(false)));
         let start = "The person has chosen the repository's sandbox for 7-pay, and shop has none. It hasn't started,";
         assert!(told.starts_with(start), "{told}");
         // Making one is the person's.
@@ -121,6 +131,19 @@ mod tests {
         assert_eq!(shown.title, "7-pay has not started");
         let command = "\n\n```\nsbx create --clone --name shop claude /w/shop\n```";
         assert!(shown.text.ends_with(command), "{}", shown.text);
+        let (same, shown) = not_there("7-pay", Path::new("/w/shop"), Some(&none(true)));
+        assert_eq!(same, told);
+        let (how, command) = shown.text.split_once("\n\n").unwrap();
+        assert!(how.ends_with(
+            "none. Make one from its sbxenv.yaml in a terminal, approve what it asks for, and then tell the \
+             orchestrator that it is ready."
+        ));
+        assert_eq!(command, "```\nsbx env run --clone /w/shop\n```");
+        for fits in [Fits::NoClone("box".into()), Fits::Unsafe("box".into())] {
+            let (_, shown) = not_there("7-pay", Path::new("/w/shop"), Some(&fits));
+            assert!(shown.text.contains(" Remove it and make it again "));
+            assert!(shown.text.ends_with(" what is only in it is lost."));
+        }
         let (told, _) = not_there("7-pay", Path::new("/w/shop"), None);
         assert!(told.contains("for 7-pay, and Docker Sandboxes (sbx) isn't on this computer. It"));
     }
