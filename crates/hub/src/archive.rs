@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -232,12 +233,12 @@ impl Archive {
             if !from.exists() {
                 return Ok(());
             }
-            std::fs::rename(from, old(id)).map_err(in_words)
+            move_folder(&from, &old(id)).map_err(in_words)
         });
         let named = || std::fs::rename(moving, moving.with_extension("zip")).map_err(in_words);
         if let Err(e) = all.and_then(|()| named()) {
             for id in ids.iter().filter(|id| old(id).exists()) {
-                std::fs::rename(old(id), self.sessions.join(id)).map_err(in_words)?;
+                move_folder(&old(id), &self.sessions.join(id)).map_err(in_words)?;
             }
             let _ = std::fs::remove_file(moving);
             return Err(e);
@@ -333,6 +334,18 @@ impl Archive {
         let _ = std::fs::remove_file(done);
         Ok(ids)
     }
+}
+
+/// Windows doesn't move a folder while a file in it is open, and figures.cmd may be reading one.
+fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 0..20 {
+        match std::fs::rename(from, to) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+            done => return done,
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::fs::rename(from, to)
 }
 
 fn records_in(files: &BTreeSet<PathBuf>) -> (Vec<Record>, usize) {
@@ -613,6 +626,19 @@ mod tests {
         assert!(archive.unpack("x.zip").is_err());
         assert_eq!(archive.list().0.len(), 1);
         assert!(!archive.sessions.join(A).exists() && !archive.sessions.join(B).exists());
+    }
+
+    #[test]
+    fn it_is_packed_although_someone_reads_a_record() {
+        let (_data, archive) = filled();
+        let read = File::open(archive.sessions.join(B).join("session.json")).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                drop(read);
+            });
+            archive.pack("x.zip", "x", 1, &ids()).unwrap();
+        });
     }
 
     #[test]

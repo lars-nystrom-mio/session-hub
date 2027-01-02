@@ -310,16 +310,22 @@ impl Store {
         read(&self.folder_of(id).join("session.json"), id)
     }
 
+    /// The id of every session, with its record or why it couldn't be read.
+    pub fn each(&self) -> Vec<(String, Result<Record, String>)> {
+        let all = std::fs::read_dir(&self.sessions);
+        let all = all.into_iter().flatten().flatten().map(|folder| {
+            let id = folder.file_name().to_string_lossy().into_owned();
+            let record = read(&folder.path().join("session.json"), &id);
+            (id, record)
+        });
+        all.collect()
+    }
+
     /// Every session, oldest first, and what couldn't be read.
     pub fn load(&self) -> (Vec<Record>, Vec<String>) {
         let (mut found, mut problems) = (vec![], vec![]);
-        for folder in std::fs::read_dir(&self.sessions)
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let id = folder.file_name().to_string_lossy().into_owned();
-            match read(&folder.path().join("session.json"), &id) {
+        for (id, record) in self.each() {
+            match record {
                 Ok(record) => found.push(record),
                 Err(e) => problems.push(format!("session {id} was left out: {e}")),
             }
