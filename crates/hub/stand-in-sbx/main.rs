@@ -50,7 +50,7 @@ fn main() {
                 };
                 json!({"name":d.file_name().to_string_lossy(),"status":status})
             });
-        println!("{}", json!({"sandboxes":list.collect::<Vec<_>>()}));
+        println!("{}", json!(list.collect::<Vec<_>>()));
         return;
     }
     assert_eq!(args[0], "exec");
