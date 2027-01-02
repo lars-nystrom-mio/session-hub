@@ -19,7 +19,7 @@ The first build downloads a few hundred packages from crates.io. If the linker i
 
 The window starts the hub, a process of its own that runs on when the window is closed. To open the window again, start `target\app\session-hub.exe`. With `quit` after it, it ends the hub and the open windows, and what was under way goes on the next time.
 
-To see how the work went, run `.\figures.cmd`. It sums up the last seven days for each version of what sessions are told, with how deliveries ended, how long they took and how much of that they waited for you. Give it a number of days, or a first and a last day such as `2027-01-01 2027-01-14`, for another period.
+To see how the work went, run `.\figures.cmd`. It sums up the last seven days for each version of what sessions are told, with why turns failed, what sessions waited for, how deliveries ended, how long they took and how much of that they waited for you. Give it a number of days, or a first and a last day such as `2027-01-01 2027-01-14`, for another period.
 
 To look at the window with made-up conversations, without Claude Code: `cargo run --release --locked -- --samples`.
 

@@ -25,6 +25,7 @@ use hub_core::claude::{
 };
 use hub_core::commands::{Command, commands_of, is_clear, is_command, is_for_the_terminal};
 use hub_core::conversation::{CUT_OFF, Item, Kind, LOST, items_of, read_transcript};
+use hub_core::failure::Failure;
 use hub_core::figures::{Figures, Refusal, UNKNOWN};
 use hub_core::notes::{self, as_text};
 use hub_core::passed;
@@ -43,6 +44,7 @@ use hub_core::used::millionths;
 use hub_core::wire::NewSession;
 use hub_core::wire::{Answer as Chosen, Outcome, Request};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::env::current_exe;
 use std::fs::File;
 use std::io::{BufReader, ErrorKind, Seek, SeekFrom};
@@ -359,6 +361,8 @@ struct Run {
     tried: Vec<String>,
     /// A turn has begun and not ended.
     at_work: bool,
+    /// What Claude Code has said of why the API refused a request in this turn.
+    failure: Option<Failure>,
     /// The process hasn't been given anything yet, also when it was started only for its commands. Says whether Claude
     /// has the conversation from before.
     untouched: Option<bool>,
@@ -503,6 +507,7 @@ impl Inner {
             if let Some((_, failed)) = &mut self.sessions[at].pull_asked {
                 *failed = true;
             }
+            self.follow_items(at);
             return self.done_without_answer(at, url);
         };
         let before = pull.state.replace(state);
@@ -592,6 +597,9 @@ impl Inner {
             let r = &self.sessions[at];
             if !r.urgent && taken >= self.settings.sessions {
                 left += 1;
+                if self.sessions[at].record.figures.waits_for_place(now()) {
+                    self.save(at);
+                }
                 continue;
             }
             taken += usize::from(r.is_child());
@@ -624,6 +632,7 @@ impl Inner {
             let (id, name) = (s.id.clone(), name_for(&s.name, &s.id));
             let folder = self.original_folder(at);
             let queue = self.queue.clone();
+            self.sessions[at].record.figures.got_place(now());
             self.sessions[at].git = true;
             std::thread::spawn(move || {
                 let made = make(&folder, &name);
@@ -679,7 +688,7 @@ impl Inner {
             Err(e) => {
                 self.note(at, "got no worktree");
                 if self.sessions[at].record.session.state == State::Queued {
-                    self.had_an_error(at);
+                    self.had_an_error(at, Failure::Worktree);
                     self.could_not_start(at, &e);
                 }
             }
@@ -987,6 +996,7 @@ impl Inner {
 
     /// Something other than the conversation changed.
     fn changed(&mut self, at: usize) {
+        self.follow_items(at);
         self.save(at);
         let session = self.sessions[at].told();
         self.tell(&Update::Changed { session });
@@ -1027,6 +1037,7 @@ impl Inner {
         self.log.note(&format!("sessions found: {n}"));
         for at in 0..n {
             self.follow_plan(at);
+            self.follow_items(at);
         }
     }
 
@@ -1043,6 +1054,8 @@ impl Inner {
             record.known.get_or_insert_with(now);
         }
         record.figures.called_off(&record.session);
+        // The last hub was killed, and nobody knows when.
+        record.figures.needs_no_place();
         // An earlier hub didn't write it down.
         record.gate_from = record.gate_from.max(record.transcript_length);
         let id = &record.session.id;
@@ -1064,6 +1077,7 @@ impl Inner {
                 continue;
             }
             if !record.in_turn {
+                record.figures.turn_over();
                 if was_awake {
                     self.wait_on(at);
                 }
@@ -1071,8 +1085,10 @@ impl Inner {
             }
             if self.sessions[at].record.resumed >= TRIES {
                 self.note(at, "was cut off too many times in a row");
-                self.sessions[at].record.in_turn = false;
-                self.save(at);
+                let record = &mut self.sessions[at].record;
+                record.in_turn = false;
+                record.figures.turn_over();
+                self.had_an_error(at, Failure::Restarts);
                 let why = format!(
                     "The hub has ended {TRIES} times in the middle of this turn, so it isn't tried again by itself. \
                      Write something to go on."
@@ -1135,6 +1151,7 @@ impl Inner {
         }
         if cut_off {
             self.sessions[at].record.resumed += 1;
+            self.sessions[at].record.figures.went_on();
             if known == Some(true) {
                 texts.insert(0, CUT_OFF.into());
                 self.add(at, vec![Item::new(Kind::Report, "", CUT_OFF)]);
@@ -1426,6 +1443,7 @@ impl Inner {
             telling: vec![],
             running: Running::default(),
             figures: Figures::of(new.role, created),
+            item_waits: BTreeMap::new(),
         };
         let saved = self.store.save(&record);
         saved.map_err(|e| format!("The session could not be saved: {e}"))?;
@@ -1855,6 +1873,63 @@ impl Inner {
         }
     }
 
+    /// Session `at` has changed. See which items in its orchestrator's plan, or its own, wait for earlier ones, and count
+    /// the waits that are over.
+    fn follow_items(&mut self, at: usize) {
+        let parent = self.sessions[at].record.session.parent.as_ref();
+        let Some(me) = parent.map_or(Some(at), |p| self.find(p).ok()) else {
+            return;
+        };
+        let record = &self.sessions[me].record;
+        let plan = record.session.plan.as_ref();
+        let plan = plan.filter(|p| !p.over && !record.session.put_away);
+        if plan.is_none() && record.item_waits.is_empty() {
+            return;
+        }
+        // One that says that it is done, while the hub asks if its pull request is merged.
+        let id = Some(&record.session.id);
+        let asks = |key: &String| {
+            self.sessions.iter().any(|r| {
+                let s = &r.record.session;
+                let pull = s.pull.as_ref().filter(|p| p.state.is_none());
+                let answered = r.pull_asked.is_some_and(|(_, failed)| failed);
+                s.parent.as_ref() == id
+                    && s.item.as_ref() == Some(key)
+                    && pull.is_some()
+                    && !answered
+            })
+        };
+        let (mut waits, mut over) = (BTreeMap::new(), vec![]);
+        for item in plan.iter().flat_map(|p| &p.items) {
+            if !matches!(item.start, Start::Now | Start::Later) {
+                continue;
+            }
+            let key = item.key();
+            let plan = plan.expect("it has the item");
+            let left = !plan.waits_for(item, |k| self.is_finished(me, k)).is_empty();
+            let mut children = self.children(me);
+            let built = children.any(|s| s.role == Role::Delivery && s.item.as_ref() == Some(&key));
+            match record.item_waits.get(&key) {
+                Some(since) if !left && !item.after.iter().any(asks) => over.push(since.clone()),
+                Some(since) if !built => drop(waits.insert(key, since.clone())),
+                // Until the go, it waits for that.
+                None if left && !built && plan.gate.is_none() => {
+                    waits.insert(key, record.figures.item_waits(now()));
+                }
+                _ => {}
+            }
+        }
+        if waits == record.item_waits {
+            return;
+        }
+        let record = &mut self.sessions[me].record;
+        record.item_waits = waits;
+        for since in over {
+            record.figures.item_waited(&since, now());
+        }
+        self.save(me);
+    }
+
     /// Its process hears of it at its next start.
     fn rename(&mut self, at: usize, name: &str) -> Answer<()> {
         // Others are found by their names, by their orchestrator and in its plan.
@@ -2197,7 +2272,11 @@ impl Inner {
         // Said to a session that was still ending, so nobody waits for it.
         r.waiting.clear();
         (r.cut_off, r.urgent) = (false, false);
-        if !self.quitting {
+        if self.quitting {
+            // The next hub begins a new wait, so that the time between them isn't in it.
+            r.record.figures.got_place(now());
+        } else {
+            r.record.figures.needs_no_place();
             // The person wants it to end. When the hub ends, the next one goes on.
             r.record.in_turn = false;
             r.record.unanswered.truncate(kept);
@@ -2518,15 +2597,22 @@ impl Inner {
 
     /// Start a process.
     fn launch(&mut self, at: usize) -> Answer<()> {
+        self.sessions[at].record.figures.got_place(now());
         let started = self.try_to_launch(at);
         if started.is_err() {
-            self.had_an_error(at);
+            // What went wrong is only in words, which can have a path in them.
+            let why = match &self.sessions[at].record.session.folder {
+                folder if !folder.is_dir() => Failure::Folder,
+                _ if self.claude().is_err() => Failure::Program,
+                _ => Failure::Start,
+            };
+            self.had_an_error(at, why);
         }
         started
     }
 
-    fn had_an_error(&mut self, at: usize) {
-        self.sessions[at].record.figures.count(|c| c.errors += 1);
+    fn had_an_error(&mut self, at: usize, why: Failure) {
+        self.sessions[at].record.figures.error(why);
         self.save(at);
     }
 
@@ -2559,7 +2645,7 @@ impl Inner {
         r.process = Some(process);
         r.spent = spent;
         r.record.running.begin(resume, now() / 1000);
-        (r.follows, r.at_work) = (false, false);
+        (r.follows, r.at_work, r.failure) = (false, false, None);
         r.begun.clear();
         r.untouched = Some(resume);
         r.outdated = false;
@@ -2592,6 +2678,7 @@ impl Inner {
         let more = !r.waiting.is_empty();
         if !self.quitting {
             r.record.running.end();
+            r.record.figures.turn_over();
         }
         r.record.session.state = if more { State::Queued } else { State::Stopped };
         let to_terminal = std::mem::take(&mut r.to_terminal) && !more;
@@ -2608,7 +2695,7 @@ impl Inner {
             // The error comes last, since a conversation that ends with one is shown as failed.
             let error = Item::new(Kind::Error, "Claude stopped", why);
             self.add(at, kept.into_iter().chain([error]).collect());
-            self.had_an_error(at);
+            self.had_an_error(at, Failure::Ended);
             self.tell_parent(at, "stopped unexpectedly", keeps);
         }
         if to_terminal && !self.quitting {
@@ -2686,6 +2773,7 @@ impl Inner {
                     self.save(at);
                 }
                 self.sessions[at].at_work = true;
+                self.sessions[at].failure = None;
                 self.sessions[at].record.in_turn = true;
                 self.set_state(at, State::Working);
             }
@@ -2713,6 +2801,8 @@ impl Inner {
                 }
             }
             "assistant" | "user" => {
+                let r = &mut self.sessions[at];
+                r.failure = Failure::in_line(v).or(r.failure);
                 let mut items = items_of(v);
                 // The hub adds the person's messages itself. This is a skill's text and the like.
                 items.retain(|i| i.kind != Kind::User);
@@ -3404,6 +3494,7 @@ impl Inner {
         let aborted = how.is_some_and(|h| h.starts_with("aborted"));
         let r = &mut self.sessions[at];
         let began = std::mem::take(&mut r.at_work);
+        let failure = Failure::of_turn(v, r.failure.take(), began);
         r.begun.clear();
         // When the hub ends it cuts turns short, and the next one goes by the transcript.
         if !self.quitting {
@@ -3427,6 +3518,7 @@ impl Inner {
             };
             let record = &mut r.record;
             record.in_turn = waits;
+            record.figures.turn_over();
             // It has its instructions and its brief.
             record.begun_there = false;
             if v["is_error"] != true {
@@ -3448,7 +3540,7 @@ impl Inner {
             self.set_state(at, if goes_on { State::Working } else { State::Idle });
         }
         if v["is_error"] == true && !aborted {
-            self.had_an_error(at);
+            self.had_an_error(at, failure);
             if !goes_on || self.quitting {
                 self.tell_parent(at, "had an error and has stopped working", false);
             }
@@ -3575,6 +3667,7 @@ impl Run {
             begun: vec![],
             tried: vec![],
             at_work: false,
+            failure: None,
             untouched: None,
             cut_off: false,
             urgent: false,
