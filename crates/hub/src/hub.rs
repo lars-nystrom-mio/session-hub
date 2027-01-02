@@ -2828,11 +2828,15 @@ impl Inner {
     /// The process is gone, and `Ended` comes later. A hub that quits doesn't wait for that.
     fn sandbox_is_seen_to(&mut self, at: usize) {
         let r = &mut self.sessions[at];
-        if let Some(p) = &mut r.process {
-            p.left = true;
+        let Some(p) = &mut r.process else {
+            return;
+        };
+        p.left = true;
+        // One that was cut off because it was asked to end is done again.
+        if !p.was_asked_to_stop() {
+            r.leave_out_begun_commands();
+            self.save(at);
         }
-        r.leave_out_begun_commands();
-        self.save(at);
     }
 
     /// The process has ended. `after` is as in `Output::Ended`.
