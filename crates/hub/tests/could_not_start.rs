@@ -1,12 +1,13 @@
-//! What becomes of a session that could not start: its turn, its messages and `/clear`.
+//! What becomes of a session that could not start, or hadn't yet when the hub ended: its turn, its messages and `/clear`.
 mod common;
 
 use common::{Folder, LONG, STAND_IN};
 use hub::hub::{Config, Hub};
 use hub::store::{Record, Store};
 use hub_core::claude::{messages_given, transcript_in};
-use hub_core::conversation::{CUT_OFF, Item, Kind};
+use hub_core::conversation::{CUT_OFF, Item, Kind, LOST};
 use hub_core::session::{Mode, Role, Setup, State};
+use hub_core::settings::Settings;
 use hub_core::wire::{NewSession, Request};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -139,6 +140,33 @@ impl Trial {
         std::fs::remove_dir_all(self.work()).unwrap();
         self.hub = hub_in(&self.folder);
     }
+}
+
+/// The session x has a conversation from before and a message in line, since y has the only place and is in a turn.
+fn with_one_in_line() -> (Trial, String) {
+    let t = Trial::new();
+    let settings = Settings {
+        sessions: 1,
+        ..Settings::default()
+    };
+    t.hub.ask(Request::Settings { settings }).unwrap();
+    t.start("exploration", "hello");
+    let x = t.until_answered("x", "hello").session.id;
+    let session = x.clone();
+    t.hub.ask(Request::Stop { session }).unwrap();
+    t.until("x", |r, _| r.session.state == State::Stopped);
+    let y = json!({"name":"y","role":"exploration","brief":"permission"});
+    t.call("start_session", y);
+    t.until("y", asks);
+    t.call(
+        "message_session",
+        json!({"name":"x","text":"permission first"}),
+    );
+    t.until("x", |r, _| {
+        r.session.state == State::Queued && !r.unanswered.is_empty()
+    });
+    t.until(OWN, |r, _| !r.in_turn);
+    (t, x)
 }
 
 const FAILED: &str = "The session could not start";
@@ -335,5 +363,87 @@ fn a_clear_that_could_not_start_has_to_be_asked_for_again() {
     let own = t.until_answered(OWN, "on");
     let given = t.given(&own);
     assert!(!given.contains("afresh"), "{given}");
+    t.quit();
+}
+
+#[test]
+fn a_message_that_was_in_line_is_all_that_the_next_hub_sends() {
+    let (mut t, _) = with_one_in_line();
+    t.restart();
+    let x = t.until("x", asks);
+    let told = |items: &[Item]| items.iter().filter(|i| i.text == CUT_OFF).count();
+    assert_eq!((told(&t.items(&x)), x.resumed, cut_off(&x)), (0, 0, 0));
+    let given = t.given(&x);
+    assert_eq!(given.matches("first").count(), 1, "{given}");
+
+    // Now this one is in a turn too. The other was, and has waited for the place since.
+    t.restart();
+    for name in ["x", "y"] {
+        t.until(name, |r, items| (told(items), cut_off(r)) == (1, 1));
+    }
+    t.quit();
+}
+
+#[test]
+fn a_message_that_was_in_line_waits_for_the_next_when_it_cannot_start() {
+    let (mut t, x) = with_one_in_line();
+    t.restart_without_folder();
+    assert!(!t.until_failed("x", 1).in_turn);
+    t.quit();
+    std::fs::create_dir(t.work()).unwrap();
+    t.hub = hub_in(&t.folder);
+    t.send(&x, "second").unwrap();
+    let x = t.until("x", asks);
+    assert!(!t.items(&x).iter().any(|i| i.text == CUT_OFF));
+    let given = t.given(&x);
+    assert_eq!(given.matches("first").count(), 1, "{given}");
+    t.quit();
+}
+
+#[test]
+fn an_older_record_does_not_say_that_a_message_was_in_line() {
+    let (mut t, x) = with_one_in_line();
+    t.quit();
+    let file = t.store().folder_of(&x).join("session.json");
+    let record = std::fs::read(&file).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+    record.as_object_mut().unwrap().remove("in_line");
+    std::fs::write(&file, record.to_string()).unwrap();
+    t.hub = hub_in(&t.folder);
+    // It may have been cut off, and then it mustn't end without a word.
+    let x = t.until("x", |_, items| items.iter().any(|i| i.text == CUT_OFF));
+    let x = t.until(&x.session.name, asks);
+    let given = t.given(&x);
+    assert_eq!(given.matches("first").count(), 1, "{given}");
+    t.quit();
+}
+
+#[test]
+fn a_message_in_line_is_sent_after_a_turn_that_was_given_up() {
+    let (mut t, _) = with_one_in_line();
+    t.quit();
+    let mut x = t.until("x", |_, _| true);
+    x.resumed = 3;
+    t.store().save(&x).unwrap();
+    t.hub = hub_in(&t.folder);
+    let x = t.until("x", asks);
+    assert!(!t.items(&x).iter().any(|i| i.text == CUT_OFF));
+    t.quit();
+}
+
+#[test]
+fn a_session_with_a_message_in_line_hears_what_it_has_lost() {
+    let (mut t, _) = with_one_in_line();
+    t.quit();
+    // It waited for something of its own too when the message came.
+    let mut x = t.until("x", |_, _| true);
+    (x.running.awake, x.running.background) = (true, 1);
+    t.store().save(&x).unwrap();
+    t.hub = hub_in(&t.folder);
+    let x = t.until("x", asks);
+    let told = |text: &str| t.items(&x).iter().filter(|i| i.text == text).count();
+    assert_eq!((told(LOST), told(CUT_OFF)), (1, 0));
+    let given = t.given(&x);
+    assert_eq!(given.matches("first").count(), 1, "{given}");
     t.quit();
 }

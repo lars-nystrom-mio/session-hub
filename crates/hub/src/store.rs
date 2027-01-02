@@ -118,6 +118,10 @@ pub struct Record {
     /// A turn is under way. The next hub goes on with it if this one ends first.
     #[serde(default)]
     pub in_turn: bool,
+    /// `in_turn` is only for messages that wait for a place or a process, which no process has been given. An older hub
+    /// didn't write it down, so what it left counts as a turn that was cut off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_line: bool,
     /// Messages that Claude hasn't been given in a turn that has ended.
     #[serde(default)]
     pub unanswered: Vec<Message>,
@@ -445,6 +449,7 @@ mod tests {
                 delivered: true,
             }],
             in_turn: true,
+            in_line: true,
             unanswered: vec!["hi".into(), Message::from("ho").with_id()],
             resumed: 1,
             conversation: None,
