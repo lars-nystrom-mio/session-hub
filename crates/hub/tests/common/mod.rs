@@ -1,3 +1,5 @@
+// Each file of tests has a copy of this, and needs only some of it.
+#![allow(dead_code)]
 use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;
@@ -22,5 +24,52 @@ impl Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub const SBX: &str = env!("CARGO_BIN_EXE_sbx-stand-in");
+
+/// A sandbox of the stand-in's, as if the person had made it. See `stand-in-sbx/main.rs` for what is in the folder.
+pub struct Made {
+    pub name: String,
+    pub folder: PathBuf,
+}
+
+impl Made {
+    pub fn new() -> Self {
+        let name = Uuid::new_v4().to_string();
+        let folder = std::env::temp_dir().join("sbx-stand-in").join(&name);
+        std::fs::create_dir_all(&folder).unwrap();
+        Made { name, folder }
+    }
+
+    /// What goes wrong there.
+    pub fn does(&self, word: &str) {
+        std::fs::write(self.folder.join("does"), word).unwrap();
+    }
+
+    pub fn stop(&self) {
+        std::fs::write(self.folder.join("stopped"), "").unwrap();
+    }
+
+    pub fn has_stopped(&self) -> bool {
+        self.folder.join("stopped").exists()
+    }
+
+    /// What was done there, in order.
+    pub fn calls(&self) -> Vec<String> {
+        let calls = std::fs::read_to_string(self.folder.join("calls")).unwrap_or_default();
+        calls.lines().map(String::from).collect()
+    }
+
+    pub fn transcript(&self, conversation: impl ToString) -> Option<PathBuf> {
+        let projects = self.folder.join("claude").join("projects");
+        hub_core::claude::transcript_in(&projects, &conversation.to_string())
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
     }
 }

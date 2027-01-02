@@ -15,6 +15,12 @@ path = "stand-in/main.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "sbx-stand-in"
+path = "stand-in-sbx/main.rs"
+test = false
+doc = false
+
 [dependencies]
 base64.workspace = true
 flate2.workspace = true
