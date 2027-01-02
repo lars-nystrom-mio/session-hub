@@ -32,6 +32,10 @@ monitors and wakeups that you had started have ended with it, and will not repor
 still to come have been set again, so don't add them twice. Check how far the rest came, start again what you still \
 need, and continue from there. If the work was in fact finished, just say so.";
 
+/// How the title of an error ends when a session that the person decides about didn't start. Its text is the hub's own
+/// words as Markdown, where others show what a program wrote.
+pub const NOT_STARTED: &str = " has not started";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub kind: Kind,
@@ -58,6 +62,11 @@ fn is_zero(n: &u64) -> bool {
 }
 
 impl Item {
+    /// Whether it is an error that the hub explains in its own words.
+    pub fn is_explained(&self) -> bool {
+        self.kind == Kind::Error && self.title.ends_with(NOT_STARTED)
+    }
+
     pub fn new(kind: Kind, title: &str, text: impl Into<String>) -> Self {
         Item {
             kind,

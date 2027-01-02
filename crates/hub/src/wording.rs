@@ -16,6 +16,9 @@ pub struct Wording {
     /// For a session with a worktree that the hub made.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub worktree: String,
+    /// For one in a sandbox.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sandbox: String,
     /// What comes before the notes.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
@@ -30,7 +33,11 @@ impl Wording {
         let folders = folders.map(|f| f.display().to_string());
         let notes = hub_core::notes::as_text(&session.notes);
         let afresh = session.role == Role::Orchestrator && !session.earlier.is_empty();
-        self.fill(folders, own_worktree, &notes, afresh)
+        let mut text = self.fill(folders, own_worktree, &notes, afresh);
+        if session.runs_in.is_sandbox() && !self.sandbox.is_empty() {
+            text += &format!("\n\n{}", self.sandbox);
+        }
+        text
     }
 
     pub fn fill(
@@ -111,7 +118,7 @@ mod tests {
             own: "In:\n{folders}End".into(),
             notes: "Notes:".into(),
             afresh: "Afresh".into(),
-            worktree: String::new(),
+            ..Wording::default()
         };
         let folders = || ["a", "b"].map(String::from).into_iter();
         // A note that looks like a place to fill in stays as it is.

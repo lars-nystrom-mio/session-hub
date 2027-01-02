@@ -790,6 +790,24 @@ impl Window {
                 app.set_settings_open(state != "sandbox-item");
                 self.show_session();
             }
+            "sandbox-refused" => {
+                let at = self.find(&self.selected).unwrap();
+                let s = &mut self.entries[at].session;
+                s.deliver_in(Some("session-board#98"), Where::Sandbox);
+                s.deliver_in(Some("session-board#101"), Where::Sandbox);
+                let text = "You have chosen the repository's sandbox for it, and session-board has none. Make one in \
+                            a terminal, sign it in as the README says, and then tell the orchestrator that it is \
+                            ready.\n\n```\nsbx create --clone --name session-board claude \
+                            C:\\Workspace\\session-board\n```";
+                let error = Item::new(Kind::Error, "98-remote-badge has not started", text);
+                let said = "#98 has to wait: session-board has no sandbox, and only you can make one. The app shows \
+                            how above. I have asked you to say when it is ready, and go on with the rest.";
+                let said = Item::new(Kind::Assistant, "", said);
+                self.shown().add(vec![error, said]);
+                self.update(Update::Sandboxes);
+                self.show_session();
+                app.invoke_show_end();
+            }
             "interrupt" => self.ask_to_interrupt(),
             // The last one first, since opening moves what is below.
             "fold-open" => {

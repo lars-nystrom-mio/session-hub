@@ -204,6 +204,8 @@ pub enum Refusal {
     Folder,
     /// More freedom than the person allows.
     Mode,
+    /// The person wants it in the repository's sandbox, and none can be used.
+    Sandbox,
     /// Everything was in order, and it still couldn't be done.
     Other,
 }
@@ -222,6 +224,7 @@ impl Refusal {
             Refusal::Copied => "copied",
             Refusal::Folder => "folder",
             Refusal::Mode => "mode",
+            Refusal::Sandbox => "sandbox",
             Refusal::Other => "other",
         }
     }

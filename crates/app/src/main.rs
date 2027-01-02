@@ -224,7 +224,7 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
         }));
         event(Event::Update(Update::Settings {
             settings: Settings::default(),
-            told: for_the_person(),
+            told: for_the_person(false),
         }));
         let all = match state {
             Some(_) => samples::layout(),

@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn nothing_in_the_instructions_is_left_out() {
         // The page has a way to show each of these. Others would need one.
-        for t in hub::roles::for_the_person() {
+        for t in hub::roles::for_the_person(true) {
             let all = blocks(&t.text);
             assert!(all.iter().all(|b| matches!(b, Block::Text { .. })));
             let words = |s: &str| s.split_whitespace().filter(|w| *w != "-").count();
