@@ -5,7 +5,7 @@
 //! Nothing here tells where a file is, since it may not be on this PC.
 use crate::hub::Config;
 use crate::launch::Launch;
-use crate::process::{Output, Process};
+use crate::process::{Ids, Output, Process};
 use crate::sandbox::{Sandbox, Trouble, Why};
 use crate::store::Record;
 use crate::terminal::{self, InTerminal, Went, hooks, open_ones};
@@ -19,7 +19,6 @@ use hub_core::failure::Failure;
 use hub_core::session::Role;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
 use std::env::current_exe;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -150,14 +149,14 @@ impl Site {
 
     /// What has to be done before each start, in a sandbox: end what is left of the last process, and fetch the
     /// transcript. When it fails, nothing may start. Takes time.
-    pub fn settle(&self, conversation: &str) -> Result<(), NotSettled> {
+    pub fn settle(&self, conversation: &str) -> Result<Ids, NotSettled> {
         let Some(s) = &self.sandbox else {
-            return Ok(());
+            return Ok(Ids::default());
         };
         let sandbox = s.sandbox.as_ref().map_err(|e| NotSettled::from(*e))?;
         let conversation = conversation.parse();
         let conversation = conversation.map_err(|_| NotSettled::from(DAMAGED))?;
-        let settled = sandbox.settle(conversation, &s.copy).map(drop);
+        let settled = sandbox.settle(conversation, &s.copy);
         settled.map_err(|t| in_words(t, &sandbox.name))
     }
 
@@ -240,11 +239,11 @@ impl Site {
     /// what `settle` last fetched, of whatever conversation.
     pub fn transcript(&self, conversation: &str) -> Option<Transcript> {
         if let Some(s) = &self.sandbox {
-            return s.copy.is_file().then(|| Transcript(s.copy.clone()));
+            return s.copy.is_file().then(|| Transcript(s.copy.clone(), None));
         }
         let config = self.claude_config.as_ref();
         let projects = config.map_or_else(projects_dir, |c| c.join("projects"));
-        transcript_in(&projects, conversation).map(Transcript)
+        transcript_in(&projects, conversation).map(|t| Transcript(t, None))
     }
 
     /// Whether a session can work in its worktree as it is. When it isn't known, it isn't, and `make_worktree` finds
@@ -383,7 +382,19 @@ fn in_words(t: Trouble, name: &str) -> NotSettled {
 /// How a folder on this PC is written in a sandbox's clone, which has the same path. One that is written so already
 /// stays. `None` for one on the network.
 fn in_sandbox(folder: &Path) -> Option<String> {
-    let folder = folder.to_str()?.replace('\\', "/");
+    // Windows finds it whatever letters are large, and a sandbox doesn't.
+    let real = folder
+        .canonicalize()
+        .ok()
+        .and_then(|f| f.to_str().map(String::from));
+    let plain = |p: &str| {
+        p.trim_start_matches(r"\\?\")
+            .replace('/', r"\")
+            .to_lowercase()
+    };
+    let same = |r: &String| folder.to_str().is_some_and(|f| plain(f) == plain(r));
+    let folder = real.filter(same).or(folder.to_str().map(String::from))?;
+    let folder = folder.replace('\\', "/");
     let folder = folder.strip_prefix("//?/").unwrap_or(&folder);
     if folder.starts_with('/') {
         return (!folder.starts_with("//")).then(|| folder.into());
@@ -403,7 +414,7 @@ fn not_written(e: io::Error) -> String {
 }
 
 /// A conversation as Claude Code has written it down.
-pub struct Transcript(PathBuf);
+pub struct Transcript(PathBuf, Option<Ids>);
 
 impl Transcript {
     /// The messages that Claude has been given.
@@ -412,8 +423,14 @@ impl Transcript {
     }
 
     /// The ids of those messages.
-    pub fn ids(&self) -> HashSet<String> {
-        ids_given(&self.0).unwrap_or_default()
+    pub fn ids(&self) -> Ids {
+        let read = || Ids::new(ids_given(&self.0).unwrap_or_default());
+        self.1.clone().unwrap_or_else(read)
+    }
+
+    /// When they are known already. One from a sandbox can be large, so it isn't read on the hub's thread.
+    pub fn with_ids(self, ids: Ids) -> Self {
+        Transcript(self.0, Some(ids))
     }
 
     /// In bytes.
@@ -473,6 +490,15 @@ mod tests {
             ("x", None),
         ] {
             assert_eq!(in_sandbox(Path::new(here)).as_deref(), there, "{here}");
+        }
+        #[cfg(windows)]
+        {
+            let name = format!("Min Mapp {}", uuid::Uuid::new_v4());
+            let folder = std::env::temp_dir().join(&name);
+            std::fs::create_dir(&folder).unwrap();
+            let other = folder.to_str().unwrap().to_lowercase().replace('\\', "/");
+            assert!(in_sandbox(Path::new(&other)).unwrap().ends_with(&name));
+            std::fs::remove_dir(folder).unwrap();
         }
     }
 }

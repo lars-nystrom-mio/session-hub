@@ -433,3 +433,81 @@ fn a_new_conversation_begins_after_clear() {
     assert_eq!(t.times(&two, "after"), 1);
     assert_eq!(t.times(&two, "before"), 0);
 }
+
+#[test]
+fn an_answer_from_before_it_was_stopped_is_not_used_later() {
+    let (t, two) = Try::with_two("hello");
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    t.made.does("slow");
+    t.send(&two, "never mind");
+    t.until(&two, State::Queued);
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    wait_for("answered", || (t.made.calls().len() == 3).then_some(()));
+    t.made.does("");
+    t.turn(&two, "hello again");
+    assert_eq!(t.made.calls(), ["free", "start", "free", "free", "start"]);
+    assert_eq!(t.times(&two, "never mind"), 0);
+}
+
+#[test]
+fn what_comes_while_the_sandbox_is_seen_to_goes_on_by_itself() {
+    let (mut t, two) = Try::with_two("hello");
+    t.made.does("slow");
+    t.send(&two, "die");
+    wait_for("died", || (t.times(&two, "die") == 1).then_some(()));
+    std::thread::sleep(Duration::from_millis(1000));
+    t.send(&two, "and then");
+    wait_for("gone on", || (t.times(&two, "and then") == 1).then_some(()));
+    assert_eq!(t.given(&two).iter().filter(|g| *g == "die").count(), 1);
+    let stopped = |i: &Item| i.text.contains("stopped unexpectedly");
+    assert!(!t.items(&t.one).iter().any(stopped));
+    t.until(&two, State::Idle);
+
+    // Nor does a hub that ends wait for it.
+    t.send(&two, "die");
+    wait_for("died", || {
+        (t.given(&two).iter().filter(|g| *g == "die").count() == 2).then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(1000));
+    let begun = Instant::now();
+    t.end();
+    assert!(begun.elapsed() < Duration::from_millis(1500));
+    t.made.does("");
+    t.again();
+    t.turn(&two, "last");
+    assert_eq!(t.times(&two, "last"), 1);
+}
+
+#[test]
+fn clear_first_asks_what_claude_has_got() {
+    let (t, two) = Try::with_two("hello");
+    t.made.does("no-answer");
+    // From the orchestrator, so that it would be kept.
+    t.send(
+        &t.one,
+        r#"call message_session {"name":"two","text":"die"}"#,
+    );
+    wait_for("ended", || {
+        let last = t.items(&two).pop()?;
+        (last.title == "Claude stopped").then_some(())
+    });
+    let unsure = |i: &Item| i.text.contains("It isn't known yet what Claude got");
+    assert!(t.items(&two).iter().any(unsure));
+    let cleared = || t.record(&two).conversation.is_some();
+    t.send(&two, "/clear");
+    wait_for("refused", || {
+        let all = t.items(&two);
+        all.iter()
+            .any(|i| i.title == "The conversation was not cleared")
+            .then_some(())
+    });
+    assert!(!cleared());
+    t.made.does("");
+    t.send(&two, "/clear");
+    wait_for("cleared", || cleared().then_some(()));
+    t.turn(&two, "after");
+    assert_eq!(t.times(&two, "die"), 0);
+    assert_eq!(t.times(&two, "hello"), 1);
+}

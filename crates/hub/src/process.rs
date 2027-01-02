@@ -1,6 +1,7 @@
 //! One Claude Code process: lines in, lines out, and a certain end.
 use crate::job::Job;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -12,7 +13,7 @@ const TAIL: usize = 2000;
 /// The longest line that is taken, in bytes. The API takes requests of 32 MB, so no picture or answer in a conversation
 /// is larger, and Claude Code can have a tool's result twice in one line. It makes pictures smaller: one of 18 MB gave a
 /// line of 1.3 MB.
-const LONGEST: u64 = 64 * 1024 * 1024;
+pub const LONGEST: u64 = 64 * 1024 * 1024;
 const TOO_LONG: &str =
     "Claude Code sent a line of more than 64 MB, which is more than the app takes";
 /// How long a process gets to end by itself when its output or input has closed. A healthy one is gone within moments.
@@ -20,8 +21,13 @@ const GRACE: Duration = Duration::from_secs(1);
 /// The same as `GRACE`, when Claude Code has ended in a sandbox and its input has been closed.
 const GRACE_INSIDE: Duration = Duration::from_secs(5);
 
+/// The ids of the messages that a transcript has.
+pub type Ids = Arc<HashSet<String>>;
+
 pub enum Output {
     Line(Value),
+    /// The process is gone, and `Inside::after` is at work. `Ended` comes when it is done, which can take a while.
+    Left,
     /// The process is gone, and nothing more comes.
     Ended {
         /// How it ended, and the end of its error output.
@@ -30,7 +36,7 @@ pub enum Output {
         by_app: bool,
         /// What `Inside::after` gave, or `None` when it wasn't called. Unless it went well, a transcript that was fetched
         /// earlier is an old one.
-        after: Option<Result<(), String>>,
+        after: Option<Result<Ids, String>>,
     },
 }
 
@@ -43,13 +49,15 @@ pub struct Inside {
     /// See to what may be left in the sandbox, and fetch the transcript. Called on a thread of the process's own before
     /// `Ended` is told, and may take its time. Not when the process was asked to end and Claude Code did, and not when
     /// the sandbox never got ready: then something else may have the conversation, which mustn't be ended.
-    pub after: Box<dyn FnOnce() -> Result<(), String> + Send>,
+    pub after: Box<dyn FnOnce() -> Result<Ids, String> + Send>,
 }
 
 /// Dropping it closes the process's input but doesn't wait for it.
 pub struct Process {
     input: Input,
     stopping: bool,
+    /// See `Output::Left`.
+    pub left: bool,
     keeper: Sender<Keep>,
     pub pid: u32,
 }
@@ -166,7 +174,10 @@ impl Process {
             let _ = all_read.recv_timeout(Duration::from_millis(500));
             let errors = String::from_utf8_lossy(&errors.lock().unwrap()).into_owned();
             let why = format!("{}\n{}", end.how, errors.trim()).trim().to_string();
-            let after = after.filter(|_| end.may_leave).map(|a| a());
+            let after = after.filter(|_| end.may_leave).map(|a| {
+                tell(Output::Left);
+                a()
+            });
             tell(Output::Ended {
                 why,
                 by_app: end.by_app,
@@ -176,6 +187,7 @@ impl Process {
         Ok(Process {
             input,
             stopping: false,
+            left: false,
             keeper,
             pid,
         })
@@ -196,7 +208,12 @@ impl Process {
         let _ = self.keeper.send(Keep::StopWithin(within));
     }
 
+    /// It takes nothing more.
     pub fn is_stopping(&self) -> bool {
+        self.stopping || self.left
+    }
+
+    pub fn was_asked_to_stop(&self) -> bool {
         self.stopping
     }
 }
