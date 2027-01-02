@@ -23,6 +23,31 @@ To see how the work went, run `.\figures.cmd`. It sums up the last seven days fo
 
 To look at the window with made-up conversations, without Claude Code: `cargo run --release --locked -- --samples`.
 
+## Run deliveries in a sandbox
+
+Deliveries can run in a [Docker sandbox](https://docs.docker.com/ai/sandboxes/) instead of on your computer. They then work in the sandbox's own clone of the repository, and don't ask for permission unless you choose that they do. What they can reach is up to the sandbox. You make one for each repository. The app never makes, changes or removes any.
+
+1. Install Docker Sandboxes, so that `sbx` is on your PATH. The app looks for it when the hub starts, so run `target\app\session-hub.exe quit` and open the window again.
+2. Make the sandbox, always with `--clone`. If the repository has an `sbxenv.yaml`:
+
+   ```powershell
+   sbx env run --clone C:\Workspace\web-shop
+   ```
+
+   Otherwise:
+
+   ```powershell
+   sbx create --clone --name web-shop claude C:\Workspace\web-shop
+   ```
+
+3. Sign it in with your Claude subscription. Start Claude Code there with `sbx run --name web-shop`, write `/login` and choose the subscription. `sbx inspect web-shop` then says `Auth mode: oauth · anthropic`. Anything else and the app starts nothing there:
+   - No API key for Claude may be stored in Docker. `sbx secret rm anthropic` removes it, and signs out all your other sandboxes too.
+   - Claude Code's settings may have no `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`, neither in the sandbox nor in the repository's `.claude` folder. The only `apiKeyHelper` they may have is Docker's own, `echo proxy-managed`.
+4. See that git in the sandbox can fetch from the repository's server and push to it, and has a name and an email address to commit with.
+5. Press the button with the model at the top of an orchestrator, and choose "The repository's sandbox" under "Where its deliveries run from now on". For a single item, point to it in the plan and press "Use sandbox".
+
+If you remove a sandbox to make it again, what is only in it is lost.
+
 ## Where things are
 
 | Folder | What |

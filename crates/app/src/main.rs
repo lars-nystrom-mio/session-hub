@@ -34,8 +34,9 @@ mod window;
 mod words;
 
 use hub::client::{Client, Event, Timing, start_hub_process};
-use hub::hub::{Config, StartError};
+use hub::hub::{Config, Sandboxes, StartError};
 use hub::roles::for_the_person;
+use hub::sandbox;
 use hub::server::Server;
 use hub_core::claude::claude_path;
 use hub_core::conversation::{Item, Kind};
@@ -81,7 +82,11 @@ fn run_hub() -> Result<(), Box<dyn Error>> {
         claude: None,
         claude_config: None,
         program: None,
-        sandboxes: None,
+        sandboxes: sandbox::sbx_path().map(|sbx| Sandboxes {
+            sbx,
+            patience: sandbox::PATIENCE,
+            for_sessions: None,
+        }),
         idle: None,
         ask_pull: hub::pulls::ask,
         slack: Default::default(),
