@@ -8,6 +8,7 @@ mod job;
 mod known;
 pub mod launch;
 mod log;
+mod place;
 mod process;
 pub mod pulls;
 mod reach;

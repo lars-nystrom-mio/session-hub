@@ -3,16 +3,10 @@
 //! An organization can have lists of the MCP servers that Claude Code may use. They count for a server at an address,
 //! and not for one of the type `sdk`. So a session on this computer always goes over HTTP, where they hold. Only one in
 //! a sandbox, which can't reach the computer's ports, has its tools over stdin and stdout.
+use crate::place::Place;
 use crate::tools::{Call, reply};
 use hub_core::session::Role;
 use serde_json::{Value, json};
-
-/// Where sessions run.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Place {
-    ThisPc,
-    Sandbox,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Reach {
@@ -26,8 +20,8 @@ impl Reach {
     /// The only place where this is decided.
     pub fn of(place: Place, in_terminal: bool) -> Self {
         match place {
-            Place::Sandbox if !in_terminal => Reach::Stdio,
-            _ => Reach::Http,
+            Place::AsInASandbox if !in_terminal => Reach::Stdio,
+            Place::AsInASandbox | Place::ThisPc => Reach::Http,
         }
     }
 
@@ -68,9 +62,9 @@ mod tests {
         for in_terminal in [false, true] {
             assert_eq!(Reach::of(Place::ThisPc, in_terminal), Reach::Http);
         }
-        assert_eq!(Reach::of(Place::Sandbox, false), Reach::Stdio);
+        assert_eq!(Reach::of(Place::AsInASandbox, false), Reach::Stdio);
         // Nobody reads its stdout there.
-        assert_eq!(Reach::of(Place::Sandbox, true), Reach::Http);
+        assert_eq!(Reach::of(Place::AsInASandbox, true), Reach::Http);
     }
 
     #[test]
