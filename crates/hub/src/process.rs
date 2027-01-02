@@ -3,7 +3,7 @@ use crate::job::Job;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command};
-use std::sync::mpsc::{Receiver, RecvError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,8 @@ const TOO_LONG: &str =
     "Claude Code sent a line of more than 64 MB, which is more than the app takes";
 /// How long a process gets to end by itself when its output or input has closed. A healthy one is gone within moments.
 const GRACE: Duration = Duration::from_secs(1);
+/// The same as `GRACE`, when Claude Code has ended in a sandbox and its input has been closed.
+const GRACE_INSIDE: Duration = Duration::from_secs(5);
 
 pub enum Output {
     Line(Value),
@@ -26,17 +28,44 @@ pub enum Output {
         why: String,
         /// The app ended it, since something was wrong.
         by_app: bool,
+        /// What `Inside::after` gave, if it was needed.
+        after: Option<Result<(), String>>,
     },
+}
+
+/// For a process that runs Claude Code in a sandbox, by way of `inside/start.sh`.
+pub struct Inside {
+    /// What to write when it is ready, before anything else.
+    pub opening: String,
+    /// How long it gets to say that it is ready, and Claude Code to say something after that.
+    pub patience: Duration,
+    /// See to what may be left in the sandbox. Called on a thread of the process's own before `Ended` is told, unless the
+    /// process was asked to end and Claude Code had ended by then. It may take its time.
+    pub after: Box<dyn FnOnce() -> Result<(), String> + Send>,
 }
 
 /// Dropping it closes the process's input but doesn't wait for it.
 pub struct Process {
-    input: Option<Sender<String>>,
+    input: Input,
+    stopping: bool,
     keeper: Sender<Keep>,
     pub pid: u32,
 }
 
+/// Lines for the process. Without the sender its input is closed when the last of them is written.
+type Input = Arc<Mutex<Option<Sender<String>>>>;
+
+fn close(input: &Input) {
+    input.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
 enum Keep {
+    /// The sandbox is ready to be written to.
+    Ready,
+    /// The first line from Claude Code there.
+    Began,
+    /// Claude Code has ended there, with this code.
+    EndedInside(i64),
     OutputClosed,
     /// A line was longer than `LONGEST`, and the rest isn't read.
     TooLong,
@@ -48,7 +77,16 @@ enum Keep {
 impl Process {
     /// `tell` gets everything from the process, on threads of the process's own.
     pub fn start(
+        command: Command,
+        tell: impl Fn(Output) + Clone + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::start_in(command, None, tell)
+    }
+
+    /// With `inside` nothing is written before the sandbox has said that it is ready. What is for the process waits.
+    pub fn start_in(
         mut command: Command,
+        inside: Option<Inside>,
         tell: impl Fn(Output) + Clone + Send + 'static,
     ) -> std::io::Result<Self> {
         let mut child = command.spawn()?;
@@ -65,37 +103,73 @@ impl Process {
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         let (keeper, kept) = channel();
+        let in_sandbox = inside.is_some();
+        let (opening, patience, after) = match inside {
+            Some(i) => (Some(i.opening), Some(i.patience), Some(i.after)),
+            None => (None, None, None),
+        };
 
         // Writing has a thread of its own, since a process that doesn't read would block it.
-        let (input, lines) = channel::<String>();
+        let (sender, lines) = channel::<String>();
+        let input = Input::new(Mutex::new(Some(sender)));
+        let (ready, is_ready) = channel::<()>();
         let broke = keeper.clone();
         std::thread::spawn(move || {
-            for l in lines {
+            if in_sandbox && is_ready.recv().is_err() {
+                return; // It ended before that.
+            }
+            for l in opening.into_iter().chain(lines) {
                 if writeln!(stdin, "{l}").and_then(|()| stdin.flush()).is_err() {
                     let _ = broke.send(Keep::InputBroke);
                     return;
                 }
             }
         });
-        let (closed, tell_line) = (keeper.clone(), tell.clone());
+        let (told, tell_line, its_input) = (keeper.clone(), tell.clone(), input.clone());
         std::thread::spawn(move || {
+            let (mut is_open, mut began) = (!in_sandbox, !in_sandbox);
             let end = read_lines(BufReader::new(stdout), LONGEST, |l| {
-                if let Ok(v) = serde_json::from_slice(l) {
-                    tell_line(Output::Line(v));
+                let Ok(v) = serde_json::from_slice::<Value>(l) else {
+                    return;
+                };
+                if !is_open {
+                    // Anything else here isn't from Claude Code, which hasn't been started.
+                    if v["type"] == "hub_ready" {
+                        is_open = true;
+                        let _ = told.send(Keep::Ready);
+                        let _ = ready.send(());
+                    }
+                    return;
                 }
+                if in_sandbox && v["type"] == "hub_ended" {
+                    // It reads until then, so that nothing is on its way to it when it ends.
+                    close(&its_input);
+                    let _ = told.send(Keep::EndedInside(v["code"].as_i64().unwrap_or(-1)));
+                    return;
+                }
+                if !std::mem::replace(&mut began, true) {
+                    let _ = told.send(Keep::Began);
+                }
+                tell_line(Output::Line(v));
             });
-            let _ = closed.send(end);
+            let _ = told.send(end);
         });
         let (errors, all_read) = read_tail(stderr);
         std::thread::spawn(move || {
-            let (how, by_app) = keep(child, job, &kept);
+            let end = keep(child, job, &kept, patience);
             let _ = all_read.recv_timeout(Duration::from_millis(500));
             let errors = String::from_utf8_lossy(&errors.lock().unwrap()).into_owned();
-            let why = format!("{how}\n{}", errors.trim()).trim().to_string();
-            tell(Output::Ended { why, by_app });
+            let why = format!("{}\n{}", end.how, errors.trim()).trim().to_string();
+            let after = after.filter(|_| !end.is_clean).map(|a| a());
+            tell(Output::Ended {
+                why,
+                by_app: end.by_app,
+                after,
+            });
         });
         Ok(Process {
-            input: Some(input),
+            input,
+            stopping: false,
             keeper,
             pid,
         })
@@ -103,34 +177,73 @@ impl Process {
 
     pub fn write(&self, line: &Value) {
         // When it is on its way out, `Ended` tells.
-        if let Some(i) = &self.input {
+        let input = self.input.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = &*input {
             let _ = i.send(line.to_string());
         }
     }
 
     /// Close its input, which is how Claude Code is told to end, and kill it if that takes too long.
     pub fn stop(&mut self, within: Duration) {
-        self.input = None;
+        self.stopping = true;
+        close(&self.input);
         let _ = self.keeper.send(Keep::StopWithin(within));
     }
 
     pub fn is_stopping(&self) -> bool {
-        self.input.is_none()
+        self.stopping
     }
 }
 
-/// Wait for the end, and see to it that it comes. Gives how it ended, and whether the app did it.
-fn keep(mut child: Child, job: Job, kept: &Receiver<Keep>) -> (String, bool) {
-    let mut heard = kept.recv();
-    if let Ok(Keep::StopWithin(d)) = heard {
-        heard = kept.recv_timeout(d).map_err(|_| RecvError);
+impl Drop for Process {
+    fn drop(&mut self) {
+        close(&self.input);
     }
+}
+
+/// How a process ended.
+struct End {
+    how: String,
+    by_app: bool,
+    /// It was asked to, and Claude Code said in the sandbox that it had.
+    is_clean: bool,
+}
+
+/// Wait for the end, and see to it that it comes. `patience` is for a sandbox, as in `Inside`.
+fn keep(mut child: Child, job: Job, kept: &Receiver<Keep>, patience: Option<Duration>) -> End {
+    let soon = || patience.map(|p| Instant::now() + p);
+    let mut until = soon();
+    let mut late = "The sandbox didn't get ready in time";
+    let mut asked = false;
+    // `None` when it took too long.
+    let heard = loop {
+        let next = match until {
+            None => kept.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(t) => kept.recv_timeout(t.saturating_duration_since(Instant::now())),
+        };
+        match next {
+            Ok(Keep::Ready) if !asked => {
+                until = soon();
+                late = "Claude Code didn't get going in the sandbox in time";
+            }
+            Ok(Keep::Began) if !asked => until = None,
+            Ok(Keep::Ready | Keep::Began) => {}
+            Ok(Keep::StopWithin(d)) if !asked => {
+                asked = true;
+                until = Some(Instant::now() + d);
+                late = "Claude Code didn't end in time";
+            }
+            Ok(other) => break Some(other),
+            Err(_) => break None,
+        }
+    };
     // What is wrong if it is still there.
     let (grace, wrong) = match heard {
-        Ok(Keep::OutputClosed) => (GRACE, "Claude Code closed its output but didn't end"),
-        Ok(Keep::InputBroke) => (GRACE, "Claude Code stopped reading but didn't end"),
-        Ok(Keep::TooLong) => (Duration::ZERO, TOO_LONG),
-        Ok(Keep::StopWithin(_)) | Err(_) => (GRACE, "Claude Code didn't end in time"),
+        Some(Keep::OutputClosed) => (GRACE, "Claude Code closed its output but didn't end"),
+        Some(Keep::InputBroke) => (GRACE, "Claude Code stopped reading but didn't end"),
+        Some(Keep::TooLong) => (Duration::ZERO, TOO_LONG),
+        Some(Keep::EndedInside(_)) => (GRACE_INSIDE, ""),
+        _ => (GRACE, late),
     };
     let until = Instant::now() + grace;
     let mut status = child.try_wait().ok().flatten();
@@ -146,15 +259,30 @@ fn keep(mut child: Child, job: Job, kept: &Receiver<Keep>) -> (String, bool) {
         let _ = child.kill();
         status = child.wait().ok();
     }
-    if !matches!(heard, Ok(Keep::OutputClosed | Keep::TooLong)) {
+    if !matches!(heard, Some(Keep::OutputClosed | Keep::TooLong)) {
         // The last lines may still be on their way.
         let _ = kept.recv_timeout(Duration::from_millis(500));
     }
-    if ended_by_app || matches!(heard, Ok(Keep::TooLong)) {
-        return (format!("{wrong}, so the app ended it."), true);
+    if let Some(Keep::EndedInside(code)) = heard {
+        // sbx may hang after that, which is nothing that Claude Code did.
+        return End {
+            how: format!("exit code: {code}"),
+            by_app: false,
+            is_clean: asked,
+        };
     }
-    let how = status.map_or("It ended in an unknown way".into(), |s| s.to_string());
-    (how, false)
+    if ended_by_app || matches!(heard, Some(Keep::TooLong)) {
+        return End {
+            how: format!("{wrong}, so the app ended it."),
+            by_app: true,
+            is_clean: false,
+        };
+    }
+    End {
+        how: status.map_or("It ended in an unknown way".into(), |s| s.to_string()),
+        by_app: false,
+        is_clean: false,
+    }
 }
 
 /// Give each line to `take`, until the end or a line of more than `longest` bytes. No more than that is ever held.
@@ -175,10 +303,10 @@ fn read_lines(mut from: impl BufRead, longest: u64, mut take: impl FnMut(&[u8]))
     }
 }
 
-type Tail = Arc<Mutex<Vec<u8>>>;
+pub type Tail = Arc<Mutex<Vec<u8>>>;
 
 /// Collects the end of a stream. The receiver hears when all of it has been read.
-fn read_tail(mut from: impl Read + Send + 'static) -> (Tail, Receiver<()>) {
+pub fn read_tail(mut from: impl Read + Send + 'static) -> (Tail, Receiver<()>) {
     let tail = Tail::default();
     let (done, all_read) = channel();
     let into = tail.clone();

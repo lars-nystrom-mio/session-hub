@@ -30,6 +30,8 @@ jobs:
       - run: cargo fmt --all --check
       # Which modules are built in is chosen by build.rs, so cargo doesn't find them.
       - run: rustfmt --check --edition 2024 crates/app/modules/*/mod.rs
+      - name: The scripts that run in a sandbox
+        run: sh crates/hub/tests/inside.sh
 
   check:
     # Windows is where the app runs.

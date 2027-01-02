@@ -825,7 +825,7 @@ impl Inner {
                 {
                     match output {
                         Output::Line(v) => self.line(at, &v),
-                        Output::Ended { why, by_app } => self.ended(at, &why, by_app),
+                        Output::Ended { why, by_app, .. } => self.ended(at, &why, by_app),
                     }
                 }
             }
