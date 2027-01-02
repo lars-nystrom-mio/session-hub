@@ -16,6 +16,7 @@ use hub_core::slack::{How, Slack};
 use hub_core::wire::{Answer, NewSession, Request};
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
@@ -1454,6 +1455,135 @@ fn a_command_that_claude_never_got_is_sent_after_a_restart() {
     quit(&hub);
 }
 
+/// The files of a session, as they are if the computer stops now.
+fn files_of(folder: &Folder, id: &str) -> [(PathBuf, String); 3] {
+    let own = folder.0.join(format!("data/sessions/{id}"));
+    let transcript = transcript_in(&folder.0.join("claude/projects"), id).unwrap();
+    let (record, shown) = (own.join("session.json"), own.join("conversation.jsonl"));
+    [record, shown, transcript].map(|f| {
+        let text = std::fs::read_to_string(&f).unwrap();
+        (f, text)
+    })
+}
+
+/// End the hub, and leave the files as they were before it ended.
+fn kill(hub: &Hub, files: &[(PathBuf, String)]) {
+    quit(hub);
+    for (file, text) in files {
+        std::fs::write(file, text).unwrap();
+    }
+}
+
+fn given(folder: &Folder, id: &str) -> Vec<String> {
+    let transcript = transcript_in(&folder.0.join("claude/projects"), id).unwrap();
+    hub_core::claude::messages_given(&transcript).unwrap()
+}
+
+#[test]
+fn messages_that_wait_behind_a_turn_outlive_the_hub() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    // The same words from before are another message.
+    send(&hub, &id, "go ahead").unwrap();
+    window.until_said("You said: go ahead");
+    send(&hub, &id, "slow").unwrap();
+    window.until("writing", |w| !w.live.is_empty());
+    for text in ["/ask one", "go ahead", "and this"] {
+        send(&hub, &id, text).unwrap();
+    }
+    window.until("the second turn", |w| w.needs.len() == 1);
+    kill(&hub, &files_of(&folder, &id));
+
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    // By themselves or as one, as it happens.
+    window.until("gone on", |w| {
+        w.state == State::Idle
+            && w.last().kind == Kind::Assistant
+            && w.last().text.ends_with("and this")
+    });
+    // The command that it got hasn't run again.
+    assert!(window.needs.is_empty());
+    quit(&hub);
+    let given = given(&folder, &id);
+    assert_eq!(given.iter().filter(|g| *g == "/ask one").count(), 1);
+    assert_eq!(given.iter().filter(|g| g.contains("go ahead")).count(), 2);
+    // Nothing is left to go on with.
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
+    assert_eq!(window.state, State::Stopped);
+    quit(&hub);
+}
+
+#[test]
+fn messages_that_became_one_are_not_sent_again() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    send(&hub, &id, "slow").unwrap();
+    window.until("writing", |w| !w.live.is_empty());
+    for text in ["permission", "please", "/greet Bo"] {
+        send(&hub, &id, text).unwrap();
+    }
+    window.until("the second turn", |w| w.needs.len() == 1);
+    kill(&hub, &files_of(&folder, &id));
+
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until_said("You said: /greet Bo");
+    assert!(window.needs.is_empty());
+    quit(&hub);
+    let given = given(&folder, &id);
+    assert_eq!(given.iter().filter(|g| g.contains("please")).count(), 1);
+}
+
+#[test]
+fn a_message_that_gets_no_turn_is_not_waited_for() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    send(&hub, &id, "withdrawn").unwrap();
+    let title = "A message did not reach Claude";
+    window.until("told", |w| {
+        w.state == State::Idle && w.items.iter().any(|i| i.title == title)
+    });
+    // Nor behind a turn.
+    send(&hub, &id, "slow").unwrap();
+    window.until("writing", |w| !w.live.is_empty());
+    send(&hub, &id, "withdrawn").unwrap();
+    window.until("idle", |w| w.state == State::Idle);
+    quit(&hub);
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
+    assert_eq!(window.state, State::Stopped);
+    quit(&hub);
+}
+
+#[test]
+fn a_session_with_a_message_that_waits_is_not_silent() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on_only(&hub, "Beställningar");
+    let mut child = Window::on_only(&hub, "x");
+    let id = create(&hub, session_in(&folder)).unwrap();
+    send(&hub, &id, &start("x", "exploration", "slow")).unwrap();
+    child.until("writing", |w| !w.live.is_empty());
+    let message = json!({"name":"x","text":"hello"});
+    send(&hub, &id, &call("message_session", message)).unwrap();
+    let silent = |i: &Item| i.kind == Kind::Report && i.text.contains("without a report");
+    window.until("told", |w| w.items.iter().any(silent));
+    // Not of the turn before.
+    let told = window.items.iter().find(|i| silent(i)).unwrap();
+    assert!(told.text.ends_with("hello"), "{}", told.text);
+    quit(&hub);
+}
+
 #[test]
 fn a_window_hears_that_something_runs_on_after_the_turn() {
     let folder = Folder::new();
@@ -1635,6 +1765,69 @@ fn work_that_never_finishes_is_not_tried_for_ever() {
     send(&hub, &id, "hello").unwrap();
     window.until_said("You said: hello");
     quit(&hub);
+}
+
+/// A hub that has given up on a turn, with "go ahead" behind it. `first` is what was said before.
+fn given_up(folder: &Folder, first: &str) -> (Hub, String) {
+    let hub = hub_in(folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(folder)).unwrap();
+    send(&hub, &id, first).unwrap();
+    window.until("idle", |w| {
+        w.state == State::Idle && w.last().kind == Kind::Assistant
+    });
+    send(&hub, &id, "slow").unwrap();
+    window.until("writing", |w| !w.live.is_empty());
+    send(&hub, &id, "go ahead").unwrap();
+    let mut files = files_of(folder, &id);
+    let mut record: serde_json::Value = serde_json::from_str(&files[0].1).unwrap();
+    record["resumed"] = 3.into();
+    files[0].1 = record.to_string();
+    kill(&hub, &files);
+    let hub = hub_in(folder);
+    let mut window = Window::on(&hub);
+    window.until("given up", |w| {
+        w.items.last().is_some_and(|i| i.kind == Kind::Error)
+    });
+    (hub, id)
+}
+
+#[test]
+fn what_the_person_went_on_without_is_not_sent_later() {
+    let folder = Folder::new();
+    let (hub, id) = given_up(&folder, "hello");
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
+    type_there(&hub, &mut window, &id, &["done here"]);
+    take_back(&hub, &id).unwrap();
+    window.until("back", |w| w.state == State::Stopped);
+    assert!(window.items.iter().any(|i| i.text.contains("isn't sent")));
+    send(&hub, &id, "thanks").unwrap();
+    window.until_said("You said: thanks");
+    quit(&hub);
+    assert!(!given(&folder, &id).iter().any(|g| g.contains("go ahead")));
+}
+
+#[test]
+fn what_waited_when_the_hub_gave_up_goes_along_with_the_next_message() {
+    let folder = Folder::new();
+    // Its timer comes back with the process, and begins a turn before anything is sent.
+    let (hub, id) = given_up(&folder, "job");
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
+    // The process is there before the message, since the person looked at the commands.
+    hub.ask(Request::Wake {
+        session: id.clone(),
+    })
+    .unwrap();
+    window.until_said("You said: woke up");
+    send(&hub, &id, "hello").unwrap();
+    window.until("answered", |w| {
+        w.state == State::Idle && w.last().text.ends_with("hello")
+    });
+    quit(&hub);
+    let given = given(&folder, &id);
+    assert_eq!(given.iter().filter(|g| g.contains("go ahead")).count(), 1);
 }
 
 #[test]
@@ -2609,8 +2802,13 @@ fn a_plan_waits_for_the_persons_go() {
     assert!(go(&["again"]).is_err());
 
     let mut ask = |tool: &str, input: serde_json::Value, answer: &str| {
+        // What the deliveries are heard of may come in between, and is answered before it is idle.
+        let before = window.items.len();
         send(&hub, &id, &call(tool, input)).unwrap();
-        answered(&mut window, answer);
+        window.until(answer, |w| {
+            let mut new = w.items.iter().skip(before);
+            w.state == State::Idle && new.any(|i| i.text.contains(answer))
+        });
     };
     ask("start_session", delivery("other#1"), "There is no other#1");
     // The plan that it had written down still has the question, so this is a new one.

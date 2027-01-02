@@ -20,7 +20,7 @@ use crate::worktree::{Worktree, make, name_for, remove_if_merged};
 use base64::prelude::*;
 use hub_core::account::{Account, api_key};
 use hub_core::claude::{
-    claude_path, cost_in, made_of, messages_given, projects_dir, transcript_in,
+    claude_path, cost_in, ids_given, made_of, messages_given, projects_dir, transcript_in,
 };
 use hub_core::commands::{Command, commands_of, is_clear, is_command, is_for_the_terminal};
 use hub_core::conversation::{CUT_OFF, Item, Kind, LOST, items_of, read_transcript};
@@ -334,6 +334,13 @@ struct Run {
     spent: Option<u64>,
     /// Messages for the next process. They are the last of the record's `unanswered`.
     waiting: Vec<Said>,
+    /// The process tells what becomes of each message. Older versions of Claude Code don't.
+    follows: bool,
+    /// A turn has begun and not ended.
+    at_work: bool,
+    /// The process hasn't been given anything yet, also when it was started only for its commands. Says whether Claude
+    /// has the conversation from before.
+    untouched: Option<bool>,
     /// The last hub ended in the middle of a turn, and the next process goes on with it.
     cut_off: bool,
     /// Starts whatever the limit says: the person wrote to it, or it is an orchestrator.
@@ -600,8 +607,8 @@ impl Inner {
             });
             return Ok(());
         }
-        let known = self.launch(at)?;
-        self.hand_over(at, Some(known));
+        self.launch(at)?;
+        self.hand_over(at);
         Ok(())
     }
 
@@ -784,7 +791,7 @@ impl Inner {
                     let with = pictures::count(pictures.len());
                     direct = format!("{direct}\n({with})").trim_start().into();
                 }
-                self.send(at, Kind::User, Said { text, pictures })?;
+                self.send(at, Kind::User, Said::new(text, pictures))?;
                 if self.sessions[at].is_child() {
                     let record = &mut self.sessions[at].record;
                     record.direct.push(direct);
@@ -1078,30 +1085,29 @@ impl Inner {
         }
     }
 
-    /// Give a process everything that waits for it. `known` is for one that was just started, and says whether
-    /// Claude has the conversation from before.
-    fn hand_over(&mut self, at: usize, known: Option<bool>) {
+    /// Give a process everything that waits for it.
+    fn hand_over(&mut self, at: usize) {
         let r = &mut self.sessions[at];
+        let known = r.untouched.take();
         r.urgent = false;
         let waiting = std::mem::take(&mut r.waiting);
-        let mut texts = vec![];
-        if std::mem::take(&mut r.cut_off) {
-            let before = r.record.unanswered.len().saturating_sub(waiting.len());
-            texts = r.record.unanswered[..before].to_vec();
-            r.record.resumed += 1;
+        let cut_off = std::mem::take(&mut r.cut_off);
+        let before = r.record.unanswered.len().saturating_sub(waiting.len());
+        // What an earlier process was sent and never gave to Claude. A process that runs already has it.
+        let mut texts = match known {
+            Some(_) => r.record.unanswered[..before].to_vec(),
+            None => vec![],
+        };
+        texts.retain(|t| t.text != CUT_OFF);
+        if known == Some(true) {
+            self.leave_out_given(at, &mut texts);
+        }
+        if cut_off {
+            self.sessions[at].record.resumed += 1;
             if known == Some(true) {
-                let transcript =
-                    transcript_in(&self.projects(), self.sessions[at].record.conversation());
-                let given = transcript.and_then(|t| messages_given(&t).ok());
-                // The newest first, since the same may have been said before.
-                for g in given.into_iter().flatten().rev() {
-                    let sent: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
-                    texts.drain(made_of(&g, &sent));
-                }
                 texts.insert(0, CUT_OFF.into());
                 self.add(at, vec![Item::new(Kind::Report, "", CUT_OFF)]);
             }
-            self.save(at);
         }
         texts.extend(waiting);
         // It may have been stopped before it got its brief.
@@ -1118,12 +1124,41 @@ impl Inner {
         {
             texts.insert(0, self.brief_for(at));
         }
+        if known.is_some() {
+            texts = texts.into_iter().map(Said::with_id).collect();
+            self.sessions[at].record.unanswered = texts.clone();
+            self.save(at);
+        }
         self.add_news(at, &mut texts);
         texts.iter().for_each(|t| self.say(at, t));
         if self.sessions[at].record.session.needs.is_empty() {
             let nothing = texts.is_empty();
             self.set_state(at, if nothing { State::Idle } else { State::Working });
         }
+    }
+
+    /// Take out the messages that Claude's transcript has. A message that it doesn't have is sent again, also when Claude
+    /// Code had begun with it: then nothing has come of it, and the conversation goes on from the transcript.
+    fn leave_out_given(&self, at: usize, texts: &mut Vec<Said>) {
+        if texts.is_empty() {
+            return;
+        }
+        let conversation = self.sessions[at].record.conversation();
+        let Some(transcript) = transcript_in(&self.projects(), conversation) else {
+            return;
+        };
+        let ids = ids_given(&transcript).unwrap_or_default();
+        texts.retain(|t| !ids.contains(&t.id));
+        // An older hub sent them without.
+        let (mut old, new): (Vec<_>, Vec<_>) = texts.drain(..).partition(|t| t.id.is_empty());
+        if !old.is_empty() {
+            // The newest first, since the same may have been said before.
+            for g in self.given(at).iter().rev() {
+                let sent: Vec<&str> = old.iter().map(|t| t.text.as_str()).collect();
+                old.drain(made_of(g, &sent));
+            }
+        }
+        texts.extend(old.into_iter().chain(new));
     }
 
     /// Have the first of these messages tell an orchestrator what the person has changed in its notes and folders. It
@@ -1144,9 +1179,8 @@ impl Inner {
         let old = said.clone();
         said.text = format!("{}\n\n{text}", old.text.trim_end());
         // So that the next hub sends the same if Claude never got it.
-        match record.unanswered.iter_mut().rfind(|u| **u == old) {
-            Some(u) => *u = said.clone(),
-            None => record.unanswered.insert(0, said.clone()),
+        if let Some(u) = record.unanswered.iter_mut().find(|u| **u == old) {
+            *u = said.clone();
         }
         let before = record.known.replace(now).unwrap_or_default();
         record.telling.push(Telling {
@@ -1208,7 +1242,6 @@ impl Inner {
                 }
             }
         }
-        record.unanswered.retain(|u| u.text != CUT_OFF);
         if !resume || record.begun_there && record.known.is_none() {
             record.known = Some(Known::now(&record.session));
         } else if let Some(first) = lost.into_iter().next() {
@@ -1225,14 +1258,12 @@ impl Inner {
             .as_ref()
             .and_then(|p| self.find(p).ok());
         let from = parent.map_or("", |p| &self.sessions[p].record.session.name);
-        let Said { text, pictures } = &record.passed;
-        Said {
-            text: format!(
-                "{text}{MARK} Brief from the orchestrator {from}:\n\n{}",
-                record.brief
-            ),
-            pictures: pictures.clone(),
-        }
+        let Said { text, pictures, .. } = &record.passed;
+        let text = format!(
+            "{text}{MARK} Brief from the orchestrator {from}:\n\n{}",
+            record.brief
+        );
+        Said::new(text, pictures.clone())
     }
 
     /// Give a session's process a message. The files are read here, so that no picture stays in memory.
@@ -1256,8 +1287,9 @@ impl Inner {
                 json!(content)
             }
         };
-        self.sessions[at]
-            .write(&json!({"type":"user","message":{"role":"user","content":content}}));
+        self.sessions[at].write(
+            &json!({"type":"user","uuid":said.id,"message":{"role":"user","content":content}}),
+        );
     }
 
     fn projects(&self) -> PathBuf {
@@ -1391,12 +1423,13 @@ impl Inner {
         let r = &mut self.sessions[at];
         let running = r.process.as_ref().is_some_and(|p| !p.is_stopping());
         r.urgent |= !running && (kind == Kind::User || !r.is_child());
-        let known =
+        let launched =
             if !running && r.urgent && r.process.is_none() && !r.git && !self.needs_worktree(at) {
                 // At once, so that the person hears of it if it can't be done.
-                Some(self.launch(at)?)
+                self.launch(at)?;
+                true
             } else {
-                None
+                false
             };
         let record = &mut self.sessions[at].record;
         record.in_turn = true;
@@ -1407,6 +1440,7 @@ impl Inner {
         {
             gate.heard = true;
         }
+        let said = said.with_id();
         record.unanswered.push(said.clone());
         self.sessions[at].waiting.push(said.clone());
         self.save(at);
@@ -1416,8 +1450,8 @@ impl Inner {
             ..Item::new(kind, "", said.text)
         };
         self.add(at, vec![item]);
-        if running || known.is_some() {
-            self.hand_over(at, known);
+        if running || launched {
+            self.hand_over(at);
         } else {
             self.set_state(at, State::Queued);
         }
@@ -1438,6 +1472,7 @@ impl Inner {
         if r.is_child() {
             return self.start_afresh(at, Afresh::default());
         }
+        self.let_go(at);
         self.sessions[at].record.session.fresh = true;
         let sent = self.send(at, Kind::Report, TIDY);
         if sent.is_err() {
@@ -1521,7 +1556,7 @@ impl Inner {
             text += &format!("\n\n{question}\n{}", answer.trim());
         }
         let asked = gate.questions.clone();
-        self.send_answers(at, Kind::User, Said { text, pictures }, asked)?;
+        self.send_answers(at, Kind::User, Said::new(text, pictures), asked)?;
         if let Some(plan) = &mut self.sessions[at].record.session.plan {
             plan.gate = None;
         }
@@ -1551,7 +1586,7 @@ impl Inner {
                 }
                 let text = format!("{}\n{answer}", asked.text);
                 let questions = vec![asked.text.clone()];
-                self.send_answers(at, Kind::User, Said { text, pictures }, questions)?;
+                self.send_answers(at, Kind::User, Said::new(text, pictures), questions)?;
             }
             Chosen::Refuse => {
                 let text = format!(
@@ -2312,6 +2347,7 @@ impl Inner {
                 let theirs = new.iter().filter(said).count() as u32;
                 r.record.figures.count(|c| c.direct += theirs);
             }
+            self.let_go(at);
             self.add(at, vec![Item::new(Kind::Note, "", "In a terminal")]);
             self.add(at, new);
             // Only now, so that a crash can't lose any of it.
@@ -2406,8 +2442,8 @@ impl Inner {
         text
     }
 
-    /// Start a process. True when Claude has the conversation from before.
-    fn launch(&mut self, at: usize) -> Answer<bool> {
+    /// Start a process.
+    fn launch(&mut self, at: usize) -> Answer<()> {
         let started = self.try_to_launch(at);
         if started.is_err() {
             self.had_an_error(at);
@@ -2420,7 +2456,7 @@ impl Inner {
         self.save(at);
     }
 
-    fn try_to_launch(&mut self, at: usize) -> Answer<bool> {
+    fn try_to_launch(&mut self, at: usize) -> Answer<()> {
         let (mut command, resume) = self.with_launch(at, |l| (l.command(), l.resume))?;
         self.recall(at, resume);
         // The process counts on from here. What one that was killed had used since isn't part of it.
@@ -2449,6 +2485,8 @@ impl Inner {
         r.process = Some(process);
         r.spent = spent;
         r.record.running.begin(resume, now() / 1000);
+        (r.follows, r.at_work) = (false, false);
+        r.untouched = Some(resume);
         r.outdated = false;
         r.unsettled.clear();
         let mut request = json!({"subtype":"initialize"});
@@ -2457,7 +2495,7 @@ impl Inner {
                 json!({"SessionStart":[{"matcher":"compact","hookCallbackIds":[COMPACTED]}]});
         }
         r.write(&json!({"type":"control_request","request_id":INIT,"request":request}));
-        Ok(resume)
+        Ok(())
     }
 
     fn ended(&mut self, at: usize, why: &str) {
@@ -2536,9 +2574,11 @@ impl Inner {
                 if record.figures.runs(claude, model) {
                     self.save(at);
                 }
+                self.sessions[at].at_work = true;
                 self.sessions[at].record.in_turn = true;
                 self.set_state(at, State::Working);
             }
+            "command_lifecycle" => self.follow(at, v),
             "system" if v["permissionMode"].is_string() => self.runs_with(at, v),
             "system" if v["subtype"] == "compact_boundary" => {
                 self.note(at, "was compacted");
@@ -2685,10 +2725,7 @@ impl Inner {
         if !pictures.is_empty() {
             // An answer only holds text, so they are a message of their own. Before the answer, it reaches Claude
             // together with it.
-            let said = Said {
-                text: "These pictures go with my answer.".into(),
-                pictures: pictures.clone(),
-            };
+            let said = Said::new("These pictures go with my answer.", pictures.clone()).with_id();
             r.record.unanswered.push(said.clone());
             self.say(at, &said);
             item.pictures = pictures;
@@ -2926,10 +2963,8 @@ impl Inner {
             0 => 0,
             at => (now() / 1_000_000).saturating_sub(at) / 60,
         };
-        Ok(Said {
-            text: passed::wrap(&words, name, minutes, later, &part),
-            pictures: item.pictures.clone(),
-        })
+        let text = passed::wrap(&words, name, minutes, later, &part);
+        Ok(Said::new(text, item.pictures.clone()))
     }
 
     fn start_child(&mut self, me: usize, input: &Value) -> Result<String, No> {
@@ -3243,23 +3278,36 @@ impl Inner {
         });
         self.sessions[at].record.telling = self.on_its_way(at);
         let aborted = how.is_some_and(|h| h.starts_with("aborted"));
-        // Messages that came during the turn and get one of their own.
-        let queued = v["queued_turn_count"].as_u64().unwrap_or(0) as usize;
+        let r = &mut self.sessions[at];
+        r.at_work = false;
+        // When the hub ends it cuts turns short, and the next one goes by the transcript.
         if !self.quitting {
-            let waiting = self.sessions[at].waiting.len();
-            let record = &mut self.sessions[at].record;
-            // Those that wait for the next process haven't been seen by this one.
-            let left = queued + waiting;
-            let answered = record.unanswered.len().saturating_sub(left);
-            record.unanswered.drain(..answered);
-            record.in_turn = left > 0;
+            if r.untouched.is_some() {
+                // Claude Code began this turn itself, and what is kept goes along with the next message.
+            } else if r.follows {
+                let given = v["user_message_uuids"].as_array();
+                let given = given.into_iter().flatten().filter_map(Value::as_str);
+                let given: Vec<&str> = given.collect();
+                r.record.unanswered.retain(|u| !given.contains(&&*u.id));
+            } else {
+                // Those that wait for the next process haven't been seen by this one.
+                let answered = r.record.unanswered.len().saturating_sub(r.waiting.len());
+                r.record.unanswered.drain(..answered);
+            }
+            // Messages that came during the turn and get one of their own.
+            let waits = match r.untouched {
+                Some(_) => !r.waiting.is_empty(),
+                None => !r.record.unanswered.is_empty(),
+            };
+            let record = &mut r.record;
+            record.in_turn = waits;
             // It has its instructions and its brief.
             record.begun_there = false;
             if v["is_error"] != true {
                 record.resumed = 0;
             }
-            self.save(at);
         }
+        self.save(at);
         let r = &self.sessions[at];
         // A refused request has said so in the conversation already.
         let told = r.last == Some(Kind::Error);
@@ -3268,14 +3316,67 @@ impl Inner {
             let why = why.or(how).unwrap_or("Claude Code didn't say why.");
             self.add(at, vec![Item::new(Kind::Error, "The turn failed", why)]);
         }
+        // With a message that waits, the next turn begins at once.
+        let goes_on = self.sessions[at].record.in_turn;
         if self.sessions[at].record.session.needs.is_empty() {
-            self.set_state(at, State::Idle);
+            self.set_state(at, if goes_on { State::Working } else { State::Idle });
         }
         if v["is_error"] == true && !aborted {
             self.had_an_error(at);
-            self.tell_parent(at, "had an error and has stopped working");
+            if !goes_on || self.quitting {
+                self.tell_parent(at, "had an error and has stopped working");
+            }
         } else if !aborted && !self.quitting {
             self.tell_if_silent(at);
+        }
+    }
+
+    /// Claude Code tells what becomes of a message. The end of a turn says which were in it, so this is for those that
+    /// never get one, such as one that Claude had already.
+    fn follow(&mut self, at: usize, v: &Value) {
+        let r = &mut self.sessions[at];
+        let state = v["state"].as_str().unwrap_or("");
+        r.follows = true;
+        let Some(id) = v["command_uuid"].as_str() else {
+            return;
+        };
+        if self.quitting || matches!(state, "queued" | "started") {
+            return;
+        }
+        let before = r.record.unanswered.len();
+        r.record.unanswered.retain(|u| u.id != id);
+        if r.record.unanswered.len() == before {
+            return;
+        }
+        let over = r.record.unanswered.is_empty() && !r.at_work;
+        if over {
+            r.record.in_turn = false;
+        }
+        self.note(at, &format!("had a message without a turn, {state}"));
+        self.save(at);
+        if state != "completed" {
+            let why = "Claude Code put it aside. Send it again if it still matters.";
+            let title = "A message did not reach Claude";
+            self.add(at, vec![Item::new(Kind::Error, title, why)]);
+        }
+        if over {
+            if self.sessions[at].record.session.needs.is_empty() {
+                self.set_state(at, State::Idle);
+            }
+            self.tell_if_silent(at);
+        }
+    }
+
+    /// The person has gone on without what they wrote and Claude never got, so it must not be done later. What comes from
+    /// the hub is still news.
+    fn let_go(&mut self, at: usize) {
+        let kept = &mut self.sessions[at].record.unanswered;
+        let before = kept.len();
+        kept.retain(|u| u.text.starts_with(MARK));
+        if kept.len() < before {
+            let why = "What you wrote before this and Claude never got isn't sent any more.";
+            self.add(at, vec![Item::new(Kind::Note, "", why)]);
+            self.save(at);
         }
     }
 
@@ -3343,6 +3444,9 @@ impl Run {
             number: 0,
             spent: None,
             waiting: vec![],
+            follows: false,
+            at_work: false,
+            untouched: None,
             cut_off: false,
             urgent: false,
             git: false,

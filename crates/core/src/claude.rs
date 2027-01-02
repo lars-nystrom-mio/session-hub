@@ -3,6 +3,7 @@ use crate::conversation::{as_typed, said_in};
 use crate::paths::home;
 use crate::used::millionths;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -64,9 +65,31 @@ pub fn messages_given(transcript: &Path) -> std::io::Result<Vec<String>> {
     Ok(given.collect())
 }
 
+/// The ids of all messages that Claude has been given in a transcript. The hub gives each message one when it sends it.
+/// One that was made of several has the id of the last, and the others beside it.
+pub fn ids_given(transcript: &Path) -> std::io::Result<HashSet<String>> {
+    let lines = BufReader::new(std::fs::File::open(transcript)?).split(b'\n');
+    let mut ids = HashSet::new();
+    for l in lines.map_while(Result::ok) {
+        let Ok(v) = serde_json::from_slice::<Value>(&l) else {
+            continue;
+        };
+        let (own, others) = match v["type"].as_str() {
+            Some("user") => (&v["uuid"], v["mergedSendUuids"].as_array()),
+            // It came in the middle of a turn.
+            Some("attachment") => (&v["attachment"]["source_uuid"], None),
+            _ => continue,
+        };
+        let all = others.into_iter().flatten().chain([own]);
+        ids.extend(all.filter_map(Value::as_str).map(String::from));
+    }
+    Ok(ids)
+}
+
 /// Which of the messages that were `sent`, in that order, a message in a transcript is made of. Claude Code makes one of
 /// those that wait at the same time, with a line break between them, or two after the text of one with a picture. A
-/// picture without text can't be told from nothing, so there it only counts between two others.
+/// picture without text can't be told from nothing, so there it only counts between two others. Only for messages from
+/// before they had ids.
 pub fn made_of(given: &str, sent: &[&str]) -> Range<usize> {
     let run = |from: usize| {
         if sent[from].is_empty() && !given.is_empty() {
@@ -213,6 +236,24 @@ mod tests {
         ] {
             assert_eq!(made_of(given, sent), found, "{given:?} {sent:?}");
         }
+    }
+
+    #[test]
+    fn messages_are_known_by_their_ids() {
+        let file = std::env::temp_dir().join(format!("ids-{}.jsonl", std::process::id()));
+        // As Claude Code 2.1.358 writes them.
+        let lines = [
+            r#"{"type":"queue-operation","operation":"enqueue","content":"x"}"#,
+            r#"{"type":"user","uuid":"c","mergedSendUuids":["a","b"],"message":{"role":"user","content":"x\ny\nz"}}"#,
+            r#"{"type":"queue-operation","operation":"remove","commandUuid":"not yet","content":"x"}"#,
+            r#"{"type":"attachment","uuid":"own","attachment":{"type":"queued_command","source_uuid":"d","prompt":"x"}}"#,
+            r#"{"type":"assistant","uuid":"answer","message":{"role":"assistant","content":[]}}"#,
+            r#"{"type":"user","uui"#,
+        ];
+        std::fs::write(&file, lines.join("\n")).unwrap();
+        let ids = ids_given(&file).unwrap();
+        assert_eq!(ids, ["a", "b", "c", "d"].map(String::from).into());
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

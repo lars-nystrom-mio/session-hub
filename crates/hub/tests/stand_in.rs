@@ -3,6 +3,7 @@ mod common;
 
 use common::{Folder, STAND_IN};
 use hub::launch::Launch;
+use hub_core::claude::transcript_in;
 use hub_core::conversation::{Item, Kind, items_of};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -152,6 +153,46 @@ fn messages_that_wait_become_one() {
     for text in ["one \ntwo", "/src/a is a path", "three"] {
         assert_eq!(last_text(&s.until("result")), format!("You said: {text}"));
     }
+}
+
+#[test]
+fn a_message_with_an_id_can_be_followed() {
+    let folder = Folder::new();
+    let session = Uuid::new_v4();
+    let say = |s: &mut Session, text: &str, id: &str| {
+        s.write(json!({"type":"user","uuid":id,"message":{"role":"user","content":text}}));
+    };
+    let mut s = Session::start(&folder, session, false);
+    for (text, id) in [("slow", "a"), ("one", "b"), ("two", "c")] {
+        say(&mut s, text, id);
+    }
+    for (ids, others) in [
+        (json!(["a"]), json!(null)),
+        (json!(["b", "c"]), json!(["b"])),
+    ] {
+        let end = s.until("result").pop().unwrap();
+        assert_eq!(end["user_message_uuids"], ids);
+        assert_eq!(end["queued_turn_count"], 0);
+        let last = &ids.as_array().unwrap().last().unwrap();
+        let file = transcript_in(&folder.0.join("claude/projects"), &session.to_string()).unwrap();
+        let lines = std::fs::read_to_string(file).unwrap();
+        let mut lines = lines
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap());
+        let line = lines.find(|l| l["uuid"] == **last).unwrap();
+        assert_eq!(line["mergedSendUuids"], others);
+    }
+    s.end();
+    // Only a line's own id keeps it from being given twice.
+    let mut s = Session::start(&folder, session, true);
+    say(&mut s, "two", "c");
+    let end = s.until("command_lifecycle").pop().unwrap();
+    assert_eq!(
+        (&end["state"], &end["command_uuid"]),
+        (&json!("completed"), &json!("c"))
+    );
+    say(&mut s, "one", "b");
+    assert_eq!(last_text(&s.until("result")), "You said: one");
 }
 
 #[test]
