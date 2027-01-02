@@ -6,9 +6,12 @@ use hub::hub::{Config, Hub, Sandboxes};
 use hub::store::{IN_A_SANDBOX, Record, Store};
 use hub_core::claude::messages_given;
 use hub_core::conversation::{Item, Kind};
+use hub_core::pull::{PullState, Status};
 use hub_core::session::{Mode, Role, Session, Setup, State};
 use hub_core::wire::{NewSession, Request};
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 struct Try {
@@ -27,7 +30,15 @@ fn start(folder: &Folder, sandboxes: Option<Sandboxes>) -> Hub {
         program: Some(STAND_IN.into()),
         sandboxes,
         idle: None,
-        ask_pull: |_| Err("Nobody to ask.".into()),
+        // The address says what has become of it.
+        ask_pull: |url| {
+            let state = match url.ends_with("/1") {
+                true => PullState::Merged,
+                false => PullState::Open,
+            };
+            let review = None;
+            Ok(Status { state, review })
+        },
         slack: Default::default(),
     })
     .unwrap()
@@ -49,7 +60,9 @@ impl Try {
         let (folder, made) = (Folder::new(), Made::new());
         let hub = start(&folder, Some(Self::in_it(&made)));
         let work = folder.0.join("work");
-        std::fs::create_dir_all(&work).unwrap();
+        // Enough to look like a repository.
+        std::fs::create_dir_all(work.join(".git")).unwrap();
+        made.has_clone_of(&work);
         let setup = Setup {
             model: "sonnet".into(),
             mode: Mode::Manual,
@@ -87,8 +100,17 @@ impl Try {
         (t, two)
     }
 
+    /// The person's checkout.
+    fn work(&self) -> PathBuf {
+        self.folder.0.join("work")
+    }
+
     fn start_two(&self, brief: &str) -> String {
-        let new = json!({"name":"two","role":"exploration","brief":brief});
+        self.start_as("exploration", brief)
+    }
+
+    fn start_as(&self, role: &str, brief: &str) -> String {
+        let new = json!({"name":"two","role":role,"brief":brief});
         self.send(&self.one, &format!("call start_session {new}"));
         wait_for("there", || {
             let all = self.store().load().0;
@@ -387,6 +409,7 @@ fn a_sandbox_that_is_not_there_is_refused_with_what_to_do() {
     });
     // The next message has it start once the person has made one, with its brief.
     std::fs::create_dir_all(&t.made.folder).unwrap();
+    t.made.has_clone_of(&t.work());
     t.until(&two, State::Stopped);
     t.turn(&two, "go on");
     assert_eq!(t.times(&two, "hello"), 1);
@@ -531,6 +554,7 @@ fn clear_works_when_the_sandbox_is_gone() {
         t.record(&two).conversation.is_some().then_some(())
     });
     std::fs::create_dir_all(&t.made.folder).unwrap();
+    t.made.has_clone_of(&t.work());
     t.turn(&two, "after");
     // What the person wrote goes with the old one, and what the orchestrator wrote is still news.
     assert_eq!(t.times(&two, "hello again"), 0);
@@ -568,4 +592,306 @@ fn clear_first_asks_what_claude_has_got() {
     t.turn(&two, "after");
     assert_eq!(t.times(&two, "die"), 0);
     assert_eq!(t.times(&two, "hello"), 1);
+}
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let mut c = Command::new("git");
+    c.arg("-C").arg(folder);
+    for setting in [
+        "user.name=t",
+        "user.email=t@example.com",
+        "core.autocrlf=false",
+    ] {
+        c.args(["-c", setting]);
+    }
+    let out = c.args(args).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "git {args:?}: {said}");
+    String::from_utf8_lossy(&out.stdout).trim_end().into()
+}
+
+fn commit(folder: &Path, file: &str, text: &str) {
+    std::fs::write(folder.join(file), text).unwrap();
+    git(folder, &["add", "-A"]);
+    git(folder, &["commit", "-q", "-m", file]);
+}
+
+const PULL: &str = "https://github.com/someone/something/pull";
+
+impl Try {
+    /// With a server, the person's checkout and the sandbox's clone.
+    fn with_clone() -> Self {
+        let t = Self::new();
+        let server = t.server();
+        std::fs::create_dir_all(&server).unwrap();
+        git(&server, &["init", "-q", "-b", "trunk"]);
+        commit(&server, "a.txt", "one\n");
+        std::fs::create_dir(server.join("sub")).unwrap();
+        commit(&server, "sub/b.txt", "b\n");
+        std::fs::remove_dir_all(t.work()).unwrap();
+        for to in [t.work(), t.clone_there()] {
+            let (from, to) = (server.to_string_lossy(), to.to_string_lossy());
+            git(&server, &["clone", "-q", &from, &to]);
+        }
+        commit(&server, "new.txt", "new\n");
+        t
+    }
+
+    fn server(&self) -> PathBuf {
+        self.folder.0.join("server")
+    }
+
+    fn clone_there(&self) -> PathBuf {
+        self.made.folder.join("clone")
+    }
+
+    /// Where the worktree of this session is for the stand-in.
+    fn tree(&self, session: &str) -> PathBuf {
+        let path = self.record(session).worktree.unwrap().path;
+        let all = self.clone_there().join(".claude").join("worktrees");
+        all.join(path.file_name().unwrap())
+    }
+
+    /// With a delivery that has done its work on a branch.
+    fn with_work() -> (Self, String) {
+        let t = Self::with_clone();
+        let two = t.start_as("delivery", "hello");
+        t.until(&two, State::Idle);
+        let tree = t.tree(&two);
+        git(&tree, &["switch", "-q", "-c", "feature"]);
+        commit(&tree, "work.txt", "work\n");
+        git(&tree, &["push", "-q", "origin", "feature"]);
+        (t, two)
+    }
+
+    fn merge(&self) {
+        git(&self.server(), &["merge", "-q", "--squash", "feature"]);
+        git(&self.server(), &["commit", "-q", "-m", "squashed"]);
+    }
+
+    /// It reports that it is done with this pull request, and its process ends.
+    fn done(&self, session: &str, pull: Option<u32>) {
+        let details = pull.map_or(String::new(), |n| format!("{PULL}/{n}"));
+        let report = json!({"kind":"DONE","summary":"All good","details":details});
+        self.turn(session, &format!("call report {report}"));
+        self.until(session, State::Idle);
+        self.stop(session);
+        self.until(session, State::Stopped);
+    }
+
+    fn asked(&self, answer: &str) -> usize {
+        self.made.calls().iter().filter(|c| *c == answer).count()
+    }
+
+    /// Nothing of this ever reached the person's checkout.
+    fn checkout_is_as_it_was(&self) {
+        let work = self.work();
+        assert_eq!(git(&work, &["status", "--porcelain"]), "");
+        assert!(!work.join(".claude").exists());
+        assert!(!work.join(".git").join("worktrees").exists());
+        assert!(!work.join("new.txt").exists());
+        let refs = git(&work, &["for-each-ref", "--format=%(refname)"]);
+        assert!(!refs.contains("feature"), "{refs}");
+    }
+}
+
+#[test]
+fn a_delivery_gets_a_worktree_there_and_keeps_it() {
+    let (mut t, two) = Try::with_work();
+    let record = t.record(&two);
+    let made = record.worktree.clone().unwrap();
+    assert!(t.tree(&two).join("new.txt").is_file());
+    assert_eq!(made.original(), t.work());
+    assert_eq!(record.session.folder, made.folder);
+    let folder = record.session.folder.to_string_lossy().into_owned();
+    assert!(
+        folder.starts_with('/') && !folder.contains('\\'),
+        "{folder}"
+    );
+    assert!(folder.contains("/work/.claude/worktrees/two-"), "{folder}");
+    // Its instructions say so.
+    let role = std::fs::read_to_string(t.made.folder.join("role.txt")).unwrap();
+    assert!(role.contains("Your folder is a git worktree"), "{role}");
+    t.again();
+    t.turn(&two, "go on");
+    t.until(&two, State::Idle);
+    assert_eq!(t.record(&two).worktree, Some(made));
+    assert!(t.tree(&two).join("work.txt").is_file());
+    // It is looked at before every start.
+    assert_eq!(t.made.calls(), ["free", "made folder", "start"].repeat(2));
+    t.checkout_is_as_it_was();
+}
+
+#[test]
+fn a_worktree_there_is_removed_when_its_pull_request_is_merged() {
+    let (t, two) = Try::with_work();
+    t.merge();
+    let tree = t.tree(&two);
+    t.done(&two, Some(1));
+    wait_for("removed", || t.record(&two).worktree_removed.then_some(()));
+    assert!(!tree.exists());
+    assert_eq!(t.asked("gone"), 1);
+    // It can be woken again, in the same place, and then it isn't done any more.
+    t.turn(&two, "go on");
+    t.until(&two, State::Idle);
+    assert!(tree.join("work.txt").is_file());
+    assert!(!t.record(&two).worktree_removed);
+    t.checkout_is_as_it_was();
+}
+
+#[test]
+fn a_worktree_there_stays_when_its_pull_request_is_not_known_to_be_merged() {
+    for pull in [None, Some(2)] {
+        let (t, two) = Try::with_work();
+        t.merge();
+        t.done(&two, pull);
+        std::thread::sleep(Duration::from_millis(1500));
+        // The sandbox wasn't even asked.
+        assert_eq!(t.asked("gone") + t.asked("kept"), 0, "{pull:?}");
+        assert!(t.tree(&two).join("work.txt").is_file());
+        assert!(!t.record(&two).worktree_removed);
+    }
+}
+
+#[test]
+fn a_worktree_there_with_more_in_it_stays() {
+    let (t, two) = Try::with_work();
+    t.merge();
+    commit(&t.tree(&two), "more.txt", "more\n");
+    t.done(&two, Some(1));
+    wait_for("asked", || (t.asked("kept") == 1).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(t.tree(&two).join("more.txt").is_file());
+    assert!(!t.record(&two).worktree_removed);
+}
+
+#[test]
+fn a_sandbox_that_has_stopped_is_not_started_to_tidy() {
+    let (t, two) = Try::with_work();
+    t.merge();
+    let report = json!({"kind":"DONE","summary":"All good","details":format!("{PULL}/1")});
+    t.turn(&two, &format!("call report {report}"));
+    t.until(&two, State::Idle);
+    t.made.stop();
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(t.made.has_stopped());
+    assert!(t.tree(&two).is_dir());
+    assert!(!t.record(&two).worktree_removed);
+}
+
+#[test]
+fn a_sandbox_without_a_clone_of_its_own_is_refused() {
+    let (t, two) = Try::with_two("hello");
+    let work = t.work().display().to_string();
+    let other = t.folder.0.display().to_string();
+    let source = format!("{work}:/run/sandbox/source:ro");
+    for mounts in [
+        vec![],
+        vec![format!("{work}:/c/work")],
+        vec![source.clone(), format!("{work}:/mine")],
+        vec![format!("{other}/claude:/run/sandbox/source:ro")],
+    ] {
+        t.stop(&two);
+        t.until(&two, State::Stopped);
+        t.made
+            .mounts(&mounts.iter().map(|m| &**m).collect::<Vec<_>>());
+        let starts = t.asked("start");
+        let why = t.fails(&two, "first");
+        assert!(why.contains("has no clone of its own"), "{mounts:?}: {why}");
+        assert_eq!(t.asked("start"), starts);
+        // The person is told what to do, and the orchestrator isn't.
+        let help = |i: &Item| i.text.contains("sbx create --clone");
+        assert!(t.items(&two).iter().any(help));
+        assert!(!t.items(&t.one).iter().any(help));
+        t.made.has_clone_of(&t.work());
+        t.turn(&two, "second");
+        t.until(&two, State::Idle);
+    }
+}
+
+#[test]
+fn a_delivery_does_not_start_without_a_whole_worktree_there() {
+    let t = Try::with_clone();
+    t.made.does("offline");
+    let two = t.start_as("delivery", "hello");
+    t.until(&two, State::Stopped);
+    for (does, why) in [
+        ("offline", "could not get the newest commit"),
+        ("no-server", "has no server to get"),
+        ("git-fails", "could not make a worktree"),
+    ] {
+        t.made.does(does);
+        let failed = t.fails(&two, does);
+        assert!(failed.contains(why), "{does}: {failed}");
+    }
+    // What git wrote is only for the person.
+    let wrote = |i: &Item| i.text.contains("unable to access the server");
+    let from = |i: &&Item| wrote(i) && i.title == "What the sandbox wrote";
+    assert!(t.items(&two).iter().any(|i| from(&i)));
+    assert!(!t.items(&t.one).iter().any(wrote));
+    assert_eq!(t.asked("start"), 0);
+    assert!(t.record(&two).worktree.is_none());
+
+    t.made.does("");
+    t.turn(&two, "go on");
+    t.until(&two, State::Idle);
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    let tree = t.tree(&two);
+    std::fs::write(tree.join("mine.txt"), "mine").unwrap();
+    std::fs::remove_file(tree.join(".git")).unwrap();
+    let failed = t.fails(&two, "and on");
+    assert!(failed.contains("only half there"), "{failed}");
+    let told = |i: &Item| i.text.contains("then delete it");
+    assert!(t.items(&two).iter().any(told));
+    assert!(!t.items(&t.one).iter().any(told));
+    assert!(tree.join("mine.txt").is_file());
+    assert_eq!(t.asked("start"), 1);
+    t.checkout_is_as_it_was();
+}
+
+#[test]
+fn a_delivery_goes_on_in_its_own_folder_there_or_not_at_all() {
+    let t = Try::with_clone();
+    let sub = t.work().join("sub");
+    let new = json!({"name":"two","role":"delivery","brief":"hello","folder":sub});
+    t.send(&t.one, &format!("call start_session {new}"));
+    let two = wait_for("there", || {
+        let all = t.store().load().0;
+        let two = all.into_iter().find(|r| r.session.name == "two");
+        two.map(|r| r.session.id)
+    });
+    let folder = t.until(&two, State::Idle).folder;
+    assert!(folder.ends_with("sub"), "{folder:?}");
+    assert_eq!(t.record(&two).worktree.unwrap().original(), sub);
+    // What the person does with their own doesn't matter to it.
+    std::fs::remove_dir_all(&sub).unwrap();
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    t.turn(&two, "go on");
+    assert_eq!(t.until(&two, State::Idle).folder, folder);
+    // But it isn't moved to another.
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    std::fs::remove_dir_all(t.tree(&two).join("sub")).unwrap();
+    let gone = format!("The folder {} is gone.", folder.display());
+    assert_eq!(t.fails(&two, "and on"), gone);
+    assert_eq!(t.record(&two).session.folder, folder);
+}
+
+#[test]
+fn a_repository_inside_the_cloned_one_is_refused() {
+    let t = Try::with_clone();
+    let inner = t.work().join("inner");
+    std::fs::create_dir_all(inner.join(".git")).unwrap();
+    let new = json!({"name":"two","role":"delivery","brief":"hello","folder":inner});
+    t.send(&t.one, &format!("call start_session {new}"));
+    wait_for("refused", || {
+        let all = t.items(&t.one);
+        let why = "has no clone of its own of the session's repository";
+        all.iter().any(|i| i.text.contains(why)).then_some(())
+    });
+    assert_eq!(t.asked("start") + t.asked("made top"), 0);
 }

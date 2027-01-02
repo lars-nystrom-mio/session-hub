@@ -6,7 +6,7 @@
 use crate::hub::Config;
 use crate::launch::Launch;
 use crate::process::{Ids, Output, Process};
-use crate::sandbox::{Sandbox, Trouble, Why};
+use crate::sandbox::{Cloned, Sandbox, Trouble, Why};
 use crate::store::Record;
 use crate::terminal::{self, InTerminal, Went, hooks, open_ones};
 use crate::worktree::{self, Worktree};
@@ -20,7 +20,7 @@ use hub_core::session::Role;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::env::current_exe;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -86,6 +86,25 @@ struct InSandbox {
     copy: PathBuf,
 }
 
+/// For a start in a sandbox.
+pub struct Starts {
+    /// The folder of the person's that the session was asked to work in, on this PC.
+    pub folder: PathBuf,
+    /// What its worktree is called, for a delivery.
+    pub worktree: Option<String>,
+    /// The worktree that it has already, unless it was removed.
+    pub made: Option<Worktree>,
+}
+
+/// What was found when a sandbox had ended what was left of a conversation's last process.
+pub struct Settled {
+    /// The ids of the messages that Claude has.
+    pub ids: Ids,
+    /// Where the session works: its folder as it has to be written, and its worktree if it is to have one. `None` when it
+    /// wasn't asked for. With an error, nothing may start.
+    pub works_in: Option<Result<(PathBuf, Option<Worktree>), NotSettled>>,
+}
+
 pub const NO_TERMINAL: &str = "A session in a sandbox can't be opened in a terminal yet.";
 
 impl Site {
@@ -147,26 +166,27 @@ impl Site {
         claude.map_err(|e| NotStarted(Failure::Program, e))
     }
 
-    /// What has to be done before each start, in a sandbox: end what is left of the last process, and fetch the
-    /// transcript. When it fails, nothing may start. Gives the ids of the messages that Claude has, and the session's
-    /// folder as it has to be written. Takes time.
-    pub fn settle(&self, conversation: &str, folder: &Path) -> Result<(Ids, PathBuf), NotSettled> {
+    /// What has to be done before each start, in a sandbox: end what is left of the last process, fetch the transcript,
+    /// and for what `starts` see that it has a clone of its own, with a worktree for a delivery. When any of it fails,
+    /// nothing may start. Takes time.
+    pub fn settle(
+        &self,
+        conversation: &str,
+        starts: Option<Starts>,
+    ) -> Result<Settled, NotSettled> {
         let Some(s) = &self.sandbox else {
-            return Ok((Ids::default(), folder.into()));
+            return Ok(Settled {
+                ids: Ids::default(),
+                works_in: starts.map(|s| Ok((s.folder, None))),
+            });
         };
         let sandbox = s.sandbox.as_ref().map_err(|e| NotSettled::from(*e))?;
         let conversation = conversation.parse();
         let conversation = conversation.map_err(|_| NotSettled::from(DAMAGED))?;
         let settled = sandbox.settle(conversation, &s.copy);
         let ids = settled.map_err(|t| in_words(t, &sandbox.name))?;
-        // One that is written as in the sandbox isn't on this disk.
-        let here = !folder.to_string_lossy().starts_with('/');
-        let folder = if here {
-            as_on_disk(folder)
-        } else {
-            folder.into()
-        };
-        Ok((ids, folder))
+        let works_in = starts.map(|s| works_in(sandbox, &s));
+        Ok(Settled { ids, works_in })
     }
 
     /// Start a process. `tell` gets everything from it, on other threads.
@@ -255,31 +275,44 @@ impl Site {
         transcript_in(&projects, conversation).map(|t| Transcript(t, None))
     }
 
-    /// Whether a session can work in its worktree as it is. When it isn't known, it isn't, and `make_worktree` finds
+    /// Whether a session on this PC can work in its worktree as it is. When it isn't known, it isn't, and `make_worktree` finds
     /// out.
     pub fn has_worktree(&self, w: &Worktree) -> bool {
         w.is_whole().is_ok()
     }
 
-    /// Whether it is known that there is nothing left of a worktree to remove.
-    pub fn is_removed(&self, w: &Worktree) -> bool {
-        self.sandbox.is_some() || !w.path.is_dir()
+    /// Whether it is known that there is nothing left of this worktree to remove. What the record says is all that can be
+    /// known at once of one in a sandbox.
+    pub fn is_removed(&self, record: &Record, w: &Worktree) -> bool {
+        match &self.sandbox {
+            Some(_) => record.worktree_removed,
+            None => !w.path.is_dir(),
+        }
     }
 
     /// A worktree for a session that was asked to work in this folder of the person's, or the one with this name that
-    /// is there already. `None` when the folder isn't in a repository. Takes time.
+    /// is there already. `None` when the folder isn't in a repository. Only on this PC, since `settle` does it in a
+    /// sandbox. Takes time.
     pub fn make_worktree(&self, folder: &Path, name: &str) -> Result<Option<Worktree>, String> {
         if self.sandbox.is_some() {
-            // Until #173 makes one there, a delivery works in the sandbox's clone. Git on this PC mustn't touch it.
-            return Ok(None);
+            return Err("Git on this PC can't work in a sandbox.".into());
         }
         worktree::make(folder, name)
     }
 
-    /// Remove a worktree if its work is merged. True when it is gone. Takes time.
+    /// Remove a worktree if its work is merged. True when it is gone. One in a sandbox that has stopped stays until
+    /// another time. Takes time.
     pub fn remove_if_merged(&self, w: &Worktree) -> Result<bool, String> {
-        if self.sandbox.is_some() {
-            return Ok(false);
+        if let Some(s) = &self.sandbox {
+            let sandbox = s.sandbox.as_ref().map_err(|e| e.to_string())?;
+            let why = |t: Trouble| format!("{:?}", t.why);
+            let clone = sandbox.clone_with(&w.repo).map_err(why)?;
+            let name = w.path.file_name().unwrap_or_default().to_string_lossy();
+            // The sandbox may have been made anew, from another folder.
+            if Path::new(&path_in(&clone, &name)) != w.path {
+                return Err("It is in another clone.".into());
+            }
+            return sandbox.remove_worktree(&clone, &name).map_err(why);
         }
         worktree::remove_if_merged(w)
     }
@@ -334,8 +367,73 @@ impl InSandbox {
     }
 }
 
+/// Where a worktree with this name is in a sandbox. Worked out here and never taken from the sandbox.
+fn path_in(clone: &Cloned, name: &str) -> String {
+    format!("{}/.claude/worktrees/{name}", clone.root)
+}
+
+/// Where a session in this sandbox is to work.
+fn works_in(sandbox: &Sandbox, starts: &Starts) -> Result<(PathBuf, Option<Worktree>), NotSettled> {
+    let words = |t| in_words(t, &sandbox.name);
+    let gone = |folder: &Path| NotSettled {
+        failure: Failure::Folder,
+        ..NotSettled::from(&*format!("The folder {} is gone.", folder.display()))
+    };
+    // What the person has done with their folder since doesn't matter to a worktree that was made.
+    let made = starts.made.as_ref();
+    let folder = made.map_or(&starts.folder, |w| &w.repo);
+    if !folder.is_dir() {
+        return Err(gone(folder));
+    }
+    let clone = sandbox.clone_with(folder).map_err(words)?;
+    let inside = match made {
+        Some(w) => w.folder.strip_prefix(&w.path).ok().map(Into::into),
+        None => within(folder, &clone.repo),
+    };
+    let inside = inside.ok_or_else(|| NotSettled::from(DAMAGED))?;
+    let Some(name) = &starts.worktree else {
+        // The clone has the spelling that the person gave sbx, which can be another than the disk's.
+        let parts = clone.repo.components().chain(inside.components());
+        return Ok((parts.collect(), None));
+    };
+    let parts = inside.iter().map(|p| p.to_string_lossy());
+    let inside = parts.collect::<Vec<_>>().join("/");
+    let path = path_in(&clone, name);
+    let has_folder = sandbox.make_worktree(&clone, name, &inside);
+    let has_folder = has_folder.map_err(|t| {
+        let why = t.why;
+        let mut not = words(t);
+        if why != Why::NoClone {
+            not.failure = Failure::Worktree;
+        }
+        if why == Why::Half {
+            not.help = format!(
+                "The folder {path} in the sandbox {} is only half a worktree, since git was cut off while it made or \
+                 removed it. Copy what you want to keep from the folder and then delete it. You get into the sandbox \
+                 with: sbx exec -it {} bash. The next message makes a new one. Commits are kept, but changes that \
+                 weren't committed are only in the folder.",
+                sandbox.name, sandbox.name
+            );
+        }
+        not
+    })?;
+    // Claude Code goes by the folder, so a conversation can't go on in another.
+    if let Some(w) = made.filter(|_| !has_folder) {
+        return Err(gone(&w.folder));
+    }
+    let folder: PathBuf = match has_folder && !inside.is_empty() {
+        true => format!("{path}/{inside}").into(),
+        false => path.clone().into(),
+    };
+    let made = Worktree {
+        repo: clone.repo,
+        path: path.into(),
+        folder: folder.clone(),
+    };
+    Ok((folder, Some(made)))
+}
+
 /// Why nothing may start in a sandbox.
-#[derive(Default)]
 pub struct NotSettled {
     /// In the hub's own words, since its orchestrator hears it too.
     pub why: String,
@@ -345,13 +443,18 @@ pub struct NotSettled {
     pub said: String,
     /// Nothing is left of the last process all the same.
     pub is_gone: bool,
+    /// What it is counted as.
+    pub failure: Failure,
 }
 
 impl From<&str> for NotSettled {
     fn from(why: &str) -> Self {
         NotSettled {
             why: why.into(),
-            ..Self::default()
+            help: String::new(),
+            said: String::new(),
+            is_gone: false,
+            failure: Failure::Start,
         }
     }
 }
@@ -385,39 +488,56 @@ fn in_words(t: Trouble, name: &str) -> NotSettled {
             format!("Nothing could be run in the sandbox {name}."),
             "You can see how it is with: sbx ls. Then write to the session again.".into(),
         ),
+        Why::NoClone => (
+            format!("The sandbox {name} has no clone of its own of the session's repository."),
+            "Without one the session could work in your own files. A sandbox gets its clone when you make it, with: sbx \
+             create --clone. It has to be of the repository that the session works in. If you remove a sandbox to make \
+             it again, what is only in it is lost."
+                .into(),
+        ),
+        Why::Half => (
+            "Its worktree is only half there. Leave the folder alone, since there may be work in it that isn't \
+             committed. The person has been told what to do."
+                .into(),
+            String::new(),
+        ),
+        Why::NoServer => (
+            format!(
+                "The clone in the sandbox {name} has no server to get the newest commit of the default branch from."
+            ),
+            format!(
+                "It goes by the clone's remote origin. sbx sets it each time the sandbox starts, from the origin of your \
+                 own checkout, if that is a web or SSH address. Set it there, stop the sandbox with: sbx stop {name}, \
+                 and then write to the session again. That also ends other sessions in the sandbox."
+            ),
+        ),
+        Why::ServerSilent => (
+            format!(
+                "Git in the sandbox {name} could not get the newest commit of the default branch from the server."
+            ),
+            format!(
+                "The sandbox needs to reach the server, and its own sign-in there. You can see what it may reach with: \
+                 sbx policy ls {name}, and which sign-ins are stored with: sbx secret ls. Then write to the session \
+                 again."
+            ),
+        ),
+        Why::Git => (
+            format!("Git in the sandbox {name} could not make a worktree."),
+            String::new(),
+        ),
     };
     NotSettled {
         why,
         help,
         said: t.said,
         is_gone: matches!(t.why, Why::Missing | Why::TooLarge),
+        failure: Failure::Start,
     }
-}
-
-/// A folder with large and small letters as they are on the disk. Windows finds it in any case, and a sandbox doesn't.
-/// Takes time.
-fn as_on_disk(folder: &Path) -> PathBuf {
-    let mut found = PathBuf::new();
-    for part in folder.components() {
-        let std::path::Component::Normal(name) = part else {
-            found.push(part);
-            continue;
-        };
-        let all = std::fs::read_dir(&found).into_iter().flatten().flatten();
-        let all: Vec<_> = all.map(|e| e.file_name()).collect();
-        let same = |n: &&OsString| {
-            n.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase()
-        };
-        let exact = all.iter().any(|n| n == name);
-        let real = all.iter().find(same).filter(|_| !exact);
-        found.push(real.map_or(name, |n| n.as_os_str()));
-    }
-    found
 }
 
 /// How a folder on this PC is written in a sandbox's clone, which has the same path. One that is written so already
 /// stays. `None` for one on the network.
-fn in_sandbox(folder: &Path) -> Option<String> {
+pub(crate) fn in_sandbox(folder: &Path) -> Option<String> {
     let folder = folder.to_str()?;
     let folder = folder.replace('\\', "/");
     let folder = folder.strip_prefix("//?/").unwrap_or(&folder);
@@ -500,9 +620,64 @@ pub fn is_inside(folder: &Path, outer: &Path) -> bool {
     }
 }
 
+/// Where this folder is in the repository that has its top here, or in another worktree of it. `None` when it is in
+/// another repository, such as one inside this one, or when that isn't known. Spelled as on the disk, since a sandbox
+/// tells large letters from small.
+pub(crate) fn within(folder: &Path, repo: &Path) -> Option<PathBuf> {
+    let (folder, repo) = (folder.canonicalize().ok()?, repo.canonicalize().ok()?);
+    let mut top = None;
+    for f in folder.ancestors() {
+        if f.join(".git").try_exists().ok()? {
+            top = Some(f);
+            break;
+        }
+    }
+    let top = top?;
+    if top != repo {
+        // A submodule's leads to another place in `.git`.
+        let link = std::fs::read_to_string(top.join(".git")).ok()?;
+        let its = top.join(link.strip_prefix("gitdir:")?.trim());
+        let its = its.canonicalize().ok()?;
+        if its.parent()? != repo.join(".git").join("worktrees") {
+            return None;
+        }
+    }
+    folder.strip_prefix(top).ok().map(Into::into)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_belongs_to_the_nearest_repository() {
+        let all = std::env::temp_dir().join(format!("within-{}", uuid::Uuid::new_v4()));
+        let repo = all.join("Repo");
+        let make = |f: &str| std::fs::create_dir_all(repo.join(f)).unwrap();
+        let link = |f: &str, to: &str| {
+            make(f);
+            let to = repo.join(".git").join(to);
+            std::fs::create_dir_all(&to).unwrap();
+            let text = format!("gitdir: {}\n", to.display());
+            std::fs::write(repo.join(f).join(".git"), text).unwrap();
+        };
+        make(".git");
+        make("Sub/deep");
+        make("vendor/inner/.git");
+        link("module", "modules/module");
+        link(".claude/worktrees/x", "worktrees/x");
+        make(".claude/worktrees/x/Sub");
+        let is = |f: &str| within(&repo.join(f), &repo);
+        assert_eq!(is(""), Some("".into()));
+        assert_eq!(is("Sub/deep"), Some(Path::new("Sub").join("deep")));
+        assert_eq!(is(".claude/worktrees/x/Sub"), Some("Sub".into()));
+        for other in ["vendor/inner", "module", "gone", ".."] {
+            assert_eq!(is(other), None, "{other}");
+        }
+        #[cfg(windows)]
+        assert_eq!(is("SUB"), Some("Sub".into()));
+        std::fs::remove_dir_all(all).unwrap();
+    }
 
     #[test]
     fn a_folder_has_the_same_path_in_a_clone() {
@@ -516,19 +691,5 @@ mod tests {
         ] {
             assert_eq!(in_sandbox(Path::new(here)).as_deref(), there, "{here}");
         }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_folder_is_spelled_as_it_is_on_the_disk() {
-        let name = format!("Min Mapp {}", uuid::Uuid::new_v4());
-        let folder = std::env::temp_dir().join(&name);
-        std::fs::create_dir_all(folder.join("Repo")).unwrap();
-        // Some part above may have a short name such as RUNNER~1, which stays.
-        let other = std::env::temp_dir().join(name.to_lowercase());
-        let there = as_on_disk(&other.join("REPO").join("not there"));
-        assert!(there.ends_with(Path::new(&name).join("Repo").join("not there")));
-        assert_eq!(as_on_disk(Path::new("/c/X")), Path::new("/c/X"));
-        std::fs::remove_dir_all(folder).unwrap();
     }
 }

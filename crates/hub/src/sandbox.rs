@@ -6,20 +6,24 @@
 use crate::command::output_of;
 use crate::job::Job;
 use crate::launch::{hide_console, without_key};
+use crate::place::{in_sandbox, is_inside, within};
 use crate::process::{Ids, Inside, LONGEST, read_tail};
 use base64::prelude::*;
 use hub_core::claude::ids_given;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const START: &str = include_str!("inside/start.sh");
 const END: &str = include_str!("inside/end.sh");
+const WORKTREE: &str = include_str!("inside/worktree.sh");
 
 /// How long each step gets: to end what is left and give the transcript, to get ready, and for Claude Code to get going.
 /// Ending what is left can take 36 seconds, and a sandbox that has stopped is started first. In the trial that took 3
@@ -29,6 +33,11 @@ pub const PATIENCE: Duration = Duration::from_secs(90);
 const TIME_TO_LIST: Duration = Duration::from_secs(10);
 /// The largest transcript that is taken from a sandbox, in bytes, so that one can't fill the disk.
 const LARGEST: u64 = 512 * 1024 * 1024;
+/// Where sbx mounts the person's checkout for a sandbox that has a clone of it.
+const SOURCE: &str = "/run/sandbox/source";
+/// Git gets this many times the patience. It may wait for another and then for a server, which has limits of its own in
+/// `inside/worktree.sh`.
+const FOR_GIT: u32 = 3;
 /// How sbx ends when it couldn't run the command.
 const NOT_RUN: i32 = 125;
 
@@ -63,6 +72,35 @@ pub enum Why {
     TooLarge,
     /// sbx couldn't run anything in it.
     NotRun,
+    /// It hasn't a clone of its own of the folder's repository, or that isn't known. A session could then work in the
+    /// person's checkout.
+    NoClone,
+    /// Git was cut off while it made or removed the worktree, and there may be work in it.
+    Half,
+    /// The clone has no server but the person's checkout, if any.
+    NoServer,
+    /// Git there couldn't ask the server.
+    ServerSilent,
+    /// Git there failed in another way.
+    Git,
+}
+
+/// A sandbox's own clone of a repository of the person's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cloned {
+    /// The person's checkout, on this PC.
+    pub repo: PathBuf,
+    /// Where the clone is in the sandbox.
+    pub root: String,
+}
+
+/// What a sandbox answered about a worktree.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AboutWorktree {
+    /// It is there and whole. Whether it has the folder that was asked for.
+    Made(bool),
+    Gone,
+    Kept,
 }
 
 fn trouble(why: Why, said: impl ToString) -> Trouble {
@@ -129,37 +167,12 @@ impl Sandbox {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(trouble(Why::NotFetched, e)),
             _ => {}
         }
-        let mut c = self.exec(&[], END, "hub-end", conversation);
-        c.stdin(Stdio::null());
-        let mut child = c.spawn().map_err(|e| trouble(Why::NotRun, e))?;
-        // It goes with the hub.
-        let job = Job::around_one(&child);
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let (errors, all_read) = read_tail(child.stderr.take().expect("stderr is piped"));
-        let (tx, answer) = channel();
+        let c = self.exec(&[], END, "hub-end", conversation);
         let part = to.with_extension("part");
         let into = part.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(take_answer(BufReader::new(stdout), &into));
-        });
-        let answer = answer.recv_timeout(self.patience);
-        // The answer is whole by itself, so it doesn't matter how sbx ends after it, or whether it does.
-        let code = end(&mut child, job);
-        let _ = all_read.recv_timeout(Duration::from_millis(500));
-        let said = String::from_utf8_lossy(&errors.lock().unwrap()).into_owned();
-        let answer = answer.map_err(|_| trouble(Why::Silent, &said))?;
-        let settled = match answer {
-            Ok(Some(s)) => s,
-            Ok(None) if code == Some(NOT_RUN) => {
-                let missing = self.status().is_ok_and(|s| s.is_none());
-                return Err(trouble(
-                    if missing { Why::Missing } else { Why::NotRun },
-                    said,
-                ));
-            }
-            Ok(None) => return Err(trouble(Why::NotFetched, said)),
-            Err(why) => return Err(trouble(why, said)),
-        };
+        let (settled, _) = self.hear(c, self.patience, Why::NotFetched, move |from| {
+            take_answer(from, &into)
+        })?;
         if settled == Settled::NoTranscript {
             return Ok(Ids::default());
         }
@@ -168,25 +181,113 @@ impl Sandbox {
         ids_given(to).map(Ids::new).map_err(not)
     }
 
+    /// Run this there, and give what `read` makes of its answer, with what was written besides. `None` from `read` is no
+    /// answer, which is `unclear` unless sbx couldn't run it. Takes time.
+    fn hear<T: Send + 'static>(
+        &self,
+        mut c: Command,
+        patience: Duration,
+        unclear: Why,
+        read: impl FnOnce(BufReader<ChildStdout>) -> Result<Option<T>, Why> + Send + 'static,
+    ) -> Result<(T, String), Trouble> {
+        c.stdin(Stdio::null());
+        let mut child = c.spawn().map_err(|e| trouble(Why::NotRun, e))?;
+        // It goes with the hub.
+        let job = Job::around_one(&child);
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let (errors, all_read) = read_tail(child.stderr.take().expect("stderr is piped"));
+        let (tx, answer) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(read(BufReader::new(stdout)));
+        });
+        let answer = answer.recv_timeout(patience);
+        // The answer is whole by itself, so it doesn't matter how sbx ends after it, or whether it does.
+        let code = end(&mut child, job);
+        let _ = all_read.recv_timeout(Duration::from_millis(500));
+        let said = String::from_utf8_lossy(&errors.lock().unwrap()).into_owned();
+        match answer.map_err(|_| trouble(Why::Silent, &said))? {
+            Ok(Some(answer)) => Ok((answer, said)),
+            Ok(None) if code == Some(NOT_RUN) => {
+                let missing = self.listed().is_ok_and(|s| s.is_none());
+                let why = if missing { Why::Missing } else { Why::NotRun };
+                Err(trouble(why, said))
+            }
+            Ok(None) => Err(trouble(unclear, said)),
+            Err(why) => Err(trouble(why, said)),
+        }
+    }
+
+    /// The sandbox's own clone of the repository that this folder on this PC is in. An error when it has none, or when
+    /// that isn't known. sbx on this PC says what is mounted, so nothing in the sandbox can answer for it. Starts
+    /// nothing. Takes time.
+    pub fn clone_with(&self, folder: &Path) -> Result<Cloned, Trouble> {
+        let listed = self.listed()?.ok_or(trouble(Why::Missing, ""))?;
+        clone_in(&listed["mounts"], folder).ok_or(trouble(Why::NoClone, ""))
+    }
+
+    /// Make a worktree with this name in the clone, on the newest commit of the server's default branch, or find the
+    /// whole one that is there. `folder` is where in it the session works. False when it has no such folder. Takes time.
+    pub fn make_worktree(&self, of: &Cloned, name: &str, folder: &str) -> Result<bool, Trouble> {
+        match self.about_worktree("make", of, name, folder)? {
+            (AboutWorktree::Made(has), _) => Ok(has),
+            (_, said) => Err(trouble(Why::Git, said)),
+        }
+    }
+
+    /// Remove a worktree from the clone if all that it has is in the server's default branch. True when it is gone. A
+    /// sandbox that has stopped isn't started for it, and then it isn't. Takes time.
+    pub fn remove_worktree(&self, of: &Cloned, name: &str) -> Result<bool, Trouble> {
+        if self.has_stopped()? {
+            return Ok(false);
+        }
+        match self.about_worktree("remove", of, name, "")? {
+            (AboutWorktree::Gone, _) => Ok(true),
+            (AboutWorktree::Kept, _) => Ok(false),
+            (_, said) => Err(trouble(Why::Git, said)),
+        }
+    }
+
+    fn about_worktree(
+        &self,
+        what: &str,
+        of: &Cloned,
+        name: &str,
+        folder: &str,
+    ) -> Result<(AboutWorktree, String), Trouble> {
+        // The script lets one in at a time too, but gives up after a while.
+        let turn = turn_in(&self.name);
+        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = self.run(&[], WORKTREE, "hub-worktree");
+        c.args([what, &of.root, name, folder]);
+        self.hear(c, self.patience * FOR_GIT, Why::Git, about_worktree_in)
+    }
+
     fn has_stopped(&self) -> Result<bool, Trouble> {
-        Ok(self.status()?.ok_or(trouble(Why::Missing, ""))? == "stopped")
+        let listed = self.listed()?.ok_or(trouble(Why::Missing, ""))?;
+        Ok(listed["status"] == "stopped")
     }
 
     /// What sbx says of it, or `None` when there is no such sandbox. Starts nothing.
-    fn status(&self) -> Result<Option<String>, Trouble> {
+    fn listed(&self) -> Result<Option<Value>, Trouble> {
         let mut c = Command::new(&self.sbx);
         c.args(["ls", "--json"]);
         without_key(&mut c);
         let all = output_of(c, "sbx ls", TIME_TO_LIST).map_err(|e| trouble(Why::NotRun, e))?;
-        status_in(&all, &self.name).map_err(|e| trouble(Why::NotRun, e))
+        listed_in(&all, &self.name).map_err(|e| trouble(Why::NotRun, e))
     }
 
     /// Run a script there, for this conversation.
     fn exec(&self, flags: &[&str], script: &str, called: &str, conversation: Uuid) -> Command {
+        let mut c = self.run(flags, script, called);
+        c.arg(conversation.to_string());
+        c
+    }
+
+    /// Run a script there. Its arguments are added to this.
+    fn run(&self, flags: &[&str], script: &str, called: &str) -> Command {
         let mut c = Command::new(&self.sbx);
         c.arg("exec").args(flags).arg(&self.name);
-        c.args(["sh", "-c", script, called])
-            .arg(conversation.to_string());
+        c.args(["sh", "-c", script, called]);
         c.stdout(Stdio::piped()).stderr(Stdio::piped());
         without_key(&mut c);
         hide_console(&mut c);
@@ -210,6 +311,72 @@ fn end(child: &mut Child, job: io::Result<Job>) -> Option<i32> {
         let _ = child.wait();
     }
     status?.code()
+}
+
+/// To hold while git works in this sandbox.
+fn turn_in(name: &str) -> Arc<Mutex<()>> {
+    static ALL: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    all.entry(name.into()).or_default().clone()
+}
+
+/// From what sbx says is mounted in a sandbox: `<folder on this PC>:<folder in the sandbox>`, and `:ro` when it can only
+/// be read there. `None` unless it is certain that the folder is in a repository that the sandbox has a clone of, and
+/// that nothing there can write in the person's checkout.
+fn clone_in(mounts: &Value, folder: &Path) -> Option<Cloned> {
+    let read = |m: &Value| {
+        let m = m.as_str()?;
+        let (m, only_read) = m.strip_suffix(":ro").map_or((m, false), |m| (m, true));
+        let (here, there) = m.rsplit_once(":/")?;
+        // Something after it that isn't known would hide what it is.
+        if there.contains(':') {
+            return None;
+        }
+        let there = format!("/{}", there.trim_end_matches('/'));
+        Some((PathBuf::from(here), there, only_read))
+    };
+    let all: Option<Vec<_>> = mounts.as_array()?.iter().map(read).collect();
+    let all = all?;
+    let mut sources = all.iter().filter(|(_, there, _)| there == SOURCE);
+    let (repo, _, only_read) = sources.next()?;
+    if !only_read || sources.next().is_some() || within(folder, repo).is_none() {
+        return None;
+    }
+    let root = in_sandbox(repo)?;
+    let holds = |outer: &str, inner: &str| {
+        let rest = inner.strip_prefix(outer.trim_end_matches('/'));
+        rest.is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    };
+    let is_apart = |(here, there, only_read): &(PathBuf, String, bool)| {
+        let over_it = holds(there, &root) || holds(&root, there);
+        // One that isn't on this PC now could be anything.
+        let of_it = is_inside(here, repo) || is_inside(repo, here) || !here.exists();
+        !over_it && (*only_read || !of_it)
+    };
+    let others = all.iter().filter(|(_, there, _)| there != SOURCE);
+    others.into_iter().all(is_apart).then(|| Cloned {
+        repo: repo.clone(),
+        root,
+    })
+}
+
+/// Read the line that `inside/worktree.sh` writes. `None` when it isn't an answer.
+fn about_worktree_in(from: impl BufRead) -> Result<Option<AboutWorktree>, Why> {
+    let mut line = vec![];
+    let _ = from.take(100).read_until(b'\n', &mut line);
+    Err(match &line[..] {
+        b"hub made folder\n" => return Ok(Some(AboutWorktree::Made(true))),
+        b"hub made top\n" => return Ok(Some(AboutWorktree::Made(false))),
+        b"hub gone\n" => return Ok(Some(AboutWorktree::Gone)),
+        b"hub kept\n" => return Ok(Some(AboutWorktree::Kept)),
+        b"hub no-clone\n" => Why::NoClone,
+        b"hub half\n" => Why::Half,
+        b"hub no-server\n" => Why::NoServer,
+        b"hub not-fetched\n" => Why::ServerSilent,
+        b"hub busy\n" => Why::Silent,
+        b"hub failed\n" => Why::Git,
+        _ => return Ok(None),
+    })
 }
 
 /// Read what `inside/end.sh` writes, with the transcript to this file. `None` when it isn't an answer.
@@ -263,15 +430,14 @@ fn take_answer(mut from: impl BufRead, to: &Path) -> Result<Option<Settled>, Why
 }
 
 /// From what `sbx ls --json` writes: a list, or an object with one in it.
-fn status_in(all: &str, name: &str) -> Result<Option<String>, String> {
+fn listed_in(all: &str, name: &str) -> Result<Option<Value>, String> {
     let all: Value = serde_json::from_str(all).map_err(|_| "sbx ls gave no JSON")?;
     let list = match &all {
         Value::Object(o) => o.values().find_map(Value::as_array),
         v => v.as_array(),
     };
     let list = list.ok_or("sbx ls gave no list")?;
-    let it = list.iter().find(|s| s["name"] == name);
-    Ok(it.map(|s| s["status"].as_str().unwrap_or("").into()))
+    Ok(list.iter().find(|s| s["name"] == name).cloned())
 }
 
 #[cfg(test)]
@@ -312,11 +478,84 @@ mod tests {
     fn a_sandbox_is_found_by_its_whole_name() {
         let list = r#"[{"name":"one-two","status":"running"},{"name":"one","status":"stopped"}]"#;
         for all in [list, &format!("{{\"sandboxes\":{list}}}")] {
-            assert_eq!(status_in(all, "one"), Ok(Some("stopped".into())));
-            assert_eq!(status_in(all, "two"), Ok(None));
+            let one = listed_in(all, "one").unwrap().unwrap();
+            assert_eq!(one["status"], "stopped");
+            assert_eq!(listed_in(all, "two"), Ok(None));
         }
-        assert!(status_in("No sandboxes", "one").is_err());
-        assert!(status_in("{}", "one").is_err());
+        assert!(listed_in("No sandboxes", "one").is_err());
+        assert!(listed_in("{}", "one").is_err());
+    }
+
+    #[test]
+    fn only_a_clone_that_is_apart_from_the_checkout_counts() {
+        let all = std::env::temp_dir().join(format!("mounts-{}", Uuid::new_v4()));
+        let (repo, other) = (all.join("repo"), all.join("other"));
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let root = in_sandbox(&repo).unwrap();
+        let is = |here: &Path, there: &str| format!("{}:{there}", here.display());
+        let source = is(&repo, "/run/sandbox/source:ro");
+        let found = |mounts: &[&String], folder: &Path| {
+            let found = clone_in(&serde_json::json!(mounts), folder);
+            assert!(
+                found
+                    .as_ref()
+                    .is_none_or(|c| c.root == root && c.repo == repo)
+            );
+            found.is_some()
+        };
+        let sub = repo.join("sub");
+        assert!(found(&[&source], &repo) && found(&[&source], &sub));
+        let more = is(&other, "/data");
+        let docs = is(&sub, "/docs:ro");
+        assert!(found(&[&source, &more, &docs], &sub));
+        // Another repository's, or a folder that is gone.
+        assert!(!found(&[&source], &other) && !found(&[&source], &repo.join("gone")));
+        for bad in [
+            // Nothing but the person's folder.
+            vec![is(&repo, &root)],
+            // It can be written to.
+            vec![is(&repo, "/run/sandbox/source")],
+            vec![source.clone(), is(&repo, "/mine")],
+            vec![source.clone(), is(&sub, "/mine")],
+            vec![source.clone(), is(&all, "/mine")],
+            // Something lies over the clone.
+            vec![source.clone(), is(&other, &root)],
+            vec![source.clone(), is(&other, &format!("{root}/sub:ro"))],
+            vec![source.clone(), is(&other, "/")],
+            // What isn't understood.
+            vec![source.clone(), "x".into()],
+            vec![source.clone(), is(&other, &format!("{root}:rw"))],
+            vec![source.clone(), is(&all.join("gone"), "/data")],
+            vec![source.clone(), source.clone()],
+            vec![],
+        ] {
+            assert!(!found(&bad.iter().collect::<Vec<_>>(), &repo), "{bad:?}");
+        }
+        for bad in [Value::Null, "x".into(), serde_json::json!([source, 1])] {
+            assert_eq!(clone_in(&bad, &repo), None, "{bad}");
+        }
+        std::fs::remove_dir_all(all).unwrap();
+    }
+
+    #[test]
+    fn only_a_whole_answer_about_a_worktree_counts() {
+        let take = |from: &str| about_worktree_in(from.as_bytes());
+        assert_eq!(take("hub gone\n"), Ok(Some(AboutWorktree::Gone)));
+        assert_eq!(take("hub kept\nmore"), Ok(Some(AboutWorktree::Kept)));
+        assert_eq!(take("hub made top\n"), Ok(Some(AboutWorktree::Made(false))));
+        assert_eq!(take("hub half\n"), Err(Why::Half));
+        for no_answer in [
+            "",
+            "hub gone",
+            "hub",
+            "gone\n",
+            "\nhub gone\n",
+            "hub gone \n",
+        ] {
+            assert_eq!(take(no_answer), Ok(None), "{no_answer:?}");
+        }
     }
 
     #[test]

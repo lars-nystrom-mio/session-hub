@@ -7,7 +7,8 @@ use crate::figures::note_hindrance;
 use crate::known::{Known, Telling};
 use crate::log::Log;
 use crate::place::{
-    NO_TERMINAL, NotSettled, NotStarted, Place, Ready, Site, Transcript, are_there, is_inside,
+    NO_TERMINAL, NotSettled, NotStarted, Place, Ready, Settled, Site, Starts, Transcript,
+    are_there, is_inside,
 };
 use crate::process::{Ids, Output, Process};
 use crate::pulls::{Asker, pause};
@@ -161,7 +162,7 @@ enum Message {
     /// A worktree for this session is ready. `None` when its folder isn't in a repository.
     Made(String, Answer<Option<Worktree>>),
     /// Whether this session can start with this conversation in its sandbox.
-    Settled(String, String, Result<(Ids, PathBuf), NotSettled>),
+    Settled(String, String, Result<Settled, NotSettled>),
     /// Whether this session's worktree was removed.
     Removed(String, Answer<bool>),
     /// The orchestrator with this id is in a file, or could not be put in this one.
@@ -718,19 +719,22 @@ impl Inner {
         r.busy = true;
         let id = r.record.session.id.clone();
         let conversation = r.record.conversation().to_string();
-        let folder = r.record.session.folder.clone();
+        let session = &r.record.session;
+        let is_delivery = session.role == Role::Delivery;
+        let worktree = is_delivery.then(|| name_for(&session.name, &session.id));
+        // Nothing is started for a `/clear`. If a message comes meanwhile, it is asked again.
+        let starts = (!r.clears).then(|| Starts {
+            folder: self.original_folder(at),
+            worktree,
+            made: self.sessions[at].record.made().cloned(),
+        });
         std::thread::spawn(move || {
-            let settled = site.settle(&conversation, &folder);
+            let settled = site.settle(&conversation, starts);
             let _ = queue.send(Message::Settled(id, conversation, settled));
         });
     }
 
-    fn settled(
-        &mut self,
-        at: usize,
-        conversation: &str,
-        settled: Result<(Ids, PathBuf), NotSettled>,
-    ) {
+    fn settled(&mut self, at: usize, conversation: &str, settled: Result<Settled, NotSettled>) {
         let r = &mut self.sessions[at];
         r.busy = false;
         r.copied = None;
@@ -740,11 +744,25 @@ impl Inner {
             return;
         }
         match settled {
-            Ok((ids, folder)) => {
-                r.record.session.folder = folder;
+            Ok(Settled { ids, works_in }) => {
                 r.copied = Some((conversation.into(), ids));
-                // It starts next. One that was stopped meanwhile asks again when it is to start.
-                r.settled = queued;
+                match works_in {
+                    Some(Ok((folder, worktree))) => {
+                        r.record.session.folder = folder;
+                        let is_new = worktree.is_some()
+                            && (r.record.worktree != worktree || r.record.worktree_removed);
+                        r.record.worktree = worktree;
+                        r.record.worktree_removed = false;
+                        // It starts next. One that was stopped meanwhile asks again when it is to start.
+                        r.settled = queued;
+                        if is_new {
+                            self.note(at, "has a worktree");
+                            self.changed(at);
+                        }
+                    }
+                    Some(Err(not)) => self.not_settled(at, not, queued, clears),
+                    None => {}
+                }
                 if clears && queued {
                     let why = "Something was said to it before that, so the conversation goes on.";
                     self.add(at, vec![Item::new(Kind::Error, NOT_CLEARED, why)]);
@@ -759,24 +777,25 @@ impl Inner {
                     self.add(at, vec![Item::new(Kind::Error, NOT_CLEARED, e)]);
                 }
             }
-            Err(NotSettled {
-                why, help, said, ..
-            }) => {
-                self.note(at, "can't start in its sandbox");
-                if !queued && !clears {
-                    return;
-                }
-                let help = Some(help).filter(|h| !h.is_empty());
-                let help = help.map(|h| Item::new(Kind::Note, HELP, h));
-                self.add(at, from_sandbox(&said).into_iter().chain(help).collect());
-                if clears {
-                    self.add(at, vec![Item::new(Kind::Error, NOT_CLEARED, &why)]);
-                }
-                if queued {
-                    self.had_an_error(at, Failure::Start);
-                    self.could_not_start(at, &why);
-                }
-            }
+            Err(not) => self.not_settled(at, not, queued, clears),
+        }
+    }
+
+    fn not_settled(&mut self, at: usize, not: NotSettled, queued: bool, clears: bool) {
+        self.note(at, "can't start in its sandbox");
+        if !queued && !clears {
+            return;
+        }
+        let help = Some(not.help).filter(|h| !h.is_empty());
+        let help = help.map(|h| Item::new(Kind::Note, HELP, h));
+        let said = from_sandbox(&not.said).into_iter();
+        self.add(at, said.chain(help).collect());
+        if clears {
+            self.add(at, vec![Item::new(Kind::Error, NOT_CLEARED, &not.why)]);
+        }
+        if queued {
+            self.had_an_error(at, not.failure);
+            self.could_not_start(at, &not.why);
         }
     }
 
@@ -812,6 +831,8 @@ impl Inner {
         let made = r.record.worktree.as_ref();
         r.record.session.role == Role::Delivery
             && !r.plain
+            // There it is seen to before each start: see `settle`.
+            && !r.record.runs_in.is_sandbox()
             && made.is_none_or(|w| !self.site(at).has_worktree(w))
     }
 
@@ -844,13 +865,17 @@ impl Inner {
     }
 
     /// Remove the worktrees of deliveries that are done, if their work is merged. One that isn't merged yet is tried
-    /// again the next time a delivery ends.
+    /// again the next time a delivery ends. In a sandbox it also takes a pull request that is merged, as this PC heard it.
     fn tidy(&mut self) {
         for at in 0..self.sessions.len() {
             let site = self.site(at);
             let r = &mut self.sessions[at];
             let made = r.record.worktree.as_ref().filter(|_| r.is_done());
-            let Some(w) = made.filter(|w| !site.is_removed(w)).cloned() else {
+            let made = made.filter(|w| !site.is_removed(&r.record, w));
+            let pull = r.record.session.pull.as_ref();
+            let merged = pull.is_some_and(|p| p.state == Some(PullState::Merged));
+            let may = merged || !r.record.runs_in.is_sandbox();
+            let Some(w) = made.filter(|_| may).cloned() else {
                 continue;
             };
             r.busy = true;
@@ -935,7 +960,12 @@ impl Inner {
                 if let Ok(at) = self.find(&id) {
                     self.sessions[at].busy = false;
                     match removed {
-                        Ok(true) => self.note(at, "is merged, so its worktree is removed"),
+                        Ok(true) => {
+                            let r = &mut self.sessions[at].record;
+                            r.worktree_removed = r.runs_in.is_sandbox();
+                            self.save(at);
+                            self.note(at, "is merged, so its worktree is removed");
+                        }
                         Ok(false) => {}
                         // What git says can have the person's own words in it.
                         Err(_) => self.note(at, "has a worktree that could not be removed"),
@@ -1624,6 +1654,7 @@ impl Inner {
             },
             runs_in,
             worktree: None,
+            worktree_removed: false,
             brief: new.brief,
             passed: Said::default(),
             owes: false,

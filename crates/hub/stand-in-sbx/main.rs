@@ -1,5 +1,5 @@
-//! A stand-in for `sbx`, so that the hub can be tested without Docker. It does what `inside/start.sh` and `inside/end.sh`
-//! do in a sandbox, since those need Linux. They have tests of their own, in `tests/inside.sh`.
+//! A stand-in for `sbx`, so that the hub can be tested without Docker. It does what the scripts in `src/inside` do in a
+//! sandbox, since those need Linux. They have tests of their own, in `tests/inside.sh` and `tests/inside-worktree.sh`.
 //!
 //! `sbx-stand-in` in the folder for temporary files has one folder for each sandbox. In a sandbox's folder:
 //!
@@ -7,8 +7,10 @@
 //! | --- | --- |
 //! | `claude` | Claude Code's folder there, for the other stand-in |
 //! | `locks/<conversation>` | the pid of the Claude Code that has the conversation. It goes on when this process is killed |
+//! | `mounts` | what sbx says is mounted there, a line for each. The first is the person's checkout |
+//! | `clone` | the sandbox's clone of it, if the test has made one |
 //! | `stopped` | the sandbox has stopped. `exec` starts it, and takes the file away |
-//! | `calls` | a line for each `exec` that did something: `start`, `busy`, or what `end` answered |
+//! | `calls` | a line for each `exec` that did something: `start`, `busy`, or what the others answered |
 //! | `does` | has one of the words below |
 //!
 //! | Word | What goes wrong |
@@ -21,11 +23,15 @@
 //! | `cut` | the transcript is cut off on its way |
 //! | `no-answer` | the end script fails without an answer |
 //! | `no-claude` | Claude Code isn't there |
+//! | `offline` | the server can't be reached |
+//! | `no-server` | the clone has none |
+//! | `git-fails` | git fails in another way |
 //! | `not-run` | sbx can't run anything |
 //!
 //! Real sbx hangs when what it runs ends with input on its way. This one ends with code 99 when something was written to
 //! it before it said that it was ready.
 use base64::prelude::*;
+use hub::worktree::{Worktree, make, remove_if_merged};
 use hub_core::claude::transcript_in;
 use serde_json::json;
 use std::io::{BufRead, Read, Write};
@@ -48,7 +54,9 @@ fn main() {
                 } else {
                     "running"
                 };
-                json!({"name":d.file_name().to_string_lossy(),"status":status})
+                let mounts = std::fs::read_to_string(d.path().join("mounts")).unwrap_or_default();
+                let mounts: Vec<&str> = mounts.lines().collect();
+                json!({"name":d.file_name().to_string_lossy(),"status":status,"mounts":mounts})
             });
         println!("{}", json!(list.collect::<Vec<_>>()));
         return;
@@ -80,11 +88,19 @@ fn main() {
     let script = rest.next().expect("a script");
     let called = rest.next().expect("what it is called");
     assert!(script.contains(called), "the script is another");
+    if called == "hub-worktree" {
+        return worktree(&inside, does, &rest.collect::<Vec<_>>());
+    }
     let conversation = rest.next().expect("a conversation");
     std::fs::create_dir_all(inside.join("locks")).unwrap();
     match called {
         "hub-start" => {
-            assert!(input && folder.is_some());
+            assert!(input);
+            let folder = folder.expect("a folder to work in");
+            if let Some((_, there)) = folder.split_once("/.claude/worktrees/") {
+                let there = inside.join("clone/.claude/worktrees").join(there);
+                assert!(there.is_dir(), "{folder} isn't there");
+            }
             start(&inside, does, conversation, &rest.collect::<Vec<_>>());
         }
         "hub-end" => end(&inside, does, conversation),
@@ -178,6 +194,47 @@ fn start(inside: &Path, does: &str, conversation: &str, command: &[&str]) {
     out(&format!("\n{{\"type\":\"hub_ended\",\"code\":{code}}}"));
     let _ = input_closed.recv();
     leave(code);
+}
+
+/// The rules are the same as on this PC, so what follows them there does it here too.
+fn worktree(inside: &Path, does: &str, args: &[&str]) {
+    let (what, root, name) = (args[0], args[1], args[2]);
+    let clone = inside.join("clone");
+    let path = clone.join(".claude").join("worktrees").join(name);
+    let w = Worktree {
+        repo: clone.clone(),
+        folder: path.clone(),
+        path,
+    };
+    let words = |e: String| {
+        eprintln!("{e}");
+        let half = w.path.is_dir() && w.is_whole().is_err();
+        if half { "half" } else { "failed" }
+    };
+    assert!(root.starts_with('/'), "{root} isn't in a sandbox");
+    let answer = match (does, what) {
+        ("offline", _) => {
+            eprintln!("fatal: unable to access the server");
+            "not-fetched"
+        }
+        ("no-server", _) => "no-server",
+        ("git-fails", _) => words("fatal: it went wrong".into()),
+        _ if !clone.is_dir() => "no-clone",
+        (_, "make") => match make(&clone, name) {
+            Ok(Some(_)) if w.path.join(args[3]).is_dir() => "made folder",
+            Ok(Some(_)) => "made top",
+            Ok(None) => "no-clone",
+            Err(e) => words(e),
+        },
+        (_, "remove") => match remove_if_merged(&w) {
+            Ok(true) => "gone",
+            Ok(false) => "kept",
+            Err(e) => words(e),
+        },
+        _ => panic!("{what} isn't known here"),
+    };
+    called(inside, answer);
+    out(&format!("hub {answer}"));
 }
 
 fn end(inside: &Path, does: &str, conversation: &str) {

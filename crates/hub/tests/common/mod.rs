@@ -1,6 +1,6 @@
 // Each file of tests has a copy of this, and needs only some of it.
 #![allow(dead_code)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -41,6 +41,17 @@ impl Made {
         let folder = std::env::temp_dir().join("sbx-stand-in").join(&name);
         std::fs::create_dir_all(&folder).unwrap();
         Made { name, folder }
+    }
+
+    /// As if it was made with a clone of this checkout of the person's. There is none until the test makes it, in the
+    /// folder `clone`.
+    pub fn has_clone_of(&self, repo: &Path) {
+        self.mounts(&[&format!("{}:/run/sandbox/source:ro", repo.display())]);
+    }
+
+    /// What sbx says is mounted there.
+    pub fn mounts(&self, all: &[&str]) {
+        std::fs::write(self.folder.join("mounts"), all.join("\n")).unwrap();
     }
 
     /// What goes wrong there.

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Tests of the scripts that run in a sandbox, with programs that stand in for Claude Code. They need Linux, and neither a
-# sandbox nor a sign-in:
+# Tests of `start.sh` and `end.sh`, which run in a sandbox, with programs that stand in for Claude Code. They need Linux,
+# and neither a sandbox nor a sign-in:
 #
 #   sh crates/hub/tests/inside.sh
 #
