@@ -92,6 +92,8 @@ pub struct Starts {
     pub folder: PathBuf,
     /// What its worktree is called, for a delivery.
     pub worktree: Option<String>,
+    /// The worktree that it has already, unless it was removed.
+    pub made: Option<Worktree>,
 }
 
 /// What was found when a sandbox had ended what was left of a conversation's last process.
@@ -373,11 +375,22 @@ fn path_in(clone: &Cloned, name: &str) -> String {
 /// Where a session in this sandbox is to work.
 fn works_in(sandbox: &Sandbox, starts: &Starts) -> Result<(PathBuf, Option<Worktree>), NotSettled> {
     let words = |t| in_words(t, &sandbox.name);
-    let clone = sandbox.clone_with(&starts.folder).map_err(words)?;
-    // Spelled as on the disk, since a sandbox tells large letters from small.
-    let real = |f: &Path| f.canonicalize().map_err(|_| NotSettled::from(DAMAGED));
-    let (folder, repo) = (real(&starts.folder)?, real(&clone.repo)?);
-    let inside = folder.strip_prefix(repo).unwrap_or(Path::new(""));
+    let gone = |folder: &Path| NotSettled {
+        failure: Failure::Folder,
+        ..NotSettled::from(&*format!("The folder {} is gone.", folder.display()))
+    };
+    // What the person has done with their folder since doesn't matter to a worktree that was made.
+    let made = starts.made.as_ref();
+    let folder = made.map_or(&starts.folder, |w| &w.repo);
+    if !folder.is_dir() {
+        return Err(gone(folder));
+    }
+    let clone = sandbox.clone_with(folder).map_err(words)?;
+    let inside = match made {
+        Some(w) => w.folder.strip_prefix(&w.path).ok().map(Into::into),
+        None => within(folder, &clone.repo),
+    };
+    let inside = inside.ok_or_else(|| NotSettled::from(DAMAGED))?;
     let Some(name) = &starts.worktree else {
         // The clone has the spelling that the person gave sbx, which can be another than the disk's.
         let parts = clone.repo.components().chain(inside.components());
@@ -390,7 +403,9 @@ fn works_in(sandbox: &Sandbox, starts: &Starts) -> Result<(PathBuf, Option<Workt
     let has_folder = has_folder.map_err(|t| {
         let why = t.why;
         let mut not = words(t);
-        not.of_worktree = why != Why::NoClone;
+        if why != Why::NoClone {
+            not.failure = Failure::Worktree;
+        }
         if why == Why::Half {
             not.help = format!(
                 "The folder {path} in the sandbox {} is only half a worktree, since git was cut off while it made or \
@@ -402,6 +417,10 @@ fn works_in(sandbox: &Sandbox, starts: &Starts) -> Result<(PathBuf, Option<Workt
         }
         not
     })?;
+    // Claude Code goes by the folder, so a conversation can't go on in another.
+    if let Some(w) = made.filter(|_| !has_folder) {
+        return Err(gone(&w.folder));
+    }
     let folder: PathBuf = match has_folder && !inside.is_empty() {
         true => format!("{path}/{inside}").into(),
         false => path.clone().into(),
@@ -415,7 +434,6 @@ fn works_in(sandbox: &Sandbox, starts: &Starts) -> Result<(PathBuf, Option<Workt
 }
 
 /// Why nothing may start in a sandbox.
-#[derive(Default)]
 pub struct NotSettled {
     /// In the hub's own words, since its orchestrator hears it too.
     pub why: String,
@@ -425,15 +443,18 @@ pub struct NotSettled {
     pub said: String,
     /// Nothing is left of the last process all the same.
     pub is_gone: bool,
-    /// It is about the worktree, which is counted by itself.
-    pub of_worktree: bool,
+    /// What it is counted as.
+    pub failure: Failure,
 }
 
 impl From<&str> for NotSettled {
     fn from(why: &str) -> Self {
         NotSettled {
             why: why.into(),
-            ..Self::default()
+            help: String::new(),
+            said: String::new(),
+            is_gone: false,
+            failure: Failure::Start,
         }
     }
 }
@@ -510,7 +531,7 @@ fn in_words(t: Trouble, name: &str) -> NotSettled {
         help,
         said: t.said,
         is_gone: matches!(t.why, Why::Missing | Why::TooLarge),
-        of_worktree: false,
+        failure: Failure::Start,
     }
 }
 
@@ -599,9 +620,64 @@ pub fn is_inside(folder: &Path, outer: &Path) -> bool {
     }
 }
 
+/// Where this folder is in the repository that has its top here, or in another worktree of it. `None` when it is in
+/// another repository, such as one inside this one, or when that isn't known. Spelled as on the disk, since a sandbox
+/// tells large letters from small.
+pub(crate) fn within(folder: &Path, repo: &Path) -> Option<PathBuf> {
+    let (folder, repo) = (folder.canonicalize().ok()?, repo.canonicalize().ok()?);
+    let mut top = None;
+    for f in folder.ancestors() {
+        if f.join(".git").try_exists().ok()? {
+            top = Some(f);
+            break;
+        }
+    }
+    let top = top?;
+    if top != repo {
+        // A submodule's leads to another place in `.git`.
+        let link = std::fs::read_to_string(top.join(".git")).ok()?;
+        let its = top.join(link.strip_prefix("gitdir:")?.trim());
+        let its = its.canonicalize().ok()?;
+        if its.parent()? != repo.join(".git").join("worktrees") {
+            return None;
+        }
+    }
+    folder.strip_prefix(top).ok().map(Into::into)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_belongs_to_the_nearest_repository() {
+        let all = std::env::temp_dir().join(format!("within-{}", uuid::Uuid::new_v4()));
+        let repo = all.join("Repo");
+        let make = |f: &str| std::fs::create_dir_all(repo.join(f)).unwrap();
+        let link = |f: &str, to: &str| {
+            make(f);
+            let to = repo.join(".git").join(to);
+            std::fs::create_dir_all(&to).unwrap();
+            let text = format!("gitdir: {}\n", to.display());
+            std::fs::write(repo.join(f).join(".git"), text).unwrap();
+        };
+        make(".git");
+        make("Sub/deep");
+        make("vendor/inner/.git");
+        link("module", "modules/module");
+        link(".claude/worktrees/x", "worktrees/x");
+        make(".claude/worktrees/x/Sub");
+        let is = |f: &str| within(&repo.join(f), &repo);
+        assert_eq!(is(""), Some("".into()));
+        assert_eq!(is("Sub/deep"), Some(Path::new("Sub").join("deep")));
+        assert_eq!(is(".claude/worktrees/x/Sub"), Some("Sub".into()));
+        for other in ["vendor/inner", "module", "gone", ".."] {
+            assert_eq!(is(other), None, "{other}");
+        }
+        #[cfg(windows)]
+        assert_eq!(is("SUB"), Some("Sub".into()));
+        std::fs::remove_dir_all(all).unwrap();
+    }
 
     #[test]
     fn a_folder_has_the_same_path_in_a_clone() {

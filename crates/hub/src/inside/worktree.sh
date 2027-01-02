@@ -25,6 +25,8 @@ say() {
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 # Nobody is there to type a password.
 export GIT_TERMINAL_PROMPT=0 LC_ALL=C
+# What git starts may go on after it, such as a cache for sign-ins or a hook's. It mustn't have the lock or the answer.
+git() { command git -c core.fsmonitor=false "$@" 3>&- 9>&-; }
 
 cd "$root" || say no-clone
 # A folder of the person's that is mounted. The hub asks sbx too, which is more certain.
@@ -37,7 +39,7 @@ common=$(git rev-parse --path-format=absolute --git-common-dir) || say failed
 worktrees=$(pwd -P)/.claude/worktrees
 path=$worktrees/$name
 
-# It is free only when git has ended too, since git inherits it.
+# Git has it too while it removes one.
 (umask 077 && mkdir -p "$HOME/.hub") && exec 9>>"$HOME/.hub/worktrees.lock" || say failed
 flock -w 60 9 || say busy
 
@@ -63,7 +65,7 @@ newest() {
     # sbx gives the clone this one when the person's checkout has no server.
     case $url in '' | /run/sandbox/source*) say no-server ;; esac
     # The clone's own origin/HEAD is what the person had checked out when the sandbox was made.
-    head=$(timeout 30 git ls-remote --symref origin HEAD) || say not-fetched
+    head=$(timeout 30 git ls-remote --symref origin HEAD 3>&- 9>&-) || say not-fetched
     branch=$(echo "$head" | sed -n 's|^ref: refs/heads/\(.*\)	HEAD$|\1|p')
     [ -n "$branch" ] || {
         echo "The server doesn't say which its default branch is."
@@ -74,11 +76,13 @@ newest() {
     *"cannot lock ref"*) sleep 1 && fetch || say not-fetched ;;
     *) say not-fetched ;;
     esac
-    newest=$(git rev-parse --verify "refs/remotes/origin/$branch^{commit}") || say failed
+    newest=$(git rev-parse --verify "$fetched^{commit}") || say failed
 }
+# To a ref of the hub's own. Among those of origin the clone has the person's branches too, also some that were never on the
+# server, and one of those can be in the way of a new one's name.
+fetched=refs/session-hub-newest
 fetch() {
-    # All of them, also if the clone's settings say otherwise, or an old one could be taken for the newest.
-    said=$(timeout 120 git fetch --quiet --no-auto-maintenance origin "+refs/heads/*:refs/remotes/origin/*" 2>&1)
+    said=$(timeout 120 git fetch --quiet --no-auto-maintenance origin "+refs/heads/$branch:$fetched" 2>&1 3>&- 9>&-)
     set -- $?
     echo "$said"
     return "$1"
@@ -122,9 +126,8 @@ make() {
         }
         again=
         keep_commits
-        # A hook may start something that goes on, and that mustn't have the lock.
         # shellcheck disable=SC2086
-        git -c core.fsmonitor=false worktree add -f $again --detach "$path" "$newest" 9>&- || say failed
+        git worktree add -f $again --detach "$path" "$newest" || say failed
     fi
     [ -z "$folder" ] || [ -d "$path/$folder" ] || say made top
     say made folder
@@ -153,7 +156,7 @@ A
     [ -z "$changes" ] || say kept
     : >"$mark" || say failed
     # Without --force, git refuses if something has changed since.
-    git worktree remove "$path" && say gone
+    command git -c core.fsmonitor=false worktree remove "$path" 3>&- && say gone
     # Git refused, unless a file is missing. Without its own `.git`, this would be the status of the clone.
     [ -f "$path/.git" ] && changes && ! echo "$changes" | grep -q '^ D' && rm "$mark"
     say failed

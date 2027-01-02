@@ -726,6 +726,7 @@ impl Inner {
         let starts = (!r.clears).then(|| Starts {
             folder: self.original_folder(at),
             worktree,
+            made: self.sessions[at].record.made().cloned(),
         });
         std::thread::spawn(move || {
             let settled = site.settle(&conversation, starts);
@@ -793,13 +794,7 @@ impl Inner {
             self.add(at, vec![Item::new(Kind::Error, NOT_CLEARED, &not.why)]);
         }
         if queued {
-            self.had_an_error(
-                at,
-                match not.of_worktree {
-                    true => Failure::Worktree,
-                    false => Failure::Start,
-                },
-            );
+            self.had_an_error(at, not.failure);
             self.could_not_start(at, &not.why);
         }
     }

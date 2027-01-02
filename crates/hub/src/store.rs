@@ -184,6 +184,11 @@ pub struct Record {
 }
 
 impl Record {
+    /// The worktree that it has, as far as is known.
+    pub fn made(&self) -> Option<&Worktree> {
+        self.worktree.as_ref().filter(|_| !self.worktree_removed)
+    }
+
     /// What Claude Code calls the conversation.
     pub fn conversation(&self) -> &str {
         self.conversation.as_ref().unwrap_or(&self.session.id)

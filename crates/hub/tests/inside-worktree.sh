@@ -60,6 +60,20 @@ check "nor is none" "hub no-server" "$(make two '')"
 git -C "$clone" remote add origin "$server"
 check "nothing was made of these" "" "$(there two)"
 
+# Only the clone has the one without more in its name.
+git -C "$clone" update-ref refs/remotes/origin/topic HEAD
+git -C "$server" branch topic/more
+check "a branch of the person's isn't in the way of the server's" "hub made folder" "$(make topic '')"
+
+{ echo '#!/bin/sh'; echo 'sleep 66 >/dev/null 2>&1 </dev/null &'; echo 'exec git-upload-pack "$@"'; } >"$HOME/serves"
+chmod +x "$HOME/serves"
+git -C "$clone" config remote.origin.uploadpack "$HOME/serves"
+check "a server is asked by something that goes on" "hub made folder" "$(make helper '')"
+check "which is still there" yes "$(pgrep -fx 'sleep 66' >/dev/null && echo yes)"
+check "and doesn't have the lock" free "$(flock -n "$HOME/.hub/worktrees.lock" echo free)"
+pkill -fx 'sleep 66'
+git -C "$clone" config --unset remote.origin.uploadpack
+
 one=$all/räkna-1
 echo x >"$one/untracked.txt"
 check "what isn't committed keeps it" "hub kept" "$(remove 'räkna-1')"

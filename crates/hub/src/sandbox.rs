@@ -6,7 +6,7 @@
 use crate::command::output_of;
 use crate::job::Job;
 use crate::launch::{hide_console, without_key};
-use crate::place::{in_sandbox, is_inside};
+use crate::place::{in_sandbox, is_inside, within};
 use crate::process::{Ids, Inside, LONGEST, read_tail};
 use base64::prelude::*;
 use hub_core::claude::ids_given;
@@ -339,7 +339,7 @@ fn clone_in(mounts: &Value, folder: &Path) -> Option<Cloned> {
     let all = all?;
     let mut sources = all.iter().filter(|(_, there, _)| there == SOURCE);
     let (repo, _, only_read) = sources.next()?;
-    if !only_read || sources.next().is_some() || !is_inside(folder, repo) {
+    if !only_read || sources.next().is_some() || within(folder, repo).is_none() {
         return None;
     }
     let root = in_sandbox(repo)?;
@@ -491,6 +491,7 @@ mod tests {
         let all = std::env::temp_dir().join(format!("mounts-{}", Uuid::new_v4()));
         let (repo, other) = (all.join("repo"), all.join("other"));
         std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         let root = in_sandbox(&repo).unwrap();
         let is = |here: &Path, there: &str| format!("{}:{there}", here.display());

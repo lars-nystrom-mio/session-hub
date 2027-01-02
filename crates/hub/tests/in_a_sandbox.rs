@@ -60,7 +60,8 @@ impl Try {
         let (folder, made) = (Folder::new(), Made::new());
         let hub = start(&folder, Some(Self::in_it(&made)));
         let work = folder.0.join("work");
-        std::fs::create_dir_all(&work).unwrap();
+        // Enough to look like a repository.
+        std::fs::create_dir_all(work.join(".git")).unwrap();
         made.has_clone_of(&work);
         let setup = Setup {
             model: "sonnet".into(),
@@ -625,6 +626,9 @@ impl Try {
         std::fs::create_dir_all(&server).unwrap();
         git(&server, &["init", "-q", "-b", "trunk"]);
         commit(&server, "a.txt", "one\n");
+        std::fs::create_dir(server.join("sub")).unwrap();
+        commit(&server, "sub/b.txt", "b\n");
+        std::fs::remove_dir_all(t.work()).unwrap();
         for to in [t.work(), t.clone_there()] {
             let (from, to) = (server.to_string_lossy(), to.to_string_lossy());
             git(&server, &["clone", "-q", &from, &to]);
@@ -846,4 +850,48 @@ fn a_delivery_does_not_start_without_a_whole_worktree_there() {
     assert!(tree.join("mine.txt").is_file());
     assert_eq!(t.asked("start"), 1);
     t.checkout_is_as_it_was();
+}
+
+#[test]
+fn a_delivery_goes_on_in_its_own_folder_there_or_not_at_all() {
+    let t = Try::with_clone();
+    let sub = t.work().join("sub");
+    let new = json!({"name":"two","role":"delivery","brief":"hello","folder":sub});
+    t.send(&t.one, &format!("call start_session {new}"));
+    let two = wait_for("there", || {
+        let all = t.store().load().0;
+        let two = all.into_iter().find(|r| r.session.name == "two");
+        two.map(|r| r.session.id)
+    });
+    let folder = t.until(&two, State::Idle).folder;
+    assert!(folder.ends_with("sub"), "{folder:?}");
+    assert_eq!(t.record(&two).worktree.unwrap().original(), sub);
+    // What the person does with their own doesn't matter to it.
+    std::fs::remove_dir_all(&sub).unwrap();
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    t.turn(&two, "go on");
+    assert_eq!(t.until(&two, State::Idle).folder, folder);
+    // But it isn't moved to another.
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    std::fs::remove_dir_all(t.tree(&two).join("sub")).unwrap();
+    let gone = format!("The folder {} is gone.", folder.display());
+    assert_eq!(t.fails(&two, "and on"), gone);
+    assert_eq!(t.record(&two).session.folder, folder);
+}
+
+#[test]
+fn a_repository_inside_the_cloned_one_is_refused() {
+    let t = Try::with_clone();
+    let inner = t.work().join("inner");
+    std::fs::create_dir_all(inner.join(".git")).unwrap();
+    let new = json!({"name":"two","role":"delivery","brief":"hello","folder":inner});
+    t.send(&t.one, &format!("call start_session {new}"));
+    wait_for("refused", || {
+        let all = t.items(&t.one);
+        let why = "has no clone of its own of the session's repository";
+        all.iter().any(|i| i.text.contains(why)).then_some(())
+    });
+    assert_eq!(t.asked("start") + t.asked("made top"), 0);
 }
