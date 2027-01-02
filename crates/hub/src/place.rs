@@ -361,8 +361,8 @@ fn in_words(t: Trouble, name: &str) -> NotSettled {
         Why::Missing => (
             format!("There is no sandbox named {name}, and only the person makes one."),
             format!(
-                "You can make it in a terminal, in the repository's folder, with: sbx create --clone --name {name} \
-                 claude . Then write to the session again."
+                "You make the sandboxes yourself, in a terminal with sbx. Make one for the repository, with a clone of \
+                 its own and the name {name}. Then write to the session again."
             ),
         ),
         Why::Held => (

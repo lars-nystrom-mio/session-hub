@@ -753,13 +753,9 @@ impl Inner {
                 }
             }
             Err(not) if clears && !queued && not.is_gone => {
-                // It may never be known, and the person wants to get on.
-                let n = self.sessions[at].record.unanswered.drain(..).count();
+                // It may never be known what Claude got, and the person wants to get on.
                 if let Err(e) = self.start_afresh(at, Afresh::default()) {
                     self.add(at, vec![Item::new(Kind::Error, NOT_CLEARED, e)]);
-                } else if n > 0 {
-                    let why = "It isn't known if Claude got the last messages before this, so they aren't sent again.";
-                    self.add(at, vec![Item::new(Kind::Note, "", why)]);
                 }
             }
             Err(NotSettled {
@@ -1517,9 +1513,9 @@ impl Inner {
 
     /// Where a session runs.
     fn place(&self, at: usize) -> Place {
-        match self.as_in_a_sandbox {
-            true => Place::AsInASandbox,
-            false => self.sessions[at].record.runs_in.clone(),
+        match &self.sessions[at].record.runs_in {
+            Place::ThisPc if self.as_in_a_sandbox => Place::AsInASandbox,
+            place => place.clone(),
         }
     }
 
@@ -1768,7 +1764,7 @@ impl Inner {
         let mut kept = std::mem::take(&mut self.sessions[at].record.unanswered);
         kept.retain(|m| m.text != LOST && !is_of_the_moment(&m.text));
         self.leave_out_given(at, &mut kept);
-        let let_go = leave_out_the_persons(&mut kept);
+        let let_go = leave_out_the_persons(&mut kept, self.transcript(at).is_ok());
         let r = &mut self.sessions[at];
         r.record.unanswered = kept;
         let times = items.iter().map(|i| i.at);
@@ -3830,7 +3826,9 @@ impl Inner {
     /// The person has gone on without what they wrote and Claude never got, so it must not be done later. What comes from
     /// the hub is still news.
     fn let_go(&mut self, at: usize) {
-        if let Some(told) = leave_out_the_persons(&mut self.sessions[at].record.unanswered) {
+        let known = self.transcript(at).is_ok();
+        let unanswered = &mut self.sessions[at].record.unanswered;
+        if let Some(told) = leave_out_the_persons(unanswered, known) {
             self.add(at, vec![told]);
             self.save(at);
         }
@@ -4082,11 +4080,17 @@ fn told_of_kept(n: usize, known: bool) -> Option<Item> {
     Some(Item::new(Kind::Note, "", text))
 }
 
-/// Take what the person wrote out of the messages that are kept, and say so if there was any.
-fn leave_out_the_persons(kept: &mut Vec<Said>) -> Option<Item> {
+/// Take what the person wrote out of the messages that are kept, and say so if there was any. `known` is as in
+/// `told_of_kept`.
+fn leave_out_the_persons(kept: &mut Vec<Said>, known: bool) -> Option<Item> {
     let before = kept.len();
     kept.retain(|m| m.text.starts_with(MARK));
-    let why = "What you wrote before this and Claude never got isn't sent any more.";
+    let why = match known {
+        true => "What you wrote before this and Claude never got isn't sent any more.",
+        false => {
+            "It isn't known if Claude got what you wrote last before this. It isn't sent again."
+        }
+    };
     (kept.len() < before).then(|| Item::new(Kind::Note, "", why))
 }
 

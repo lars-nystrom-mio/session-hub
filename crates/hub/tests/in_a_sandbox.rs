@@ -353,7 +353,7 @@ fn what_the_sandbox_wrote_is_only_for_the_person() {
     let read = read.text;
     assert!(read.contains("Claude stopped"), "{read}");
     assert!(!read.contains(told) && !read.contains(wrote), "{read}");
-    assert!(!read.contains("sbx ls"), "{read}");
+    assert!(!read.contains("You can see how it is"), "{read}");
 }
 
 #[test]
@@ -377,7 +377,9 @@ fn a_sandbox_that_is_not_there_is_refused_with_what_to_do() {
     let two = t.start_two("hello");
     wait_for("told", || {
         let all = t.items(&two);
-        let help = all.iter().any(|i| i.text.contains("sbx create --clone"));
+        let help = all
+            .iter()
+            .any(|i| i.text.contains("You make the sandboxes yourself"));
         let why = all
             .iter()
             .any(|i| i.text.contains("There is no sandbox named"));
@@ -445,11 +447,15 @@ fn an_answer_from_before_it_was_stopped_is_not_used_later() {
     t.stop(&two);
     t.until(&two, State::Stopped);
     wait_for("answered", || (t.made.calls().len() == 3).then_some(()));
-    // Until the hub has heard it too.
-    std::thread::sleep(Duration::from_millis(1500));
     t.made.does("");
     t.turn(&two, "hello again");
-    assert_eq!(t.made.calls(), ["free", "start", "free", "free", "start"]);
+    // The hub may hear the first answer when the next message has come already, and then it is no old one.
+    let calls = t.made.calls();
+    let asked_again = ["free", "start", "free", "free", "start"];
+    assert!(
+        calls == asked_again || calls == ["free", "start", "free", "start"],
+        "{calls:?}"
+    );
     assert_eq!(t.times(&two, "never mind"), 0);
 }
 
@@ -468,13 +474,14 @@ fn what_comes_while_the_sandbox_is_seen_to_goes_on_by_itself() {
     t.until(&two, State::Idle);
 
     // Nor does a hub that ends wait for it.
+    t.made.does("very-slow");
     // A command that ends Claude Code before it is in the transcript would do it again.
     t.send(&two, "/compact die");
     wait_for("died", || (!t.made.is_running(&two)).then_some(()));
     std::thread::sleep(Duration::from_millis(1000));
     let begun = Instant::now();
     t.end();
-    assert!(begun.elapsed() < Duration::from_millis(1500));
+    assert!(begun.elapsed() < Duration::from_secs(15));
     let after = t.items(&two).last().unwrap().at;
     t.made.does("");
     t.again();
@@ -507,13 +514,27 @@ fn clear_works_when_the_sandbox_is_gone() {
     t.until(&two, State::Stopped);
     std::fs::remove_dir_all(&t.made.folder).unwrap();
     t.fails(&two, "hello again");
+    t.send(
+        &t.one,
+        r#"call message_session {"name":"two","text":"from one"}"#,
+    );
+    wait_for("failed twice", || {
+        let all = t.items(&two);
+        let failed = all
+            .iter()
+            .filter(|i| i.title == "The session could not start");
+        (failed.count() == 2).then_some(())
+    });
+    t.until(&two, State::Stopped);
     t.send(&two, "/clear");
     wait_for("cleared", || {
         t.record(&two).conversation.is_some().then_some(())
     });
     std::fs::create_dir_all(&t.made.folder).unwrap();
     t.turn(&two, "after");
+    // What the person wrote goes with the old one, and what the orchestrator wrote is still news.
     assert_eq!(t.times(&two, "hello again"), 0);
+    assert_eq!(t.times(&two, "from one"), 1);
     assert_eq!(t.times(&two, "after"), 1);
 }
 
