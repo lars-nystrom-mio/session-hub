@@ -6,7 +6,7 @@
 use crate::hub::Config;
 use crate::launch::Launch;
 use crate::process::{Ids, Output, Process};
-use crate::sandbox::{Cloned, Sandbox, Trouble, Why};
+use crate::sandbox::{Cloned, Sandbox, SignIn, Trouble, Why};
 use crate::store::Record;
 use crate::terminal::{self, InTerminal, Went, hooks, open_ones};
 use crate::worktree::{self, Worktree};
@@ -76,9 +76,18 @@ pub struct Starts {
 pub struct Settled {
     /// The ids of the messages that Claude has.
     pub ids: Ids,
-    /// Where the session works: its folder as it has to be written, and its worktree if it is to have one. `None` when it
-    /// wasn't asked for. With an error, nothing may start.
-    pub works_in: Option<Result<(PathBuf, Option<Worktree>), NotSettled>>,
+    /// `None` when it wasn't asked for. With an error, nothing may start.
+    pub works_in: Option<Result<WorksIn, NotSettled>>,
+}
+
+/// Where a session works, and what on.
+pub struct WorksIn {
+    /// As it has to be written.
+    pub folder: PathBuf,
+    /// If it is to have one.
+    pub worktree: Option<Worktree>,
+    /// It is on the subscription, though Claude Code says that it has a key from `apiKeyHelper`. See `SignIn::ByProxy`.
+    pub by_proxy: bool,
 }
 
 pub const NO_TERMINAL: &str = "A session in a sandbox can't be opened in a terminal yet.";
@@ -134,7 +143,7 @@ impl Site {
                 Ok(_) if record.session.role == Role::Orchestrator => {
                     "An orchestrator can't run in a sandbox."
                 }
-                Ok(_) if in_sandbox(folder).is_none() => "Its folder can't be in a sandbox.",
+                Ok(_) if in_sandbox(folder).is_none() => NOT_IN_ONE,
                 Ok(_) => return Ok(()),
             };
             return Err(NotStarted(Failure::Start, refused.into()));
@@ -151,8 +160,8 @@ impl Site {
     }
 
     /// What has to be done before each start, in a sandbox: end what is left of the last process, fetch the transcript,
-    /// and for what `starts` see that it has a clone of its own, with a worktree for a delivery. When any of it fails,
-    /// nothing may start. Takes time.
+    /// and for what `starts` see that it has a clone of its own, with a worktree for a delivery, and that it is on the
+    /// subscription. When any of it fails, nothing may start. Takes time.
     pub fn settle(
         &self,
         conversation: &str,
@@ -161,7 +170,13 @@ impl Site {
         let Some(s) = &self.sandbox else {
             return Ok(Settled {
                 ids: Ids::default(),
-                works_in: starts.map(|s| Ok((s.folder, None))),
+                works_in: starts.map(|s| {
+                    Ok(WorksIn {
+                        folder: s.folder,
+                        worktree: None,
+                        by_proxy: false,
+                    })
+                }),
             });
         };
         let sandbox = s.sandbox.as_ref().map_err(|e| NotSettled::from(*e))?;
@@ -303,6 +318,7 @@ impl Site {
 }
 
 const DAMAGED: &str = "Its record is damaged.";
+const NOT_IN_ONE: &str = "Its folder can't be in a sandbox.";
 
 /// What Claude Code is started from, without the files. `None` when the record is damaged.
 fn launch<T>(
@@ -347,7 +363,7 @@ impl InSandbox {
         let sandbox = self.sandbox.as_ref().map_err(|e| not(e))?;
         let conversation = record.conversation().parse().map_err(|_| not(DAMAGED))?;
         let folder = in_sandbox(&record.session.folder);
-        let folder = folder.ok_or_else(|| not("Its folder can't be in a sandbox."))?;
+        let folder = folder.ok_or_else(|| not(NOT_IN_ONE))?;
         let tools = ready.tools.to_string();
         let args = launch(record, ready, Path::new("claude"), |l| {
             let mcp = OsStr::new(&tools);
@@ -372,23 +388,56 @@ fn path_in(clone: &Cloned, name: &str) -> String {
     format!("{}/.claude/worktrees/{name}", clone.root)
 }
 
-/// Where a session in this sandbox is to work.
-fn works_in(sandbox: &Sandbox, starts: &Starts) -> Result<(PathBuf, Option<Worktree>), NotSettled> {
+/// Where a session in this sandbox is to work, when it would be on the subscription there.
+fn works_in(sandbox: &Sandbox, starts: &Starts) -> Result<WorksIn, NotSettled> {
     let words = |t| in_words(t, &sandbox.name);
-    let gone = |folder: &Path| NotSettled {
+    let clone = clone_for(sandbox, starts)?;
+    sandbox.signs_in().map_err(words)?;
+    let (folder, worktree) = folder_in(sandbox, starts, clone)?;
+    // The last, since the settings in the folder count too.
+    let inside = in_sandbox(&folder).ok_or_else(|| NotSettled::from(NOT_IN_ONE))?;
+    let how = sandbox.signed_in(&inside).map_err(words)?;
+    Ok(WorksIn {
+        folder,
+        worktree,
+        by_proxy: how == SignIn::ByProxy,
+    })
+}
+
+fn is_gone(folder: &Path) -> NotSettled {
+    NotSettled {
         failure: Failure::Folder,
         ..NotSettled::from(&*format!("The folder {} is gone.", folder.display()))
-    };
-    // What the person has done with their folder since doesn't matter to a worktree that was made.
-    let made = starts.made.as_ref();
-    let folder = made.map_or(&starts.folder, |w| &w.repo);
-    if !folder.is_dir() {
-        return Err(gone(folder));
     }
-    let clone = sandbox.clone_with(folder).map_err(words)?;
+}
+
+/// The folder of the person's that the session works in. What they have done with theirs since doesn't matter to a
+/// worktree that was made.
+fn asked_for(starts: &Starts) -> &Path {
+    starts.made.as_ref().map_or(&starts.folder, |w| &w.repo)
+}
+
+/// The clone that it works in.
+fn clone_for(sandbox: &Sandbox, starts: &Starts) -> Result<Cloned, NotSettled> {
+    let folder = asked_for(starts);
+    if !folder.is_dir() {
+        return Err(is_gone(folder));
+    }
+    let clone = sandbox.clone_with(folder);
+    clone.map_err(|t| in_words(t, &sandbox.name))
+}
+
+/// Its folder there, with its worktree if it is to have one.
+fn folder_in(
+    sandbox: &Sandbox,
+    starts: &Starts,
+    clone: Cloned,
+) -> Result<(PathBuf, Option<Worktree>), NotSettled> {
+    let words = |t| in_words(t, &sandbox.name);
+    let made = starts.made.as_ref();
     let inside = match made {
         Some(w) => w.folder.strip_prefix(&w.path).ok().map(Into::into),
-        None => within(folder, &clone.repo),
+        None => within(asked_for(starts), &clone.repo),
     };
     let inside = inside.ok_or_else(|| NotSettled::from(DAMAGED))?;
     let Some(name) = &starts.worktree else {
@@ -419,7 +468,7 @@ fn works_in(sandbox: &Sandbox, starts: &Starts) -> Result<(PathBuf, Option<Workt
     })?;
     // Claude Code goes by the folder, so a conversation can't go on in another.
     if let Some(w) = made.filter(|_| !has_folder) {
-        return Err(gone(&w.folder));
+        return Err(is_gone(&w.folder));
     }
     let folder: PathBuf = match has_folder && !inside.is_empty() {
         true => format!("{path}/{inside}").into(),
@@ -460,6 +509,9 @@ impl From<&str> for NotSettled {
 }
 
 fn in_words(t: Trouble, name: &str) -> NotSettled {
+    let on_a_key = format!(
+        "A session in the sandbox {name} would run on an API key, and not on the person's Claude subscription."
+    );
     let (why, help) = match t.why {
         Why::Missing => (
             format!("There is no sandbox named {name}, and only the person makes one."),
@@ -525,13 +577,51 @@ fn in_words(t: Trouble, name: &str) -> NotSettled {
             format!("Git in the sandbox {name} could not make a worktree."),
             String::new(),
         ),
+        Why::KeyStored => (
+            on_a_key,
+            format!(
+                "Docker has an API key for Claude stored on this computer, and uses it for this sandbox. Remove it with: \
+                 sbx secret rm anthropic. That also signs out your other sandboxes. Then start Claude Code with: sbx run \
+                 --name {name}, write /login there and choose your subscription. Then write to the session again."
+            ),
+        ),
+        Why::KeyInside => (
+            on_a_key,
+            "Claude Code found the key in the sandbox. It can be in the settings of the repository \
+             (.claude/settings.json or .claude/settings.local.json) or in ~/.claude/settings.json in the sandbox, as \
+             ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or apiKeyHelper. Remove it there, and then write to the session \
+             again."
+                .into(),
+        ),
+        Why::NotSignedIn => (
+            format!("The sandbox {name} isn't signed in with the person's Claude subscription."),
+            format!(
+                "Start Claude Code in the sandbox with: sbx run --name {name}, write /login there and choose your \
+                 subscription. Then write to the session again."
+            ),
+        ),
+        Why::SignInUnknown => (
+            format!(
+                "It isn't known if a session in the sandbox {name} would run on the person's Claude subscription."
+            ),
+            format!(
+                "You can see what Docker says with: sbx inspect {name}. Auth mode has to be: oauth · anthropic. If it is, \
+                 start Claude Code there with: sbx run --name {name}, and see with /status what it is signed in with. \
+                 Then write to the session again."
+            ),
+        ),
     };
     NotSettled {
         why,
         help,
         said: t.said,
         is_gone: matches!(t.why, Why::Missing | Why::TooLarge),
-        failure: Failure::Start,
+        failure: match t.why {
+            Why::KeyStored | Why::KeyInside | Why::NotSignedIn | Why::SignInUnknown => {
+                Failure::SignIn
+            }
+            _ => Failure::Start,
+        },
     }
 }
 

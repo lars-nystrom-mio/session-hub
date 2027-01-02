@@ -458,6 +458,11 @@ struct Run {
     uncounted: Option<(String, u64)>,
     /// Starts afresh when the sandbox has said what Claude has.
     clears: bool,
+    /// See `WorksIn::by_proxy`.
+    by_proxy: bool,
+    /// Its process is asked to end, since it ran on an API key in its sandbox. With the messages that it wasn't known to be
+    /// done with.
+    on_key: Option<Vec<Said>>,
     /// The conversation that its process was started with.
     started_with: String,
     /// Goes to a terminal as soon as its process has ended.
@@ -787,7 +792,9 @@ impl Inner {
                 }
                 let r = &mut self.sessions[at];
                 match works_in {
-                    Some(Ok((folder, worktree))) => {
+                    Some(Ok(works)) => {
+                        let (folder, worktree) = (works.folder, works.worktree);
+                        r.by_proxy = works.by_proxy;
                         r.record.session.folder = folder;
                         let is_new = worktree.is_some()
                             && (r.record.worktree != worktree || r.record.worktree_removed);
@@ -2704,7 +2711,9 @@ impl Inner {
 
     /// Claude Code says what it runs with, which can be another thing than what was asked for.
     fn runs_with(&mut self, at: usize, v: &Value) {
-        let session = &mut self.sessions[at].record.session;
+        let r = &mut self.sessions[at];
+        let by_proxy = r.record.session.runs_in.is_sandbox() && r.by_proxy;
+        let session = &mut r.record.session;
         let mut actual = session.actual.clone().unwrap_or_default();
         if let Some(model) = v["model"].as_str() {
             actual.model = model.into();
@@ -2714,7 +2723,7 @@ impl Inner {
             actual.mode = if manual { Mode::Manual.word() } else { mode }.into();
         }
         if v["subtype"] == "init" {
-            actual.key = api_key(v);
+            actual.key = api_key(v).filter(|k| !(by_proxy && k == "apiKeyHelper"));
         }
         let asks_anyway = actual.mode != NEVER_ASKS;
         if session.actual.as_ref() != Some(&actual) {
@@ -2728,6 +2737,21 @@ impl Inner {
         if first && r.never_asks && r.record.session.asks.never() && asks_anyway {
             // It says nothing of it by itself.
             self.add(at, vec![Item::new(Kind::Note, HELP, ASKS_ANYWAY)]);
+        }
+    }
+
+    /// What a sandbox is signed in with is seen to before each start. This is for what has changed since, or wasn't seen.
+    fn keep_off_keys(&mut self, at: usize) {
+        let r = &mut self.sessions[at];
+        let session = &r.record.session;
+        let has_key = session.actual.as_ref().is_some_and(|a| a.key.is_some());
+        let runs = r.process.as_ref().is_some_and(|p| !p.is_stopping());
+        if session.runs_in.is_sandbox() && has_key && runs {
+            let kept = r.record.unanswered.clone();
+            self.note(at, "runs on an API key in its sandbox");
+            self.stop(at);
+            // The person didn't ask for this end, so nothing is let go of.
+            self.sessions[at].on_key = Some(kept);
         }
     }
 
@@ -3217,6 +3241,23 @@ impl Inner {
                 self.tell_parent(at, "stopped unexpectedly", keeps);
             }
         }
+        if let Some(mut kept) = self.sessions[at].on_key.take() {
+            kept.retain(|m| !is_of_the_moment(&m.text));
+            self.leave_out_given(at, &mut kept);
+            let told = told_of_kept(kept.len(), self.transcript(at).is_ok());
+            // What came while it was ending is the last.
+            let unanswered = &mut self.sessions[at].record.unanswered;
+            unanswered.retain(|m| !kept.contains(m));
+            unanswered.splice(..0, kept);
+            let keeps = !unanswered.is_empty();
+            self.had_an_error(at, Failure::SignIn);
+            let why = "The session ran on an API key and not on your Claude subscription, so the app ended it. What it \
+                       had begun to do may have been charged to the key.";
+            let error = Item::new(Kind::Error, "Claude stopped", why);
+            self.add(at, told.into_iter().chain([error]).collect());
+            let what = "was ended by the app, since it ran on an API key and not on the person's Claude subscription.";
+            self.tell_parent(at, what, keeps);
+        }
         if to_terminal && !self.quitting {
             self.now_in_terminal(at);
         }
@@ -3313,6 +3354,7 @@ impl Inner {
                 self.sessions[at].record.in_turn = true;
                 self.sessions[at].record.in_line = false;
                 self.set_state(at, State::Working);
+                self.keep_off_keys(at);
             }
             "command_lifecycle" => self.follow(at, v),
             "system" if v["permissionMode"].is_string() => self.runs_with(at, v),
@@ -4337,6 +4379,8 @@ impl Run {
             left: None,
             uncounted: None,
             clears: false,
+            by_proxy: false,
+            on_key: None,
             started_with: String::new(),
             to_terminal: false,
             pull_asked: None,
