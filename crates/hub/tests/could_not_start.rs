@@ -5,7 +5,7 @@ use common::{Folder, LONG, STAND_IN};
 use hub::hub::{Config, Hub};
 use hub::store::{Record, Store};
 use hub_core::claude::{messages_given, transcript_in};
-use hub_core::conversation::{CUT_OFF, Item, Kind};
+use hub_core::conversation::{CUT_OFF, Item, Kind, LOST};
 use hub_core::session::{Mode, Role, Setup, State};
 use hub_core::settings::Settings;
 use hub_core::wire::{NewSession, Request};
@@ -428,5 +428,22 @@ fn a_message_in_line_is_sent_after_a_turn_that_was_given_up() {
     t.hub = hub_in(&t.folder);
     let x = t.until("x", asks);
     assert!(!t.items(&x).iter().any(|i| i.text == CUT_OFF));
+    t.quit();
+}
+
+#[test]
+fn a_session_with_a_message_in_line_hears_what_it_has_lost() {
+    let (mut t, _) = with_one_in_line();
+    t.quit();
+    // It waited for something of its own too when the message came.
+    let mut x = t.until("x", |_, _| true);
+    (x.running.awake, x.running.background) = (true, 1);
+    t.store().save(&x).unwrap();
+    t.hub = hub_in(&t.folder);
+    let x = t.until("x", asks);
+    let told = |text: &str| t.items(&x).iter().filter(|i| i.text == text).count();
+    assert_eq!((told(LOST), told(CUT_OFF)), (1, 0));
+    let given = t.given(&x);
+    assert_eq!(given.matches("first").count(), 1, "{given}");
     t.quit();
 }

@@ -1115,6 +1115,10 @@ impl Inner {
             let r = &mut self.sessions[at];
             (r.cut_off, r.urgent) = (true, !r.is_child());
             self.set_state(at, State::Queued);
+            if in_line && was_awake {
+                // It was to get its process back for a timer when the message came.
+                self.wait_on(at);
+            }
         }
         // What came for an orchestrator while the last hub was ending, or couldn't reach it.
         for at in 0..self.sessions.len() {
@@ -1125,7 +1129,7 @@ impl Inner {
         }
     }
 
-    /// Session `at` had ended its turn when the last hub ended. It may have waited for something of its own.
+    /// Session `at` was in no turn when the last hub ended. It may have waited for something of its own.
     fn wait_on(&mut self, at: usize) {
         let running = &self.sessions[at].record.running;
         if running.has_lost(now() / 1000) {
