@@ -273,6 +273,63 @@ fn a_message_during_a_turn_gets_its_answer() {
     quit(&hub);
 }
 
+/// The session goes wrong with this word. It ends with an error, works again, and another one notices nothing.
+fn goes_wrong(word: &str, why: &str) {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let named = |name: &str| NewSession {
+        name: name.into(),
+        ..session_in(&folder)
+    };
+    let mut window = Window::on_only(&hub, "bad");
+    let mut beside = Window::on_only(&hub, "good");
+    let bad = create(&hub, named("bad")).unwrap();
+    let good = create(&hub, named("good")).unwrap();
+    send(&hub, &good, "slow").unwrap();
+    beside.until("at work", |w| w.state == State::Working);
+    send(&hub, &bad, word).unwrap();
+    window.until("ended", |w| {
+        w.state == State::Stopped && w.items.last().is_some_and(|i| i.kind == Kind::Error)
+    });
+    let error = window.last();
+    assert_eq!(error.title, "Claude stopped");
+    assert_eq!(
+        error.text,
+        format!("Claude Code {why}, so the app ended it.")
+    );
+    send(&hub, &bad, "hello").unwrap();
+    window.until_said("You said: hello");
+    send(&hub, &good, "still here").unwrap();
+    beside.until_said("You said: still here");
+    assert!(beside.items.iter().all(|i| i.kind != Kind::Error));
+    quit(&hub);
+}
+
+#[test]
+fn a_process_that_stays_after_its_output_has_closed_is_ended() {
+    goes_wrong("deaf", "closed its output but didn't end");
+}
+
+#[test]
+fn a_line_that_never_ends_ends_the_process() {
+    let why = "sent a line of more than 64 MB, which is more than the app takes";
+    goes_wrong("endless", why);
+}
+
+#[test]
+fn a_large_line_and_a_long_silence_are_no_fault() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let mut window = Window::on(&hub);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    send(&hub, &id, "large").unwrap();
+    window.until_said("It was large.");
+    send(&hub, &id, "silent").unwrap();
+    window.until_said("It took a while.");
+    assert!(window.items.iter().all(|i| i.kind != Kind::Error));
+    quit(&hub);
+}
+
 #[test]
 fn a_death_shows_in_the_conversation() {
     let folder = Folder::new();

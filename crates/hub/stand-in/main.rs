@@ -17,6 +17,10 @@
 //! | `dear` | a turn that costs much more than the others |
 //! | `late` | costs a dollar more after the turn has ended |
 //! | `die`, `/die` | ends in the middle of the turn, with something on stderr |
+//! | `deaf` | closes its output in the middle of the turn, and stays for a minute. Not seen from Claude Code |
+//! | `endless` | writes a line that never ends. Not seen from Claude Code |
+//! | `large` | reads a file whose line has 40 MB |
+//! | `silent` | says nothing for 3 seconds in the middle of the turn |
 //! | `call` | uses one of the hub's tools: `call report {"kind":"DONE",…}` |
 //! | `smuggle` | does the same with a control request, whatever the MCP settings say. Claude Code never does |
 //! | `hangup` | does the same over stdout in a sandbox, and dies before it has the answer |
@@ -560,6 +564,27 @@ impl Claude {
                 eprintln!("the stand-in was told to die");
                 std::process::exit(3);
             }
+            "deaf" => {
+                self.stream("I was about to");
+                close_output();
+                std::thread::sleep(Duration::from_secs(60));
+                std::process::exit(0);
+            }
+            "endless" => {
+                let part = [b'x'; 64 * 1024];
+                while std::io::stdout().write_all(&part).is_ok() {}
+                std::thread::sleep(Duration::from_secs(60));
+                std::process::exit(0);
+            }
+            "large" => {
+                let id = self.call("Read", json!({"file_path":"large.txt"}));
+                self.returned(&id, &"x".repeat(40 * 1024 * 1024), false);
+                self.say_all("It was large.")
+            }
+            "silent" => {
+                std::thread::sleep(Duration::from_secs(3));
+                self.say_all("It took a while.")
+            }
             "notes" => self.say_all(&self.given.clone()),
             "instructions" => self.say_all(&self.kept.clone().unwrap_or_default()),
             "count" => {
@@ -905,6 +930,25 @@ impl Claude {
         if let Ok(mut f) = file {
             let _ = writeln!(f, "{v}");
         }
+    }
+}
+
+/// The other end hears that nothing more comes.
+fn close_output() {
+    let _ = std::io::stdout().flush();
+    // SAFETY: nothing is written after this. The process only sleeps and exits.
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        drop(OwnedHandle::from_raw_handle(
+            std::io::stdout().as_raw_handle(),
+        ));
+    }
+    // SAFETY: as above.
+    #[cfg(not(windows))]
+    unsafe {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        drop(OwnedFd::from_raw_fd(std::io::stdout().as_raw_fd()));
     }
 }
 
