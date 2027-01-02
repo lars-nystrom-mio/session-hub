@@ -34,10 +34,21 @@ pub fn view(repos: &[PathBuf], fits: impl Fn(&Path) -> Option<Fits>, has_sbx: bo
                 continue;
             }
             Some(Fits::One(name)) => line(format!("{repo} runs in the sandbox {name}."), true, ""),
-            Some(Fits::Nothing) => {
+            Some(Fits::Nothing { top, name }) => {
                 missing += 1;
                 let text = "has no sandbox, so no delivery can start there yet. Make one in a terminal:";
-                line(format!("{repo} {text}"), false, &how_to_make(folder))
+                line(format!("{repo} {text}"), false, &how_to_make(&top, &name))
+            }
+            Some(Fits::NoRepository) => {
+                let text = "isn't in a git repository, so no delivery can start in a sandbox there.";
+                line(format!("{repo} {text}"), false, "")
+            }
+            Some(Fits::Unsafe(name)) => {
+                let text = format!(
+                    "The sandbox {name} has a clone of {repo}, but no delivery can start there. It also has a folder \
+                     that leads to your own files, or one that isn't there any more."
+                );
+                line(text, false, "")
             }
             Some(Fits::NoClone(name)) => {
                 let text = "works in your own files and has no clone, so no delivery can start there. Only one made \
@@ -114,8 +125,14 @@ mod tests {
                 false
             )
         );
-        let (lines, more, again) = says(&[one(), Some(Fits::Nothing)]);
-        assert!(lines[1].ends_with("terminal: sbx create --clone --name r1 claude /w/r1"));
+        let (lines, more, again) = says(&[
+            one(),
+            Some(Fits::Nothing {
+                top: "/w".into(),
+                name: "x".into(),
+            }),
+        ]);
+        assert!(lines[1].ends_with("terminal: sbx create --clone --name x claude /w"));
         assert!(more.starts_with("Then sign it in") && again);
         let (lines, more, again) = says(&[None, one(), None]);
         assert_eq!(lines.len(), 1);

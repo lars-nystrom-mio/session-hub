@@ -302,68 +302,76 @@ export component Settings inherits Rectangle {
     in property <PlaceView> place;
     callback choose-place(sandbox: bool);
     callback look-for-place(again: bool);
+    // How high it can be. What doesn't fit can be scrolled to.
+    in property <length> room;
     background: Look.side;
     vertical-stretch: 0;
+    height: min(all.preferred-height, root.room);
 
-    HorizontalLayout {
-        padding: 16px;
-        padding-left: Look.margin;
-        spacing: 36px;
-        VerticalLayout {
-            alignment: start;
-            spacing: 8px;
-            Heading { text: root.orchestrator ? "The orchestrator itself" : "This session"; }
-            SetupPicker { setup: root.own; changed(s) => { root.configure(s, root.for-sessions); } }
-            if root.orchestrator: Rectangle { height: 8px; }
-            if root.orchestrator: Heading { text: "Sessions it starts from now on, at most this free"; }
-            if root.orchestrator: SetupPicker {
-                setup: root.for-sessions;
-                changed(s) => { root.configure(root.own, s); }
-            }
-            Rectangle { height: 8px; }
-            HorizontalLayout {
+    scroll := ScrollView {
+        content-width: self.visible-width;
+        content-height: all.preferred-height;
+        all := HorizontalLayout {
+            width: scroll.visible-width;
+            padding: 16px;
+            padding-left: Look.margin;
+            spacing: 36px;
+            VerticalLayout {
                 alignment: start;
-                spacing: 12px;
-                Button { text: "Open in a terminal"; enabled: root.can-open && !root.in-sandbox; clicked => { root.to-terminal(); } }
-                if root.in-sandbox: Label { text: "Not for a session in a sandbox yet."; vertical-alignment: center; }
-            }
-        }
-        if root.orchestrator: VerticalLayout {
-            alignment: start;
-            spacing: 8px;
-            horizontal-stretch: 1;
-            Heading { text: "Repositories"; }
-            for f[i] in root.repos: HorizontalLayout {
                 spacing: 8px;
-                Text {
-                    text: f;
-                    color: Look.text;
-                    font-size: Look.size;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
+                Heading { text: root.orchestrator ? "The orchestrator itself" : "This session"; }
+                SetupPicker { setup: root.own; changed(s) => { root.configure(s, root.for-sessions); } }
+                if root.orchestrator: Rectangle { height: 8px; }
+                if root.orchestrator: Heading { text: "Sessions it starts from now on, at most this free"; }
+                if root.orchestrator: SetupPicker {
+                    setup: root.for-sessions;
+                    changed(s) => { root.configure(root.own, s); }
                 }
-                // The first is where the orchestrator itself is.
-                if i > 0: Button { text: "Remove"; clicked => { root.remove-repo(i); } }
+                Rectangle { height: 8px; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 12px;
+                    Button { text: "Open in a terminal"; enabled: root.can-open && !root.in-sandbox; clicked => { root.to-terminal(); } }
+                    if root.in-sandbox: Label { text: "Not for a session in a sandbox yet."; vertical-alignment: center; }
+                }
             }
-            HorizontalLayout {
+            if root.orchestrator: VerticalLayout {
+                alignment: start;
                 spacing: 8px;
-                FolderPicker {
-                    horizontal-stretch: 1;
-                    folder <=> root.new-repo;
-                    can-browse: root.can-browse;
-                    browse => { root.browse(); }
-                    accepted => { root.add-repo(); }
+                horizontal-stretch: 1;
+                Heading { text: "Repositories"; }
+                for f[i] in root.repos: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: f;
+                        color: Look.text;
+                        font-size: Look.size;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    // The first is where the orchestrator itself is.
+                    if i > 0: Button { text: "Remove"; clicked => { root.remove-repo(i); } }
                 }
-                Button { text: "Add"; enabled: root.new-repo != ""; clicked => { root.add-repo(); } }
-            }
-            if root.can-place: Rectangle { height: 8px; }
-            if root.can-place: Heading { text: "Where its deliveries run from now on"; }
-            if root.can-place: PlacePicker {
-                sandbox: root.sandbox;
-                found: root.place;
-                chosen(sandbox) => { root.choose-place(sandbox); }
-                again => { root.look-for-place(true); }
+                HorizontalLayout {
+                    spacing: 8px;
+                    FolderPicker {
+                        horizontal-stretch: 1;
+                        folder <=> root.new-repo;
+                        can-browse: root.can-browse;
+                        browse => { root.browse(); }
+                        accepted => { root.add-repo(); }
+                    }
+                    Button { text: "Add"; enabled: root.new-repo != ""; clicked => { root.add-repo(); } }
+                }
+                if root.can-place: Rectangle { height: 8px; }
+                if root.can-place: Heading { text: "Where its deliveries run from now on"; }
+                if root.can-place: PlacePicker {
+                    sandbox: root.sandbox;
+                    found: root.place;
+                    chosen(sandbox) => { root.choose-place(sandbox); }
+                    again => { root.look-for-place(true); }
+                }
             }
         }
     }

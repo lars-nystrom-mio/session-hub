@@ -470,6 +470,8 @@ export component App inherits Window {
                         to-terminal => { root.to-terminal(); }
                         own: root.own;
                         for-sessions: root.for-sessions;
+                        // Leaves the message box and some of the conversation.
+                        room: max(root.height - 300px, 150px);
                         in-sandbox: root.in-sandbox != "";
                         can-place: root.can-place;
                         sandbox: root.sandbox;

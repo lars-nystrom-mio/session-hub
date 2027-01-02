@@ -967,6 +967,6 @@ fn a_window_learns_which_sandbox_fits() {
     let one = |folder, fits| Found { folder, fits };
     assert_eq!(
         found,
-        [one(work, Fits::One(name)), one(other, Fits::Nothing)]
+        [one(work, Fits::One(name)), one(other, Fits::NoRepository)]
     );
 }

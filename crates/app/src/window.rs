@@ -850,9 +850,11 @@ impl Window {
         let app = self.app.unwrap();
         let fits = |folder: &Path| self.sandboxes.get(folder).cloned().flatten();
         let view = |repos: &[PathBuf]| sandboxes::view(repos, fits, self.has_sbx);
-        app.set_new_can_place(self.has_sbx);
+        app.set_new_can_place(self.has_sbx || app.get_new_sandbox());
         app.set_new_place(match self.new_repo() {
-            repo if repo.is_empty() => PlaceView::default(),
+            repo if repo.is_empty() && (self.has_sbx || !app.get_new_sandbox()) => {
+                PlaceView::default()
+            }
             repo => view(&repo),
         });
         if let Some(at) = self.find(&self.selected) {
@@ -1210,7 +1212,8 @@ impl Window {
             folder,
             setup: setup(&app.get_new_own()),
             for_sessions: Some(setup(&app.get_new_for_sessions())),
-            deliveries_in: match self.has_sbx && app.get_new_sandbox() {
+            // The hub says so if it can't any more.
+            deliveries_in: match app.get_new_sandbox() {
                 true => Where::Sandbox,
                 false => Where::ThisPc,
             },
@@ -2917,8 +2920,10 @@ mod tests {
         tell(Update::Sandboxes);
         assert_eq!(asked.take(), if is_full { vec![stock()] } else { vec![] });
 
-        // Another hub has none.
+        // Another hub has none. What was chosen can still be seen and changed.
         with(|w| w.event(Event::Connected("1".into())));
+        assert!(app.get_new_can_place() && app.get_new_place().lines.row_count() == 1);
+        app.invoke_choose_new_place(false);
         assert!(!app.get_new_can_place());
     }
 

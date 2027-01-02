@@ -64,7 +64,10 @@ const VAT_STEPS: [&str; 14] = [
 /// Every repository has one but this, as `sbx` would say.
 pub fn sandbox_of(folder: PathBuf) -> SandboxFound {
     let fits = match name_of(&folder) {
-        stock if stock == "stock" => Fits::Nothing,
+        name if name == "stock" => Fits::Nothing {
+            top: folder.clone(),
+            name,
+        },
         name => Fits::One(name),
     };
     SandboxFound { folder, fits }
