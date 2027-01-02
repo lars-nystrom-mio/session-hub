@@ -6,7 +6,7 @@ use crate::notes::Note;
 use crate::plan::Plan;
 use crate::pull::{Pull, PullState};
 use crate::question::Question;
-use crate::sandbox::Where;
+use crate::sandbox::{Asks, Where};
 use crate::settings::{Settings, Told};
 use crate::slack::Going;
 use crate::steps::Step;
@@ -140,6 +140,10 @@ pub struct Session {
     /// orchestrator writes anew each time and may leave an item out of for a while.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub items_in: BTreeMap<String, Where>,
+    /// For a session in a sandbox. An orchestrator's is for the deliveries that it starts there from now on. Not to be
+    /// read for a session on this PC.
+    #[serde(default, skip_serializing_if = "Asks::never")]
+    pub asks: Asks,
     /// Not known before the first turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual: Option<Actual>,

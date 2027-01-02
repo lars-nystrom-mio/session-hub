@@ -51,6 +51,7 @@ export component App inherits Window {
     in property <bool> new-sandbox;
     in property <PlaceView> new-place;
     callback choose-new-place(sandbox: bool);
+    in-out property <bool> new-never-asks: true;
     callback look-for-new-place(again: bool);
     // Not for each letter.
     changed new-folder => {
@@ -153,6 +154,10 @@ export component App inherits Window {
     in property <bool> sandbox;
     in property <PlaceView> place;
     callback choose-place(sandbox: bool);
+    // Single items of its plan are to run in the sandbox, though the others aren't.
+    in property <bool> some-there;
+    in property <bool> never-asks;
+    callback choose-asks(never: bool);
     callback look-for-place(again: bool);
     changed settings-open => { if (root.settings-open) { root.look-for-place(false); } }
     callback configure(own: Setup, for-sessions: Setup);
@@ -344,6 +349,7 @@ export component App inherits Window {
                     can-place: root.new-can-place;
                     sandbox: root.new-sandbox;
                     place: root.new-place;
+                    never-asks <=> root.new-never-asks;
                     choose-place(sandbox) => { root.choose-new-place(sandbox); }
                     look-for-place(again) => { root.look-for-new-place(again); }
                     recent: root.recent-folders;
@@ -488,6 +494,9 @@ export component App inherits Window {
                         can-place: root.can-place;
                         sandbox: root.sandbox;
                         place: root.place;
+                        some-there: root.some-there;
+                        never-asks: root.never-asks;
+                        choose-asks(never) => { root.choose-asks(never); }
                         choose-place(sandbox) => { root.choose-place(sandbox); }
                         look-for-place(again) => { root.look-for-place(again); }
                         repos: root.repos;

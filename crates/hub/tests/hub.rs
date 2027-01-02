@@ -111,6 +111,7 @@ fn session_in(folder: &Folder) -> NewSession {
         },
         for_sessions: None,
         deliveries_in: Default::default(),
+        asks: Default::default(),
         brief: String::new(),
     }
 }

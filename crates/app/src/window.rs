@@ -24,7 +24,7 @@ use hub_core::conversation::{Item, Kind};
 use hub_core::figures::today;
 use hub_core::notes::Note;
 use hub_core::pull::Pull;
-use hub_core::sandbox::{Fits, Found as SandboxFound, Where};
+use hub_core::sandbox::{Asks, Fits, Found as SandboxFound, Where};
 use hub_core::search::Found;
 use hub_core::session::{
     Archived, Mode, Need, Place, Role, Session, Setup, State, Update, is_finished, is_to_start,
@@ -220,6 +220,12 @@ impl Window {
         });
         app.on_place_item(|item, sandbox| with(|w| w.place(Some(item.into()), sandbox)));
         app.on_choose_place(|sandbox| with(|w| w.place(None, sandbox)));
+        app.on_choose_asks(|never| {
+            with(|w| {
+                let (session, asks) = (w.selected.clone(), asks(never));
+                w.request(Request::Asks { session, asks }, Window::done);
+            })
+        });
         app.on_look_for_place(|again| {
             with(|w| {
                 let repos = w.repos_in_sandbox();
@@ -880,6 +886,11 @@ impl Window {
             let sandbox = !s.deliveries_in.is_this_pc();
             app.set_can_place(self.has_sbx || sandbox);
             app.set_sandbox(sandbox);
+            app.set_never_asks(s.asks.never());
+            // The choice for an item that the plan has left out shows nowhere.
+            let plan = s.plan.as_ref().filter(|p| !p.over);
+            let mut items = plan.iter().flat_map(|p| &p.items).map(|i| i.key());
+            app.set_some_there(items.any(|key| !s.delivers_in(Some(&key)).is_this_pc()));
             app.set_place(match sandbox {
                 true => view(&all_repos(s)),
                 false => PlaceView::default(),
@@ -1235,6 +1246,7 @@ impl Window {
                 true => Where::Sandbox,
                 false => Where::ThisPc,
             },
+            asks: asks(app.get_new_never_asks()),
             brief: String::new(),
         };
         app.set_new_problem("".into());
@@ -1253,6 +1265,7 @@ impl Window {
             app.set_new_task("".into());
             app.set_new_own(SetupView::default());
             app.set_new_sandbox(false);
+            app.set_new_never_asks(true);
             // The hub tells of a new session before it answers.
             w.choose(&id);
             if let Some(pasted) = w.kept.pictures.remove(NEW) {
@@ -1388,6 +1401,7 @@ impl Window {
             about: result_in_words(e),
             pull: PullRow::of(e.session.pull.as_ref()),
             sandbox: e.session.runs_in.is_sandbox(),
+            never_asks: e.session.asks.never(),
         };
         let works_on = |key: &str| {
             // The newest, if there have been several.
@@ -1409,6 +1423,7 @@ impl Window {
         for r in &mut items {
             if !r.skipped && !over && to_start(&r.key) {
                 r.sandbox = !session.delivers_in(Some(&r.key)).is_this_pc();
+                r.never_asks = session.asks.never();
                 r.places = self.has_sbx || r.sandbox;
             }
         }
@@ -1426,6 +1441,7 @@ impl Window {
             session: e.session.id.clone(),
             pull: PullRow::of(e.session.pull.as_ref()),
             sandbox: e.session.runs_in.is_sandbox(),
+            never_asks: e.session.asks.never(),
             ..Row::default()
         });
         let new = (items, others.collect());
@@ -2174,16 +2190,28 @@ pub fn build_in_words(version: &str) -> String {
     }
 }
 
+/// Claude Code's word for not asking for permission.
+const NEVER: &str = "bypassPermissions";
+
+fn asks(never: bool) -> Asks {
+    match never {
+        true => Asks::Never,
+        false => Asks::AsChosen,
+    }
+}
+
 /// What Claude Code says that it runs with, and before it has said so what was chosen.
 fn runs_with(s: &Session) -> String {
     let (model, mode) = match &s.actual {
         Some(a) => (a.model.as_str(), a.mode.as_str()),
+        None if s.runs_in.is_sandbox() && s.asks.never() => (s.setup.model.as_str(), NEVER),
         None => (s.setup.model.as_str(), s.setup.mode.word()),
     };
     let mode = match mode {
         "plan" => "only plans",
         "manual" => "asks first",
         "acceptEdits" => "edits freely",
+        NEVER => "never asks",
         other => other,
     };
     format!("{}, {mode}", model.trim_start_matches("claude-"))
@@ -2874,7 +2902,10 @@ mod tests {
         let asked = Rc::new(RefCell::new(vec![]));
         let heard = asked.clone();
         let ask = move |r: Request, _| {
-            if matches!(r, Request::Place { .. } | Request::Sandboxes { .. }) {
+            if matches!(
+                r,
+                Request::Place { .. } | Request::Asks { .. } | Request::Sandboxes { .. }
+            ) {
                 heard.borrow_mut().push(r);
             }
         };
@@ -2927,6 +2958,26 @@ mod tests {
             place: Where::Sandbox,
         };
         assert_eq!(asked.take(), [place(Some("session-board#98")), place(None)]);
+        // One item there is enough to choose if its session asks, and the item says what holds.
+        one.deliver_in(Some("session-board#98"), Where::Sandbox);
+        tell(Update::Changed {
+            session: one.clone(),
+        });
+        let never = || {
+            let rows = app.get_plan_items();
+            rows.iter().any(|r| r.sandbox && r.never_asks)
+        };
+        assert!(app.get_some_there() && !app.get_sandbox());
+        assert!(app.get_never_asks() && never());
+        app.invoke_choose_asks(false);
+        let (session, asks) = (one.id.clone(), Asks::AsChosen);
+        assert_eq!(asked.take(), [Request::Asks { session, asks }]);
+        one.asks = asks;
+        tell(Update::Changed {
+            session: one.clone(),
+        });
+        assert!(!app.get_never_asks() && !never());
+
         one.deliver_in(None, Where::Sandbox);
         one.deliver_in(Some("session-board#98"), Where::ThisPc);
         let folders = vec![one.folder.clone()];

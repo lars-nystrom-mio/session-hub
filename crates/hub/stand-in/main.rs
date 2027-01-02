@@ -81,6 +81,8 @@ struct Claude {
     session: String,
     model: String,
     mode: String,
+    /// Started without permission prompts, so it can go back to that.
+    never_asks: bool,
     transcript: PathBuf,
     /// The file with the hub's address and this session's token.
     mcp: Option<String>,
@@ -117,6 +119,8 @@ enum Cut {
     Interrupted,
     InputClosed,
 }
+
+const NEVER_ASKS: &str = "bypassPermissions";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -193,10 +197,24 @@ fn main() {
     let compacted = before.rfind("\"compact_boundary\"").unwrap_or(0);
     let instructions = value("--append-system-prompt-file").map(std::fs::read_to_string);
     let job = before.contains("Scheduled recurring job");
+    let mut mode = value("--permission-mode").unwrap_or("manual".into());
+    // The other stand-in says what Claude Code is up against in its sandbox.
+    let is = std::env::var("STAND_IN_IS").unwrap_or_default();
+    if mode == NEVER_ASKS && is == "root" {
+        eprintln!(
+            "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons"
+        );
+        std::process::exit(1);
+    }
+    if mode == NEVER_ASKS && is == "must-ask" {
+        mode = "manual".into();
+    }
+    let never_asks = mode == NEVER_ASKS;
     let mut claude = Claude {
         session,
         model: value("--model").unwrap_or("sonnet".into()),
-        mode: value("--permission-mode").unwrap_or("manual".into()),
+        mode,
+        never_asks,
         transcript,
         mcp: value("--mcp-config"),
         servers: json!([]),
@@ -425,6 +443,12 @@ impl Claude {
             "set_model" => {
                 self.model = q["model"].as_str().unwrap_or("").into();
                 json!({"model":self.model})
+            }
+            "set_permission_mode" if q["mode"] == NEVER_ASKS && !self.never_asks => {
+                self.out(json!({"type":"control_response","response":
+                    {"subtype":"error","request_id":v["request_id"],"error":"Cannot set permission mode to \
+                     bypassPermissions because the session was not launched with --dangerously-skip-permissions"}}));
+                return false;
             }
             "set_permission_mode" => {
                 self.mode = q["mode"].as_str().unwrap_or("").into();
@@ -785,6 +809,11 @@ impl Claude {
 
     fn ask_permission(&mut self) -> Result<(), Cut> {
         let command = json!({"command":"touch made-by-stand-in","description":"Create a file"});
+        if self.mode == NEVER_ASKS {
+            let id = self.call("Bash", command);
+            self.returned(&id, "(Bash completed with no output)", false);
+            return self.say_all("Nobody was asked.");
+        }
         let (id, answer) = self.ask("Bash", command)?;
         if answer["behavior"] == "allow" {
             self.returned(&id, "(Bash completed with no output)", false);

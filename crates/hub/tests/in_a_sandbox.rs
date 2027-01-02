@@ -7,7 +7,7 @@ use hub::store::{IN_A_SANDBOX, Record, Store};
 use hub_core::claude::messages_given;
 use hub_core::conversation::{Item, Kind};
 use hub_core::pull::{PullState, Status};
-use hub_core::sandbox::{Fits, Found, Where};
+use hub_core::sandbox::{Asks, Fits, Found, Where};
 use hub_core::session::{Mode, Place, Role, Session, Setup, State, Update};
 use hub_core::wire::{NewSession, Request};
 use serde_json::{Value, json};
@@ -76,6 +76,7 @@ impl Try {
             setup,
             for_sessions: None,
             deliveries_in: Default::default(),
+            asks: Default::default(),
             brief: String::new(),
         }));
         Try {
@@ -1204,4 +1205,160 @@ fn an_item_for_the_sandbox_is_not_forgotten() {
     t.until(&first.id, State::Stopped);
     refused("pay-again");
     hears(&set, "shop#2 runs in the repository's sandbox");
+}
+
+/// A delivery that the orchestrator has started in the sandbox, at rest.
+fn there(t: &Try, name: &str, mode: Option<&str>) -> String {
+    let mut new = json!({"name":name,"role":"delivery","brief":"hello"});
+    if let Some(mode) = mode {
+        new["permission_mode"] = mode.into();
+    }
+    call(t, &format!("start_session {new}"));
+    let it = named(t, name).unwrap();
+    assert!(it.runs_in.is_sandbox());
+    t.until(&it.id, State::Idle);
+    it.id
+}
+
+fn let_ask(t: &Try, session: &str, asks: Asks) -> Result<Option<String>, String> {
+    let session = session.into();
+    t.ask(Request::Asks { session, asks })
+}
+
+/// Whether the person is asked before it runs a command. They say no.
+fn asks_first(t: &Try, session: &str) -> bool {
+    let before = t.items(session).len();
+    t.send(session, "permission");
+    let asked = wait_for("asked or done", || {
+        if let Some(need) = t.record(session).session.needs.pop() {
+            return Some(Some(need));
+        }
+        let said = t.items(session).split_off(before);
+        let done = said.iter().any(|i| i.text == "Nobody was asked.");
+        done.then_some(None)
+    });
+    if let Some(need) = &asked {
+        assert!(!need.is_question());
+        t.ask(Request::Interrupt {
+            session: session.into(),
+        })
+        .unwrap();
+    }
+    t.until(session, State::Idle);
+    asked.is_some()
+}
+
+#[test]
+fn nobody_is_asked_for_permission_there_unless_the_person_wants_it() {
+    let t = by_choice();
+    let here = begin(&t, "here", "delivery");
+    assert!(here.contains("Started here."), "{here}");
+    let here = named(&t, "here").unwrap().id;
+    t.until(&here, State::Idle);
+    // It is only for a sandbox, whatever a record says.
+    assert!(t.record(&here).session.asks.never());
+    assert!(asks_first(&t, &here));
+    assert!(let_ask(&t, &here, Asks::Never).is_err());
+
+    choose(&t, None, Where::Sandbox);
+    let two = there(&t, "two", None);
+    assert!(!asks_first(&t, &two));
+    let mode = |s: &str| t.record(s).session.actual.unwrap().mode;
+    assert_eq!(mode(&two), "bypassPermissions");
+    // A question is still the person's.
+    t.send(&two, "question");
+    let waits = t.until(&two, State::Waiting);
+    assert!(waits.needs[0].is_question());
+    let session = two.clone();
+    t.ask(Request::Interrupt { session }).unwrap();
+    t.until(&two, State::Idle);
+    // Changed at once, both ways.
+    let starts = t.asked("start");
+    let_ask(&t, &two, Asks::AsChosen).unwrap();
+    assert!(asks_first(&t, &two));
+    let_ask(&t, &two, Asks::Never).unwrap();
+    assert!(!asks_first(&t, &two));
+    assert_eq!(t.asked("start"), starts);
+    // A refused model doesn't undo what was chosen after it.
+    let mut setup = t.record(&two).session.setup;
+    setup.model = "nonsense".into();
+    let (session, for_sessions) = (two.clone(), None);
+    t.ask(Request::Configure {
+        session,
+        setup,
+        for_sessions,
+    })
+    .unwrap();
+    let_ask(&t, &two, Asks::AsChosen).unwrap();
+    wait_for("refused", || {
+        let all = t.items(&two);
+        let mut titles = all.iter().map(|i| &i.title);
+        titles
+            .any(|t| t == "The setting was not changed")
+            .then_some(())
+    });
+    assert_eq!(t.record(&two).session.asks, Asks::AsChosen);
+    assert_ne!(t.record(&two).session.setup.model, "nonsense");
+    // Without a process there is nobody to say what holds.
+    let session = two.clone();
+    t.ask(Request::Stop { session }).unwrap();
+    t.until(&two, State::Stopped);
+    let_ask(&t, &two, Asks::Never).unwrap();
+    assert_eq!(mode(&two), "bypassPermissions");
+
+    let_ask(&t, &t.one, Asks::AsChosen).unwrap();
+    let three = there(&t, "three", None);
+    assert!(asks_first(&t, &three));
+    // One that was started so has to start again for it, and goes on with the same conversation.
+    // What runs in the background isn't ended for it, and the person is told.
+    t.turn(&three, "background 2");
+    let_ask(&t, &three, Asks::Never).unwrap();
+    assert_ne!(mode(&three), "bypassPermissions");
+    let told = t.items(&three).pop().unwrap();
+    assert!(told.text.contains("still asks"), "{}", told.text);
+    wait_for("ended", || {
+        (mode(&three) == "bypassPermissions").then_some(())
+    });
+    assert!(!asks_first(&t, &three));
+    assert_eq!(mode(&three), "bypassPermissions");
+    assert!(t.turn(&three, "count").starts_with("You have sent"));
+
+    // An orchestrator can want it stricter, and not freer.
+    let strict = there(&t, "strict", Some("manual"));
+    assert!(asks_first(&t, &strict));
+    let_ask(&t, &t.one, Asks::Never).unwrap();
+    let plans = there(&t, "plans", Some("plan"));
+    assert!(t.record(&plans).session.asks == Asks::AsChosen);
+    assert_eq!(mode(&plans), "plan");
+}
+
+#[test]
+fn a_sandbox_that_does_not_allow_it_never_gives_more() {
+    let t = by_choice();
+    choose(&t, None, Where::Sandbox);
+    t.made.does("must-ask");
+    let two = there(&t, "two", None);
+    let told = |s: &str, what: &str| {
+        let all = t.items(s);
+        all.iter().filter(|i| i.text.contains(what)).count()
+    };
+    assert!(asks_first(&t, &two));
+    assert_eq!(told(&two, "So it asks."), 1);
+
+    t.made.does("root");
+    begin(&t, "three", "delivery");
+    let three = named(&t, "three").unwrap().id;
+    wait_for("told", || {
+        (told(&three, "Let this session ask for permission") == 1).then_some(())
+    });
+    t.until(&three, State::Stopped);
+    // Only the person can change that, so the orchestrator isn't told how.
+    let read = call(&t, "read_session {\"name\":\"three\"}");
+    assert!(!read.contains("Let this session ask"), "{read}");
+    // And then it starts.
+    let_ask(&t, &three, Asks::AsChosen).unwrap();
+    // Its brief was kept, and goes along.
+    t.send(&three, "go on");
+    t.until(&three, State::Idle);
+    assert!(asks_first(&t, &three));
 }

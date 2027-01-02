@@ -22,6 +22,8 @@ export struct PlanRow {
     key: string,
     // It runs in a sandbox, or is to.
     sandbox: bool,
+    // It doesn't ask for permission there.
+    never-asks: bool,
     // The person can choose where it runs.
     places: bool,
     rail: [RailPart],
@@ -43,7 +45,7 @@ component Item inherits Rectangle {
     background: root.pointed && (root.opens || root.has-buttons) ? Look.hover : transparent;
     accessible-role: button;
     accessible-enabled: root.opens;
-    accessible-label: r.number + " " + r.title + ", " + r.about + (r.sandbox ? ", sandbox" : "");
+    accessible-label: r.number + " " + r.title + ", " + r.about + (r.sandbox ? (r.never-asks ? ", sandbox, never asks" : ", sandbox") : "");
     accessible-action-default => { if (root.opens) { root.open(); } }
     touch := TouchArea {
         enabled: root.opens || root.has-buttons;
@@ -134,7 +136,7 @@ component Item inherits Rectangle {
                 spacing: 5.5px;
                 horizontal-stretch: 0;
                 VerticalLayout { alignment: center; Cube { } }
-                Text { text: "Sandbox"; color: Look.dim; font-size: 14.3px; }
+                Text { text: r.never-asks ? "Sandbox, never asks" : "Sandbox"; color: Look.dim; font-size: 14.3px; }
             }
             if r.pull.text != "": Text {
                 text: r.pull.text;

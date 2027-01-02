@@ -16,7 +16,8 @@ use hub_core::claude::{
 use hub_core::commands::is_clear;
 use hub_core::conversation::{Item, read_transcript};
 use hub_core::failure::Failure;
-use hub_core::session::{Place, Role};
+use hub_core::sandbox::Asks;
+use hub_core::session::{Place, Role, Session};
 use serde_json::Value;
 use std::env::current_exe;
 use std::ffi::OsStr;
@@ -107,6 +108,14 @@ impl Site {
             claude_config: config.claude_config.clone(),
             program: config.program.clone(),
             sandbox,
+        }
+    }
+
+    /// Claude Code's word for how much this session may do without asking. Only in a sandbox can that be everything.
+    pub fn mode(&self, session: &Session) -> &'static str {
+        match &self.sandbox {
+            Some(_) => mode_in_sandbox(session),
+            None => session.setup.mode.word(),
         }
     }
 
@@ -317,6 +326,16 @@ fn launch<T>(
     }))
 }
 
+/// Claude Code's word for not asking for permission at all.
+pub const NEVER_ASKS: &str = "bypassPermissions";
+
+fn mode_in_sandbox(session: &Session) -> &'static str {
+    match session.asks {
+        Asks::Never => NEVER_ASKS,
+        Asks::AsChosen => session.setup.mode.word(),
+    }
+}
+
 impl InSandbox {
     fn start(
         &self,
@@ -332,7 +351,13 @@ impl InSandbox {
         let tools = ready.tools.to_string();
         let args = launch(record, ready, Path::new("claude"), |l| {
             let mcp = OsStr::new(&tools);
-            Launch { mcp, ..l }.inside()
+            let permission_mode = mode_in_sandbox(&record.session);
+            Launch {
+                mcp,
+                permission_mode,
+                ..l
+            }
+            .inside()
         });
         let args = args.ok_or_else(|| not(DAMAGED))?;
         let (command, opening) = sandbox.start(&folder, conversation, &args, &ready.instructions);

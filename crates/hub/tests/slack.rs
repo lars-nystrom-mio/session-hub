@@ -139,6 +139,7 @@ fn session(hub: &Hub, folder: &Folder, text: &str) {
         },
         for_sessions: None,
         deliveries_in: Default::default(),
+        asks: Default::default(),
         brief: String::new(),
     };
     let session = hub.ask(Request::Create(new)).unwrap().unwrap();

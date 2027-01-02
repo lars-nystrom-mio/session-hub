@@ -6,7 +6,7 @@
 //! The two may be of different versions for a while. Each leaves out what it doesn't understand, so something new must
 //! not be needed by the other end.
 use crate::notes::Note;
-use crate::sandbox::Where;
+use crate::sandbox::{Asks, Where};
 use crate::session::{Role, Setup, Update};
 use crate::settings::Settings;
 use crate::slack::Keys;
@@ -36,6 +36,9 @@ pub struct NewSession {
     /// As in `Session`.
     #[serde(default, skip_serializing_if = "Where::is_this_pc")]
     pub deliveries_in: Where,
+    /// Whether those in a sandbox ask for permission, or this one does.
+    #[serde(default)]
+    pub asks: Asks,
     /// What it was started to do. Empty for one that the person started.
     pub brief: String,
 }
@@ -76,6 +79,8 @@ pub enum Request {
         item: Option<String>,
         place: Where,
     },
+    /// Whether a session in a sandbox asks for permission, or the deliveries that an orchestrator starts there.
+    Asks { session: String, asks: Asks },
     /// Ask sbx which sandbox goes with each of these folders. The reply is a list of `Found`, as JSON, and takes a
     /// moment.
     Sandboxes { folders: Vec<PathBuf> },
@@ -217,6 +222,10 @@ mod tests {
                 item: Some("shop#12".into()),
                 place: Where::Sandbox,
             },
+            Request::Asks {
+                session: "s".into(),
+                asks: Asks::AsChosen,
+            },
             Request::Sandboxes {
                 folders: vec!["C:\\a b".into()],
             },
@@ -241,6 +250,7 @@ mod tests {
                 },
                 for_sessions: None,
                 deliveries_in: Where::Sandbox,
+                asks: Asks::AsChosen,
                 brief: String::new(),
             }),
         ] {
