@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessCommandLineInformation,
 };
-use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, FILETIME, HANDLE, UNICODE_STRING};
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_PARAMETER, ERROR_PIPE_BUSY, FILETIME, HANDLE, UNICODE_STRING,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
@@ -78,8 +80,13 @@ pub fn end_others(job: HANDLE, root: u32, service: &Service, within: Duration) -
                 if Instant::now() > until {
                     return Err(Error::other("it took too long"));
                 }
-                let ending: Vec<_> = others.iter().filter_map(|p| kill(*p, job)).collect();
-                for process in ending {
+                let ending = others.iter().map(|p| kill(*p, job));
+                let ending = ending.collect::<Result<Vec<_>>>()?;
+                if ending.iter().all(Option::is_none) {
+                    // They are gone, and the job is about to know.
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                for process in ending.into_iter().flatten() {
                     let left = until.saturating_duration_since(Instant::now());
                     // SAFETY: the handle is open.
                     unsafe {
@@ -114,16 +121,25 @@ fn worked(result: i32) -> Result<()> {
     }
 }
 
+/// Lets whoever serves a pipe know who connects, and not act as them.
+const SECURITY_IDENTIFICATION: u32 = 1 << 16;
+
 /// Who serves a named pipe. This connects to it and hangs up.
 fn server_of(pipe: &str) -> Option<u32> {
     // Each of its instances can be taken for a moment.
     let busy = |e: &Error| e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32);
-    let opened = (0..20).find_map(|_| match OpenOptions::new().access_mode(0).open(pipe) {
-        Err(e) if busy(&e) => {
-            std::thread::sleep(Duration::from_millis(10));
-            None
+    let opened = (0..20).find_map(|_| {
+        match OpenOptions::new()
+            .access_mode(0)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(pipe)
+        {
+            Err(e) if busy(&e) => {
+                std::thread::sleep(Duration::from_millis(10));
+                None
+            }
+            other => Some(other),
         }
-        other => Some(other),
     });
     let file = opened?.ok()?;
     let mut pid = 0;
@@ -150,12 +166,20 @@ fn is_in(process: &OwnedHandle, job: HANDLE) -> bool {
     unsafe { IsProcessInJob(process.as_raw_handle(), job, &mut is) != 0 && is != 0 }
 }
 
-/// Gives its handle, to wait for. Its number can have gone to another process, so it has to be in the job.
-fn kill(pid: u32, job: HANDLE) -> Option<OwnedHandle> {
-    let process = open(pid).ok().filter(|p| is_in(p, job))?;
-    // SAFETY: the handle is open.
+/// Gives its handle, to wait for, or `None` when it is gone. Its number can have gone to another process, so it has to
+/// be in the job.
+fn kill(pid: u32, job: HANDLE) -> Result<Option<OwnedHandle>> {
+    let process = match open(pid) {
+        Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => return Ok(None),
+        // Only the whole job can end one that keeps others out.
+        process => process?,
+    };
+    if !is_in(&process, job) {
+        return Ok(None);
+    }
+    // SAFETY: the handle is open. This fails for one that is ending already.
     unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-    Some(process)
+    Ok(Some(process))
 }
 
 fn program_of(process: &OwnedHandle) -> Option<PathBuf> {
@@ -225,7 +249,8 @@ fn members(job: HANDLE) -> Result<Vec<u32>> {
     Ok(listed.iter().map(|p| *p as u32).collect())
 }
 
-/// A process and all that it and its children have started, of those in the job.
+/// A process and all that it and its children have started, of those in the job. One whose starter has ended isn't known
+/// as theirs, since it can be the session's as well, and that must not go on.
 fn family_of(first: u32, members: &[u32]) -> Result<Vec<u32>> {
     let parents = parents()?;
     let mut family = vec![first];

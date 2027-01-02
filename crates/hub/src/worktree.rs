@@ -311,6 +311,10 @@ pub fn remove_if_merged(w: &Worktree) -> Result<bool, String> {
     }
     let turn = turn_in(&w.repo);
     let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+    // An empty folder is what git leaves when a program works there, such as sbx's service. This removes no other.
+    if std::fs::remove_dir(&w.path).is_ok() {
+        return Ok(true);
+    }
     w.drop_old_mark();
     w.is_whole()?;
     if !git(&w.path, &STATUS)?.is_empty() {
@@ -607,6 +611,10 @@ mod tests {
         run(&r.server(), &["commit", "-q", "-m", "squashed"]);
         run(&r.server(), &["branch", "-q", "-D", "feature"]);
         commit(&r.server(), "later.txt", "later\n");
+        assert_eq!(remove_if_merged(&w), Ok(true));
+        assert!(!w.path.exists());
+        // Git couldn't remove the folder itself.
+        std::fs::create_dir(&w.path).unwrap();
         assert_eq!(remove_if_merged(&w), Ok(true));
         assert!(!w.path.exists());
         // The session may be woken again.
