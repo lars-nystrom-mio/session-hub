@@ -368,7 +368,7 @@ struct Run {
     /// has the conversation from before.
     untouched: Option<bool>,
     /// The last hub ended in the middle of a turn, and the next process goes on with it. Until then none is under way,
-    /// though the record says so.
+    /// though the record says so. Also when its messages were only in line, which the record says.
     cut_off: bool,
     /// Starts whatever the limit says: the person wrote to it, or it is an orchestrator.
     urgent: bool,
@@ -654,6 +654,7 @@ impl Inner {
         // They are in the record, and no longer new when the next one comes.
         r.waiting.clear();
         // No turn began. One that the last hub's end cut off is still there for the next hub to go on with.
+        r.cut_off &= !std::mem::take(&mut r.record.in_line);
         r.record.in_turn = r.cut_off;
         // Going through the notes has to be asked for again, and the person isn't offered to say go before that.
         r.record.session.fresh = false;
@@ -1089,7 +1090,8 @@ impl Inner {
                 }
                 continue;
             }
-            if self.sessions[at].record.resumed >= TRIES {
+            let in_line = record.in_line;
+            if !in_line && record.resumed >= TRIES {
                 self.note(at, "was cut off too many times in a row");
                 let record = &mut self.sessions[at].record;
                 record.in_turn = false;
@@ -1105,7 +1107,11 @@ impl Inner {
                 );
                 continue;
             }
-            self.note(at, "goes on with a turn that was cut off");
+            let what = match in_line {
+                true => "has messages that were in line",
+                false => "goes on with a turn that was cut off",
+            };
+            self.note(at, what);
             let r = &mut self.sessions[at];
             (r.cut_off, r.urgent) = (true, !r.is_child());
             self.set_state(at, State::Queued);
@@ -1144,7 +1150,8 @@ impl Inner {
         let known = r.untouched.take();
         r.urgent = false;
         let waiting = std::mem::take(&mut r.waiting);
-        let cut_off = std::mem::take(&mut r.cut_off);
+        let in_line = std::mem::take(&mut r.record.in_line);
+        let cut_off = std::mem::take(&mut r.cut_off) && !in_line;
         let before = r.record.unanswered.len().saturating_sub(waiting.len());
         // What an earlier process was sent and never gave to Claude. A process that runs already has it.
         let mut texts = match known {
@@ -1436,6 +1443,7 @@ impl Inner {
             direct: vec![],
             reports: vec![],
             in_turn: false,
+            in_line: false,
             unanswered: vec![],
             resumed: 0,
             conversation: None,
@@ -1494,7 +1502,9 @@ impl Inner {
                 false
             };
         let record = &mut self.sessions[at].record;
-        record.in_turn = true;
+        if !std::mem::replace(&mut record.in_turn, true) {
+            record.in_line = !running && !launched;
+        }
         record.session.put_away = false;
         record.figures.goes_on();
         let plan = record.session.plan.as_mut();
@@ -2810,6 +2820,7 @@ impl Inner {
                 self.sessions[at].at_work = true;
                 self.sessions[at].failure = None;
                 self.sessions[at].record.in_turn = true;
+                self.sessions[at].record.in_line = false;
                 self.set_state(at, State::Working);
             }
             "command_lifecycle" => self.follow(at, v),
