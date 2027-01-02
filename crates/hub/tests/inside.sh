@@ -33,6 +33,8 @@ another() {
 begin() {
     rm -f "$HOME/in"
     mkfifo "$HOME/in"
+    # Or what the last one said could be taken for this one's.
+    : >"$HOME/out"
     sh -c "$start" hub-start "$id" "$@" <"$HOME/in" >"$HOME/out" 2>"$HOME/err" &
     started=$!
     exec 5>"$HOME/in"
@@ -45,6 +47,13 @@ until_said() {
         sleep 0.05
     done
     check "says $1" "$1" "$(cat "$HOME/out")"
+}
+until_running() { # <how many> <command line>
+    for _ in $(seq 200); do
+        [ "$(pgrep -fxc "$2")" = "$1" ] && return
+        sleep 0.05
+    done
+    check "$1 of $2 are running" "$1" "$(pgrep -fxc "$2")"
 }
 finish() { sh -c "$end" hub-end "$id" 5>&- | head -1; }
 
@@ -133,11 +142,31 @@ check "what it left running ends with it" "" "$(pgrep -fx "sleep 61")"
 hang_up
 check "so nothing is left" "hub free none" "$(finish)"
 
+# It starts more while the script looks for what it left.
+program starts-more <<'X'
+setsid sh -c 'while :; do sleep 64 & sleep 0.002; done' >/dev/null 2>&1 </dev/null 9>&- &
+sleep 0.2
+X
+for _ in 1 2 3 4 5; do
+    another
+    begin "$HOME/starts-more"
+    until_said hub_ready
+    role
+    until_said hub_ended
+    more=$(pgrep -fc "sleep 64")
+    hang_up
+    [ "$more" = 0 ] || break
+done
+check "nor does what that starts meanwhile go on" 0 "$more"
+pkill -KILL -f "sleep 64"
+
 another
 begin "$HOME/leaves" works
 until_said hub_ready
 role
 until_said "left it"
+# Until then they have the program's name, and would be killed with it.
+until_running 2 "sleep 61"
 kill -KILL "$started"
 pkill -KILL -f "$HOME/leaves"
 hang_up 2>/dev/null
@@ -148,6 +177,7 @@ check "for certain" "" "$(pgrep -fx "sleep 61")"
 
 another
 HUB_CONVERSATION=$id sleep 63 &
+until_running 1 "sleep 63"
 check "what has only the mark is ended as well" "hub ended none" "$(finish)"
 check "for certain" "" "$(pgrep -fx "sleep 63")"
 

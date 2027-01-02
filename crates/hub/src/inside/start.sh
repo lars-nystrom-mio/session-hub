@@ -28,9 +28,15 @@ if IFS= read -r line && printf %s "$line" | base64 -d >"$role"; then
     HUB_CONVERSATION=$id "$@" --append-system-prompt-file "$role"
     code=$?
     # As on the PC, nothing that it left running goes on without it.
-    for open in $(grep -lsz "^HUB_CONVERSATION=$id\$" /proc/[0-9]*/environ); do
-        pid=${open#/proc/}
-        kill -KILL "${pid%%/*}" 2>/dev/null
+    # Again until there is nothing, for what was started meanwhile.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        left=$(grep -lsz "^HUB_CONVERSATION=$id\$" /proc/[0-9]*/environ)
+        [ -n "$left" ] || break
+        for open in $left; do
+            pid=${open#/proc/}
+            kill -KILL "${pid%%/*}" 2>/dev/null
+        done
+        sleep 0.1
     done
 else
     echo "The session's instructions did not arrive." >&2
