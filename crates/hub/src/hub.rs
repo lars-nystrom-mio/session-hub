@@ -366,7 +366,8 @@ struct Run {
     /// The process hasn't been given anything yet, also when it was started only for its commands. Says whether Claude
     /// has the conversation from before.
     untouched: Option<bool>,
-    /// The last hub ended in the middle of a turn, and the next process goes on with it.
+    /// The last hub ended in the middle of a turn, and the next process goes on with it. Until then none is under way,
+    /// though the record says so.
     cut_off: bool,
     /// Starts whatever the limit says: the person wrote to it, or it is an orchestrator.
     urgent: bool,
@@ -651,6 +652,8 @@ impl Inner {
         r.urgent = false;
         // They are in the record, and no longer new when the next one comes.
         r.waiting.clear();
+        // No turn began. One that the last hub's end cut off is still there for the next hub to go on with.
+        r.record.in_turn = r.cut_off;
         self.set_state(at, State::Stopped);
         let mut kept = self.sessions[at].record.unanswered.clone();
         kept.retain(|m| !is_of_the_moment(&m.text));
@@ -900,7 +903,7 @@ impl Inner {
             }
             Request::Afresh { session, go } => {
                 let at = self.find(&session)?;
-                let on_its_way = self.sessions[at].record.in_turn;
+                let on_its_way = self.sessions[at].in_turn();
                 let session = &mut self.sessions[at].record.session;
                 if !go {
                     session.fresh = false;
@@ -1520,7 +1523,7 @@ impl Inner {
         let r = &self.sessions[at];
         let resting = matches!(r.record.session.state, State::Idle | State::Stopped);
         // Between two turns a message may be on its way to Claude.
-        if !resting || r.record.in_turn || !r.waiting.is_empty() || r.git {
+        if !resting || r.in_turn() || !r.waiting.is_empty() || r.git {
             return Err("Wait until the turn has ended, and clear it then.".into());
         }
         if r.last.is_none() {
@@ -1528,6 +1531,13 @@ impl Inner {
         }
         if r.is_child() {
             return self.start_afresh(at, Afresh::default());
+        }
+        if self.quitting {
+            return Err("The hub is ending.".into());
+        }
+        if r.process.is_none() {
+            // Nothing is let go of when it can't start.
+            self.launch(at)?;
         }
         self.let_go(at);
         self.sessions[at].record.session.fresh = true;
@@ -1565,6 +1575,10 @@ impl Inner {
         r.record.begun_there = new.begun_there;
         r.record.known = None;
         r.record.in_turn = false;
+        // Nor is there anything left of a turn that was cut off.
+        r.cut_off = false;
+        r.record.resumed = 0;
+        r.record.figures.turn_over();
         let to = now() / 1_000_000;
         let session = &mut r.record.session;
         session.earlier.push(Earlier { n, from, to });
@@ -3716,6 +3730,11 @@ impl Run {
             id: self.record.session.id.clone(),
             all: self.commands.clone(),
         }
+    }
+
+    /// A turn is under way, or a message is on its way to Claude.
+    fn in_turn(&self) -> bool {
+        self.record.in_turn && !self.cut_off
     }
 
     /// Started by an orchestrator, or at least not one itself.
