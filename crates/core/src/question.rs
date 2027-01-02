@@ -1,6 +1,6 @@
 //! What an orchestrator asks the person without waiting for the answer. The hub keeps the questions, and an answer goes
 //! back as the person's own message.
-use crate::line;
+use crate::{line, sentence};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -47,13 +47,13 @@ pub fn change(
         all.remove(old);
         return Ok(all);
     }
-    let text = line(&input["question"], 500);
+    let text = sentence(&input["question"], 1500);
     if text.is_empty() {
         return Err("Give the question that they have to decide.".into());
     }
     let choice = |v: &Value| Choice {
-        label: line(&v["label"], 100),
-        leads_to: line(&v["leads_to"], 300),
+        label: sentence(&v["label"], 100),
+        leads_to: sentence(&v["leads_to"], 500),
     };
     let choices = input["choices"].as_array().into_iter().flatten();
     let choices: Vec<_> = choices.map(choice).collect();
@@ -70,7 +70,7 @@ pub fn change(
         text,
         choices,
         recommend,
-        why: line(&input["why"], 300),
+        why: sentence(&input["why"], 500),
         since: old.map_or(now, |at| all[at].since),
     };
     match old {
@@ -102,6 +102,22 @@ mod tests {
     fn shipping() -> Value {
         json!({"name":"shipping","question":"Can a gift card pay\nfor shipping?","recommend":2,"why":"As today",
             "choices":[{"label":"Yes","leads_to":"One more row"},{"label":"No","leads_to":"Nothing changes"}]})
+    }
+
+    #[test]
+    fn a_long_question_is_whole_or_says_that_it_is_not() {
+        let asked = |text: String| {
+            let mut all = shipping();
+            all["question"] = text.into();
+            change(&[], &all, "a".into(), 5).unwrap()[0].text.clone()
+        };
+        let whole = "ord ".repeat(300).trim_end().to_string();
+        assert_eq!(asked(whole.clone()), whole);
+        let cut = asked("längre ".repeat(300));
+        assert!(cut.ends_with("längre…"), "{cut}");
+        assert!(cut.chars().count() <= 1500);
+        let link = asked(format!("Use {}", "x".repeat(2000)));
+        assert_eq!(link.chars().count(), 1500);
     }
 
     #[test]

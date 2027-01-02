@@ -114,23 +114,31 @@ pub fn of_request(tool: &str, input: &Value) -> String {
     }
 }
 
+/// What a request says of itself, and then what to know about it.
 pub fn about(need: &Need) -> String {
-    let input = &need.input;
-    let s = |k: &str| input[k].as_str().filter(|t| !t.is_empty());
-    let mut parts: Vec<&str> = vec![];
-    parts.extend(match need.tool.as_str() {
+    let mut parts: Vec<&str> = says(need).into_iter().collect();
+    parts.extend(warnings(need));
+    parts.join("\n")
+}
+
+/// The file, or the session's own words for a command.
+pub fn says(need: &Need) -> Option<&str> {
+    let s = |k: &str| need.input[k].as_str().filter(|t| !t.is_empty());
+    match need.tool.as_str() {
         "Edit" | "Write" => s("file_path"),
         "Bash" | "PowerShell" => s("description"),
         _ => None,
-    });
-    for (key, text) in [
+    }
+}
+
+pub fn warnings(need: &Need) -> Vec<&'static str> {
+    let all = [
         ("replace_all", "Every place in the file."),
         ("run_in_background", "It runs on in the background."),
         ("dangerouslyDisableSandbox", "Outside the sandbox."),
-    ] {
-        parts.extend((input[key] == true).then_some(text));
-    }
-    parts.join("\n")
+    ];
+    let all = all.into_iter().filter(|(key, _)| need.input[key] == true);
+    all.map(|(_, text)| text).collect()
 }
 
 /// All of what the person is about to allow.

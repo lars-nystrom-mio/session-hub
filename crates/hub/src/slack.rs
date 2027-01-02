@@ -79,6 +79,7 @@ pub fn start(desk: Desk) -> Sender<News> {
         sessions: BTreeMap::new(),
         all: false,
         answered: vec![],
+        headings: BTreeMap::new(),
         settled: VecDeque::new(),
         trouble: None,
         failures: 0,
@@ -126,6 +127,8 @@ struct Worker {
     sent: Vec<(Name, (String, String))>,
     /// Those of them that say already how they were answered. The hub's word that they no longer wait comes later.
     answered: Vec<Name>,
+    /// What those messages begin with. Not kept on disk, since it has names.
+    headings: BTreeMap<Name, Value>,
     /// Messages that have been answered. Slack can tell of the same press twice.
     settled: VecDeque<String>,
     trouble: Option<String>,
@@ -242,6 +245,7 @@ impl Worker {
             self.listener = None;
             if self.slack.how == How::Off && self.all && !self.sent.is_empty() {
                 self.sent.clear();
+                self.headings.clear();
                 self.save_sent();
             }
             return None;
@@ -281,7 +285,11 @@ impl Worker {
                             let left = left.min(self.desk.place.wait);
                             next = Some(next.map_or(left, |n| n.min(left)));
                         }
-                        _ => new.push((name.clone(), message::of(s, &ask, self.slack.how))),
+                        _ => {
+                            let heading =
+                                (self.slack.how == How::Answer).then(|| message::heading(s, &ask));
+                            new.push((name.clone(), message::of(s, &ask, self.slack.how), heading));
+                        }
                     }
                 }
                 waits.push(name);
@@ -291,7 +299,10 @@ impl Worker {
             let (name, (channel, ts)) = self.sent[at].clone();
             let changed = match self.answered.contains(&name) {
                 true => Ok(()),
-                false => self.change(&channel, &ts, "This no longer waits for you."),
+                false => {
+                    let heading = self.headings.get(&name);
+                    self.change(&channel, &ts, message::OVER, &message::over(heading))
+                }
             };
             // A message that the person has removed is no trouble.
             if let Err(t) = changed
@@ -300,11 +311,20 @@ impl Worker {
                 return Err(t);
             }
             self.sent.remove(at);
+            self.headings.remove(&name);
             self.answered.retain(|n| *n != name);
             self.save_sent();
         }
-        for (name, (text, blocks)) in new {
-            let place = self.write(&text, &blocks)?;
+        for (name, (text, blocks), heading) in new {
+            let place = match self.write(&text, &blocks) {
+                // Slack doesn't take this one as it looks, which must not hold up the others.
+                Err(t) if !t.passes => self.write(&text, &message::only_told(&text))?,
+                place => place?,
+            };
+            match heading {
+                Some(heading) => self.headings.insert(name.clone(), heading),
+                None => self.headings.remove(&name),
+            };
             self.sent.push((name, place));
             self.save_sent();
         }
@@ -320,9 +340,9 @@ impl Worker {
         Ok((part("channel"), part("ts")))
     }
 
-    fn change(&self, channel: &str, ts: &str, text: &str) -> Result<(), Trouble> {
+    fn change(&self, channel: &str, ts: &str, text: &str, blocks: &Value) -> Result<(), Trouble> {
         let bot = self.keys.bot.as_deref().unwrap_or_default();
-        let said = json!({"channel":channel,"ts":ts,"text":text,"blocks":message::plain(text)});
+        let said = json!({"channel":channel,"ts":ts,"text":text,"blocks":blocks});
         self.api.post("chat.update", bot, &said).map(drop)
     }
 
@@ -366,12 +386,14 @@ impl Worker {
             let ask = asked_by(s).into_iter().find(|a| a.id(s) == pressed.ask)?;
             Some((s, ask))
         });
-        let said = match waiting {
-            None => "This no longer waits for you.".to_string(),
+        let (text, blocks) = match waiting {
+            None => {
+                let name = (pressed.session.clone(), pressed.ask.clone());
+                (message::OVER, message::over(self.headings.get(&name)))
+            }
             Some((s, ask)) => {
-                let title = message::title(s, &ask);
                 match self.answer(s, &ask, &pressed.answer) {
-                    Ok(said) => format!("{title}\n{said}"),
+                    Ok(said) => (said.text, message::answered(s, &ask, &said)),
                     Err(why) => {
                         // The buttons stay, so that the person can try again.
                         let _ = self.write(&why, &message::plain(&why));
@@ -386,13 +408,18 @@ impl Worker {
         }
         let name = (pressed.session, pressed.ask);
         // If this fails, the message is changed when the hub says that it no longer waits.
-        if self.change(channel, ts, &said).is_ok() {
+        if self.change(channel, ts, text, &blocks).is_ok() {
             self.answered.push(name);
         }
     }
 
     /// Answer as the window would. Gives what to say about it in Slack.
-    fn answer(&self, s: &Session, ask: &Ask, answer: &message::Answer) -> Result<String, String> {
+    fn answer(
+        &self,
+        s: &Session,
+        ask: &Ask,
+        answer: &message::Answer,
+    ) -> Result<message::Said, String> {
         let (request, said) = message::request(s, ask, answer)?;
         (self.desk.ask)(request)?;
         Ok(said)
