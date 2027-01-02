@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -99,31 +100,33 @@ impl Archive {
         (found, unread)
     }
 
-    /// The records of every archived session, and how many couldn't be read. It reads all files, so it isn't for the
-    /// hub's own thread.
-    pub fn records(&self) -> (Vec<Record>, usize) {
-        let (mut found, mut unread) = (vec![], 0);
-        let files = files_in(&self.folder).into_iter();
-        for path in files.filter(|p| matches!(ending(p), "zip" | "moving" | "restoring")) {
-            let all = open(&path).and_then(|mut zip| Ok((contents(&mut zip)?.sessions, zip)));
-            let Ok((ids, mut zip)) = all else {
-                unread += 1;
-                continue;
-            };
-            for id in ids {
-                let mut bytes = vec![];
-                let file = zip.by_name(&format!("sessions/{id}/session.json"));
-                let read = file.map_err(|e| e.to_string()).and_then(|mut f| {
-                    f.read_to_end(&mut bytes).map_err(in_words)?;
-                    read_from(&bytes, &id)
-                });
-                match read {
-                    Ok(r) => found.push(r),
-                    Err(_) => unread += 1,
-                }
+    /// The files with sessions in them that may not be in their folders. A file that a hub renames while the folder is
+    /// listed may be missing under both names, so this lists it until it gets the same twice.
+    fn holding(&self) -> BTreeSet<PathBuf> {
+        let holds = |p: &PathBuf| matches!(ending(p), "zip" | "moving" | "restoring");
+        let list = || -> BTreeSet<_> { files_in(&self.folder).into_iter().filter(holds).collect() };
+        let mut last = list();
+        loop {
+            let now = list();
+            if now == last {
+                return now;
             }
+            last = now;
         }
-        (found, unread)
+    }
+
+    /// The records of every archived session, and how many couldn't be read. It reads all files, and again if a hub has
+    /// renamed one meanwhile, so it isn't for the hub's own thread.
+    pub fn records(&self) -> (Vec<Record>, usize) {
+        let mut files = self.holding();
+        loop {
+            let read = records_in(&files);
+            let now = self.holding();
+            if now == files {
+                return read;
+            }
+            files = now;
+        }
     }
 
     /// What to call the file for an orchestrator, so that the person knows it when they see it in a folder.
@@ -230,12 +233,12 @@ impl Archive {
             if !from.exists() {
                 return Ok(());
             }
-            std::fs::rename(from, old(id)).map_err(in_words)
+            move_folder(&from, &old(id)).map_err(in_words)
         });
         let named = || std::fs::rename(moving, moving.with_extension("zip")).map_err(in_words);
         if let Err(e) = all.and_then(|()| named()) {
             for id in ids.iter().filter(|id| old(id).exists()) {
-                std::fs::rename(old(id), self.sessions.join(id)).map_err(in_words)?;
+                move_folder(&old(id), &self.sessions.join(id)).map_err(in_words)?;
             }
             let _ = std::fs::remove_file(moving);
             return Err(e);
@@ -331,6 +334,42 @@ impl Archive {
         let _ = std::fs::remove_file(done);
         Ok(ids)
     }
+}
+
+/// Windows doesn't move a folder while a file in it is open, and figures.cmd may be reading one.
+fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 0..20 {
+        match std::fs::rename(from, to) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+            done => return done,
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::fs::rename(from, to)
+}
+
+fn records_in(files: &BTreeSet<PathBuf>) -> (Vec<Record>, usize) {
+    let (mut found, mut unread) = (vec![], 0);
+    for path in files {
+        let all = open(path).and_then(|mut zip| Ok((contents(&mut zip)?.sessions, zip)));
+        let Ok((ids, mut zip)) = all else {
+            unread += 1;
+            continue;
+        };
+        for id in ids {
+            let mut bytes = vec![];
+            let file = zip.by_name(&format!("sessions/{id}/session.json"));
+            let read = file.map_err(|e| e.to_string()).and_then(|mut f| {
+                f.read_to_end(&mut bytes).map_err(in_words)?;
+                read_from(&bytes, &id)
+            });
+            match read {
+                Ok(r) => found.push(r),
+                Err(_) => unread += 1,
+            }
+        }
+    }
+    (found, unread)
 }
 
 fn files_in(folder: &Path) -> Vec<PathBuf> {
@@ -587,5 +626,44 @@ mod tests {
         assert!(archive.unpack("x.zip").is_err());
         assert_eq!(archive.list().0.len(), 1);
         assert!(!archive.sessions.join(A).exists() && !archive.sessions.join(B).exists());
+    }
+
+    #[test]
+    fn it_is_packed_although_someone_reads_a_record() {
+        let (_data, archive) = filled();
+        let read = File::open(archive.sessions.join(B).join("session.json")).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                drop(read);
+            });
+            archive.pack("x.zip", "x", 1, &ids()).unwrap();
+        });
+    }
+
+    #[test]
+    fn figures_miss_nothing_while_it_is_packed_or_comes_back() {
+        let (data, archive) = filled();
+        for id in [A, B] {
+            let mut r = read(&archive.sessions.join(id).join("session.json"), id).unwrap();
+            let day = serde_json::json!([{"day":"2027-01-02","ran":{},"counts":{"turns":1}}]);
+            r.figures.days = serde_json::from_value(day).unwrap();
+            crate::store::replace(&archive.sessions.join(id).join("session.json"), &r).unwrap();
+        }
+        // In the way of a file, so that one is undone.
+        std::fs::create_dir_all(archive.folder.join("y.zip/z")).unwrap();
+        for n in 0..60 {
+            std::thread::scope(|s| {
+                let moved = s.spawn(|| match n % 3 {
+                    0 => archive.pack("y.zip", "y", 1, &ids()).is_ok(),
+                    1 => archive.pack("x.zip", "x", 1, &ids()).is_ok(),
+                    _ => archive.unpack("x.zip").is_ok(),
+                });
+                while !moved.is_finished() {
+                    let all = crate::figures::summary(&data.0, "2027-01-02", "2027-01-02");
+                    assert!(all.contains("Turns: 2\n"), "{n}: {all}");
+                }
+            });
+        }
     }
 }
