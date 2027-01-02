@@ -3096,6 +3096,7 @@ fn a_delivery_does_not_go_on_in_half_a_worktree() {
     let hub = hub_in(&folder);
     let id = create(&hub, new).unwrap();
     let mut w = Window::on_only(&hub, "x");
+    let mut parent = Window::on_only(&hub, "Beställningar");
     send(&hub, &id, &start("x", "delivery", "hello")).unwrap();
     w.until("idle", |w| w.state == State::Idle);
     let x = session(&hub, "x");
@@ -3114,6 +3115,61 @@ fn a_delivery_does_not_go_on_in_half_a_worktree() {
     });
     assert_eq!(w.state, State::Stopped);
     assert!(x.folder.join("new.txt").is_file());
+    // Only the person is told to delete anything.
+    let told = format!(
+        "The folder {} is only half a worktree, so the session can't work there. Git may still be at work on it, or \
+         was cut off while it made or removed it. Try again in ten minutes. If that doesn't help, copy what you want \
+         to keep from the folder and then delete it. The next message makes a new one. Commits are kept, but changes \
+         that weren't committed are only in the folder.",
+        x.folder.components().collect::<PathBuf>().display()
+    );
+    let error = w.items.iter().find(|i| i.kind == Kind::Error).unwrap();
+    assert_eq!(error.title, "The session could not start");
+    assert_eq!(error.text, told);
+    parent.until("told", |w| {
+        let text = "Session x could not start: its worktree is only half there. Leave the folder alone, since there \
+                    may be work in it that isn't committed. The person has been told what to do. It won't go on by \
+                    itself. Write to it with message_session to have it go on, or tell the person if it keeps failing.";
+        w.items.iter().any(|i| i.text.contains(text))
+    });
+    send(&hub, &id, &call("read_session", json!({"name":"x"}))).unwrap();
+    parent.until("read", |w| {
+        let text = "Error The session could not start\nIts worktree is only half there. Leave the folder alone, since \
+                    there may be work in it that isn't committed. The person has been told what to do.";
+        w.items.iter().any(|i| i.text.contains(text))
+    });
+    assert!(parent.items.iter().all(|i| !i.text.contains("delete it")));
+    std::fs::remove_dir_all(&x.folder).unwrap();
+    send(&hub, &x.id, "go on").unwrap();
+    w.until_said("You said: go on");
+    assert!(x.folder.join(".git").is_file());
+    quit(&hub);
+}
+
+#[test]
+fn a_session_at_rest_in_half_a_worktree_gets_a_new_one() {
+    let folder = Folder::new();
+    let new = session_in(&folder);
+    let mine = new.folder.clone();
+    git(&mine, &["init", "-q"]);
+    git(&mine, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let hub = hub_in(&folder);
+    let id = create(&hub, new).unwrap();
+    let mut w = Window::on_only(&hub, "x");
+    let since = Instant::now();
+    send(&hub, &id, &start("x", "delivery", "background 4")).unwrap();
+    w.until("idle", |w| w.state == State::Idle);
+    let x = session(&hub, "x");
+    std::fs::remove_file(x.folder.join(".git")).unwrap();
+    let to_terminal = Request::ToTerminal {
+        session: x.id.clone(),
+    };
+    let e = hub.ask(to_terminal).unwrap_err();
+    assert!(e.contains("The next message makes a new one."), "{e}");
+    // The process would have answered the message in the folder that is gone. What it has in the background ends first.
+    w.until("ended", |w| w.state == State::Stopped);
+    let took = since.elapsed();
+    assert!(took > Duration::from_secs(4), "{took:?}");
     std::fs::remove_dir_all(&x.folder).unwrap();
     send(&hub, &x.id, "go on").unwrap();
     w.until_said("You said: go on");

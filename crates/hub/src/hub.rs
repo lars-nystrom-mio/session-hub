@@ -19,7 +19,7 @@ use crate::terminal::Went;
 use crate::timers::Running;
 use crate::tools::{Call, Desk, Tools};
 use crate::wording::{Versions, version_of};
-use crate::worktree::{Worktree, name_for};
+use crate::worktree::{FOR_ITS_ORCHESTRATOR, Worktree, is_half, name_for};
 use base64::prelude::*;
 use hub_core::account::{Account, api_key};
 use hub_core::claude::made_of;
@@ -411,7 +411,8 @@ struct Run {
     busy: bool,
     /// Its folder isn't in a repository, so there is no worktree to make.
     plain: bool,
-    /// Its process was started with settings that have changed since, and that a running one can't take.
+    /// Its process was started with settings that have changed since, and that a running one can't take. Or its worktree
+    /// is only half there.
     outdated: bool,
     /// The folders that its process was started with, besides its own.
     began_with: Vec<PathBuf>,
@@ -798,6 +799,11 @@ impl Inner {
         let known = self.transcript(at).is_ok();
         let items = told_of_kept(kept.len(), known).into_iter().chain([error]);
         self.add(at, items.collect());
+        let why = if is_half(why) {
+            &format!("its {FOR_ITS_ORCHESTRATOR}")
+        } else {
+            why
+        };
         self.tell_parent(at, &format!("could not start: {why}"), !kept.is_empty());
     }
 
@@ -2554,7 +2560,18 @@ impl Inner {
         if !matches!(self.transcript(at), Ok(Some(_))) {
             return Err("There is no conversation to open yet. Write something first.".into());
         }
-        let ready = self.get_ready(at, true).map_err(|NotStarted(_, e)| e)?;
+        let ready = match self.get_ready(at, true) {
+            Ok(ready) => ready,
+            Err(NotStarted(_, e)) => {
+                // The next message makes a new worktree, but only when it starts a process. So this one ends, as soon as
+                // nothing is lost by it.
+                if is_half(&e) {
+                    let r = &mut self.sessions[at];
+                    r.outdated = r.process.is_some();
+                }
+                return Err(e);
+            }
+        };
         let record = &self.sessions[at].record;
         let run = self.site(at).in_terminal(record, &ready)?;
         let run = serde_json::to_string(&run).map_err(|e| e.to_string())?;
@@ -4011,7 +4028,11 @@ impl Run {
             .iter()
             .filter(|i| ![FROM_SANDBOX, HELP].contains(&&*i.title))
         {
-            let text = cut(&i.text, LETTERS);
+            let text = if is_half(&i.text) {
+                format!("Its {FOR_ITS_ORCHESTRATOR}.")
+            } else {
+                cut(&i.text, LETTERS)
+            };
             s += &format!("\n{:?} {}\n{text}\n", i.kind, i.title);
             if !i.pictures.is_empty() {
                 s += &format!("({})\n", pictures::count(i.pictures.len()));
