@@ -3532,9 +3532,6 @@ impl Inner {
         let r = &mut self.sessions[at];
         let began = std::mem::take(&mut r.at_work);
         let failure = Failure::of_turn(v, r.failure.take(), began);
-        if failure == Failure::Resume {
-            r.failure = Some(failure);
-        }
         r.begun.clear();
         // When the hub ends it cuts turns short, and the next one goes by the transcript.
         if !self.quitting {
@@ -3581,6 +3578,7 @@ impl Inner {
         }
         if v["is_error"] == true && !aborted {
             self.had_an_error(at, failure);
+            self.sessions[at].failure = Some(failure).filter(|f| *f == Failure::Resume);
             if !goes_on || self.quitting {
                 self.tell_parent(at, "had an error and has stopped working", false);
             }
