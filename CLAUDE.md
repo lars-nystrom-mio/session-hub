@@ -61,4 +61,14 @@ Work is planned as GitHub issues and milestones. One issue is one pull request, 
 
 Write issues, pull requests, commits and sample content as if anyone can read them: nothing about the owner's employer, colleagues, accounts, computers or private plans. Say "the owner", not a name.
 
-Claude may squash-merge its own pull requests here once CI is green and no question to the owner is open. The exception is what sessions are told about their role (`crates/hub/src/roles.rs`): the owner approves every change to that text, so show the exact wording before and after, and wait. On the owner's PC, work in a git worktree, never in the clone itself. Only modules are written there, in `crates/app/modules/own`.
+Claude may squash-merge its own pull requests here once CI is green and no question to the owner is open. One with a default counts as open until it is answered. The exception to merging them is what sessions are told: their role (`crates/hub/src/roles.rs`), the descriptions of the tools (`crates/hub/src/tools.rs`) and what the hub writes to them. The owner approves every change to those texts, so show the exact wording before and after, and wait. On the owner's PC, work in a git worktree, never in the clone itself. Only modules are written there, in `crates/app/modules/own`.
+
+## From pull request to merge
+
+- Run the code-review skill as soon as the pull request is open, while CI runs. Give the level: `medium`, or `low` for a few lines or only text. Push the fixes together.
+- Fix what it finds in your change. Anything else it finds becomes an issue, unless there is one already. Review again only if the fixes changed the design or added behaviour.
+- Something broken that isn't part of the issue gets an issue of its own too, unless it stops your work.
+- A change without Rust or Slint doesn't need the cargo checks locally, since CI runs them.
+- CI has to be green on the pull request's last commit before the merge.
+- If `main` has moved, rebase locally and run the checks there. Push the rebase and wait for CI only if there were conflicts or `main` changed the same files. Otherwise leave it unpushed, since a push starts CI anyway, and merge the commit that CI has passed.
+- Force-push only your own branch. Delete it after the merge with `git push origin --delete <branch>`. `gh pr merge --delete-branch` may try to switch to `main`, which is checked out elsewhere.
