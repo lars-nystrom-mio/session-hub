@@ -434,7 +434,7 @@ fn an_orchestrator_is_refused() {
     t.end();
     let mut record = t.record(&t.one);
     record.version = IN_A_SANDBOX;
-    record.runs_in = serde_json::from_value(json!({"sandbox":t.made.name})).unwrap();
+    record.session.runs_in = serde_json::from_value(json!({"sandbox":t.made.name})).unwrap();
     t.store().save(&record).unwrap();
     t.again();
     let one = t.one.clone();

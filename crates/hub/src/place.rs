@@ -16,8 +16,7 @@ use hub_core::claude::{
 use hub_core::commands::is_clear;
 use hub_core::conversation::{Item, read_transcript};
 use hub_core::failure::Failure;
-use hub_core::session::Role;
-use serde::{Deserialize, Serialize};
+use hub_core::session::{Place, Role};
 use serde_json::Value;
 use std::env::current_exe;
 use std::ffi::OsStr;
@@ -28,30 +27,6 @@ use std::time::Duration;
 
 /// How long Claude Code gets to say what is open in terminals. A window gives up on the hub after longer than this.
 const TIME_TO_LOOK: Duration = Duration::from_secs(8);
-
-/// Kept in a session's record. One that this hub doesn't know can't be read, and then the session is left out. It must
-/// never be taken for this PC.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Place {
-    #[default]
-    ThisPc,
-    /// In the Docker sandbox with this name, which the person has made.
-    Sandbox(String),
-    /// On this PC, but with the hub's tools as in a sandbox. Only for tests and `tools/real`, and never in a record.
-    #[serde(skip)]
-    AsInASandbox,
-}
-
-impl Place {
-    pub fn is_this_pc(&self) -> bool {
-        *self == Place::ThisPc
-    }
-
-    pub fn is_sandbox(&self) -> bool {
-        matches!(self, Place::Sandbox(_))
-    }
-}
 
 /// Why a session didn't start: what is counted, and what the person is told.
 #[derive(Debug)]

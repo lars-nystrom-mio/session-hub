@@ -11,7 +11,7 @@ use hub_core::plan::{Gate, Plan};
 use hub_core::pull::{Pull, PullState, Review};
 use hub_core::question::{self, Question};
 use hub_core::search::{self, Hit};
-use hub_core::session::{Earlier, Mode, Need, Reported, Role, Session, Setup, State};
+use hub_core::session::{Earlier, Mode, Need, Place, Reported, Role, Session, Setup, State};
 use hub_core::steps::{Progress, Step};
 use hub_core::used::Used;
 use serde_json::{Value, json};
@@ -494,6 +494,7 @@ fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec
         parent: parent.map(Into::into),
         folder: "C:\\Workspace\\webshop".into(),
         repos: vec![],
+        runs_in: Place::ThisPc,
         setup: Setup {
             model: "sonnet".into(),
             mode: Mode::Manual,

@@ -3,9 +3,8 @@
 //! An organization can have lists of the MCP servers that Claude Code may use. They count for a server at an address,
 //! and not for one of the type `sdk`. So a session on this computer always goes over HTTP, where they hold. Only one in
 //! a sandbox, which can't reach the computer's ports, has its tools over stdin and stdout.
-use crate::place::Place;
 use crate::tools::{Call, reply};
-use hub_core::session::Role;
+use hub_core::session::{Place, Role};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq)]

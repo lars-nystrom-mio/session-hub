@@ -2,13 +2,12 @@
 //!
 //! A session that can't be read is left alone and doesn't take the others with it.
 use crate::known::{Known, Telling};
-use crate::place::Place;
 use crate::timers::Running;
 use crate::worktree::Worktree;
 use hub_core::commands::Command;
 use hub_core::conversation::{Item, Kind, is_claude_codes};
 use hub_core::figures::{Figures, Since};
-use hub_core::session::Session;
+use hub_core::session::{Place, Session};
 use hub_core::settings::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -110,9 +109,6 @@ pub struct Record {
     pub created: u64,
     #[serde(flatten)]
     pub session: Session,
-    /// Where it runs. Left out for this PC, which is all that an older hub knows.
-    #[serde(default, skip_serializing_if = "Place::is_this_pc")]
-    pub runs_in: Place,
     /// A delivery's own, once it has been made. It may have been removed again.
     #[serde(default)]
     pub worktree: Option<Worktree>,
@@ -387,7 +383,7 @@ pub fn read_from(bytes: &[u8], id: &str) -> Result<Record, String> {
         _ => return Err("it has no version that this hub knows".into()),
     }
     let record: Record = serde_json::from_value(v).map_err(|_| "a field is missing or wrong")?;
-    if record.version != version_for(&record.runs_in) {
+    if record.version != version_for(&record.session.runs_in) {
         return Err("its version doesn't go with where it runs".into());
     }
     // The id also names the folder, and goes on Claude Code's command line.
@@ -440,6 +436,7 @@ mod tests {
                 parent: Some("p".into()),
                 folder: "C:\\Workspace\\min mapp".into(),
                 repos: vec![],
+                runs_in: Place::ThisPc,
                 setup: Setup {
                     model: "sonnet".into(),
                     mode: Mode::Auto,
@@ -461,7 +458,6 @@ mod tests {
                 put_away: false,
                 needs: vec![],
             },
-            runs_in: Place::ThisPc,
             worktree: None,
             worktree_removed: false,
             brief: "Do it\nwell".into(),
@@ -609,11 +605,9 @@ mod tests {
 
     #[test]
     fn a_session_in_a_sandbox_has_a_version_that_older_hubs_refuse() {
-        let there = Record {
-            version: IN_A_SANDBOX,
-            runs_in: Place::Sandbox("one".into()),
-            ..record(1)
-        };
+        let mut there = record(1);
+        there.version = IN_A_SANDBOX;
+        there.session.runs_in = Place::Sandbox("one".into());
         let id = &there.session.id;
         let whole = serde_json::to_value(&there).unwrap();
         assert_eq!(whole["runs_in"], serde_json::json!({"sandbox":"one"}));
