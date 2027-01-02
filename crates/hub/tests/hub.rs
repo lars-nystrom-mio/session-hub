@@ -3058,6 +3058,34 @@ fn a_delivery_without_a_worktree_does_not_start() {
 }
 
 #[test]
+fn a_delivery_never_starts_in_the_checkout_because_git_failed() {
+    let folder = Folder::new();
+    let new = session_in(&folder);
+    let mine = new.folder.clone();
+    git(&mine, &["init", "-q"]);
+    git(&mine, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let config = mine.join(".git").join("config");
+    let good = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{good}\n[bad")).unwrap();
+    let hub = hub_in(&folder);
+    let id = create(&hub, new).unwrap();
+    let mut w = Window::on_only(&hub, "x");
+    send(&hub, &id, &start("x", "delivery", "count")).unwrap();
+    w.until("failed or started", |w| {
+        w.state == State::Idle || w.items.iter().any(|i| i.kind == Kind::Error)
+    });
+    assert_eq!(w.state, State::Stopped);
+    // The same hub tries again.
+    std::fs::write(&config, good).unwrap();
+    let x = session(&hub, "x");
+    assert_eq!(x.folder, mine);
+    send(&hub, &x.id, "go on").unwrap();
+    w.until_said("You said: go on");
+    assert_ne!(session(&hub, "x").folder, mine);
+    quit(&hub);
+}
+
+#[test]
 fn an_orchestrator_is_put_away_and_comes_back() {
     let folder = Folder::new();
     let hub = hub_in(&folder);

@@ -13,6 +13,13 @@ use std::time::Duration;
 /// A fetch from a server that doesn't answer has to end some time.
 const PATIENCE: Duration = Duration::from_secs(120);
 
+/// How long to wait before each new try when git is refused the folder.
+const REFUSED: [Duration; 3] = [
+    Duration::from_millis(100),
+    Duration::from_millis(400),
+    Duration::from_millis(1500),
+];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Worktree {
     /// The person's checkout.
@@ -46,10 +53,14 @@ pub fn name_for(name: &str, id: &str) -> String {
     format!("{name}-{}", &id[..8])
 }
 
-/// Make a worktree with the newest of the default branch. `None` when the folder isn't in a repository.
+/// Make a worktree with the newest of the default branch. `None` when the folder isn't in a repository's checkout.
 pub fn make(folder: &Path, name: &str) -> Result<Option<Worktree>, String> {
-    if git(folder, &["rev-parse", "--is-inside-work-tree"]).as_deref() != Ok("true") {
-        return Ok(None);
+    match git(folder, &["rev-parse", "--is-inside-work-tree"]) {
+        Ok(inside) if inside == "true" => {}
+        // A bare repository, or the inside of `.git`.
+        Ok(_) => return Ok(None),
+        Err(_) if has_no_repository(folder) => return Ok(None),
+        Err(e) => return Err(e),
     }
     // The folder may be in a worktree itself, but the new one belongs to the repository.
     let common = git(
@@ -82,6 +93,17 @@ pub fn make(folder: &Path, name: &str) -> Result<Option<Worktree>, String> {
     // No branch: its name is the session's business.
     git(repo, &["worktree", "add", "--detach", &to, &start])?;
     Ok(Some(made.with_folder()))
+}
+
+/// Whether the folder is there, and neither it nor one above it has a `.git`. Git ends with the same code whatever
+/// went wrong, and says "not a git repository" of a damaged one too. False when it can't be known.
+fn has_no_repository(folder: &Path) -> bool {
+    // Git goes by where a link leads too. This fails for a folder that isn't there.
+    let Ok(folder) = folder.canonicalize() else {
+        return false;
+    };
+    let mut all = folder.ancestors();
+    all.all(|f| matches!(f.join(".git").try_exists(), Ok(false)))
 }
 
 /// Remove a worktree when everything in it is in the default branch. True when it is gone.
@@ -162,6 +184,22 @@ fn keep_out_of_status(repo: &Path, common: &Path) -> Result<(), String> {
 }
 
 fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
+    let mut answer = git_once(folder, args);
+    for pause in REFUSED {
+        // On Windows, another program can have the folder open in a way that keeps git out for a moment. Git hasn't
+        // begun then, so nothing is done twice. In another language than English this is an error at once.
+        let refused =
+            |e: &String| e.contains("cannot change to") && e.contains("Permission denied");
+        if !answer.as_ref().is_err_and(refused) {
+            break;
+        }
+        std::thread::sleep(pause);
+        answer = git_once(folder, args);
+    }
+    answer
+}
+
+fn git_once(folder: &Path, args: &[&str]) -> Result<String, String> {
     let mut c = Command::new("git");
     c.arg("-C").arg(folder).args(args);
     // Nobody is there to type a password.
@@ -252,6 +290,60 @@ mod tests {
     fn a_folder_without_a_repository_gets_none() {
         let r = Repos::new();
         assert_eq!(make(&r.0, "x"), Ok(None));
+    }
+
+    #[test]
+    fn a_repository_that_git_cannot_read_is_an_error() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let config = mine.join(".git").join("config");
+        let good = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, format!("{good}\n[bad")).unwrap();
+        for folder in [&mine, &mine.join("sub")] {
+            assert!(make(folder, "x").is_err(), "{folder:?}");
+        }
+        // For this one, git says the same as for a folder without a repository.
+        std::fs::write(&config, good).unwrap();
+        let head = mine.join(".git").join("HEAD");
+        std::fs::rename(&head, r.0.join("HEAD")).unwrap();
+        assert!(make(&mine, "x").is_err());
+        std::fs::rename(r.0.join("HEAD"), &head).unwrap();
+        assert!(make(&mine, "x").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_folder_that_is_not_there_is_an_error() {
+        let r = Repos::new();
+        // It may be on a drive that comes back, so nobody knows that it isn't in a repository.
+        assert!(make(&r.0.join("gone"), "x").is_err());
+    }
+
+    /// Git is refused a folder while another program has it open like this.
+    #[cfg(windows)]
+    fn hold(folder: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        const LIST: u32 = 1;
+        const A_FOLDER: u32 = 0x0200_0000;
+        let mut how = std::fs::OpenOptions::new();
+        how.access_mode(LIST).share_mode(0).custom_flags(A_FOLDER);
+        how.open(folder).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_that_git_is_refused_is_an_error() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let held = hold(&mine);
+        let e = make(&mine, "x").unwrap_err();
+        assert!(e.contains("Permission denied"), "{e}");
+        // Let go of after a moment, it isn't noticed.
+        let soon = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        assert!(make(&mine, "x").unwrap().is_some());
+        soon.join().unwrap();
     }
 
     #[test]
