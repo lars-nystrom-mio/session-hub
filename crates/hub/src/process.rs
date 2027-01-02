@@ -27,7 +27,11 @@ pub type Ids = Arc<HashSet<String>>;
 pub enum Output {
     Line(Value),
     /// The process is gone, and `Inside::after` is at work. `Ended` comes when it is done, which can take a while.
-    Left,
+    /// Says the same of how it ended.
+    Left {
+        why: String,
+        by_app: bool,
+    },
     /// The process is gone, and nothing more comes.
     Ended {
         /// How it ended, and the end of its error output.
@@ -175,7 +179,10 @@ impl Process {
             let errors = String::from_utf8_lossy(&errors.lock().unwrap()).into_owned();
             let why = format!("{}\n{}", end.how, errors.trim()).trim().to_string();
             let after = after.filter(|_| end.may_leave).map(|a| {
-                tell(Output::Left);
+                tell(Output::Left {
+                    why: why.clone(),
+                    by_app: end.by_app,
+                });
                 a()
             });
             tell(Output::Ended {

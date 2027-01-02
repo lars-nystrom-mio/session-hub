@@ -74,7 +74,7 @@ fn until_line(from: &Receiver<Output>, kind: &str) -> Value {
     loop {
         match from.recv_timeout(LONG).expect("a line") {
             Output::Line(v) if v["type"] == kind => return v,
-            Output::Line(_) | Output::Left => {}
+            Output::Line(_) | Output::Left { .. } => {}
             Output::Ended { why, .. } => panic!("ended before {kind}: {why}"),
         }
     }
