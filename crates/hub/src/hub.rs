@@ -2763,6 +2763,10 @@ impl Inner {
             return;
         }
         if q["subtype"] == "mcp_message" && Reach::of(self.place, false) == Reach::Stdio {
+            if r.process.as_ref().is_none_or(Process::is_stopping) {
+                // Its input is closed, so it can't get an answer. It would take the call for cut off, and do it again.
+                return;
+            }
             let role = r.record.session.role;
             if let Some(answer) = reach::answer(q, role, |call| self.tool(at, &call)) {
                 self.sessions[at].write(&json!({"type":"control_response","response":

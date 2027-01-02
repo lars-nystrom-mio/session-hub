@@ -201,6 +201,24 @@ fn a_report_counts_once_when_claude_code_ends_before_the_answer() {
 }
 
 #[test]
+fn a_call_that_comes_when_the_hub_ends_is_not_carried_out() {
+    let mut t = Try::new(IN_A_SANDBOX);
+    let id = t.orchestrator();
+    t.send(&id, &STEPS.replacen("call", "parting", 1));
+    t.until("at work", |t| {
+        t.items(&id).iter().any(|i| i.kind == Kind::Tool)
+    });
+    // It gets no answer, so the session does it again when the next hub has it go on.
+    t = t.again(IN_A_SANDBOX);
+    t.until("went on", |t| {
+        t.named("one").is_some_and(|s| s.state == State::Idle)
+    });
+    assert!(t.named("one").unwrap().steps.is_empty());
+    assert_eq!(t.turn(&id, STEPS), SEEN);
+    t.end();
+}
+
+#[test]
 fn nothing_gives_a_session_on_this_pc_its_tools_over_stdio() {
     let t = Try::new(ON_THIS_PC);
     let id = t.orchestrator();

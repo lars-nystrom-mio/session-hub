@@ -20,6 +20,7 @@
 //! | `call` | uses one of the hub's tools: `call report {"kind":"DONE",…}` |
 //! | `smuggle` | does the same with a control request, whatever the MCP settings say. Claude Code never does |
 //! | `hangup` | does the same over stdout in a sandbox, and dies before it has the answer |
+//! | `parting` | like `hangup`, but only when it is interrupted |
 //! | `/compact` | replaces what was said with a summary |
 //! | `notes` | says what it was given when it was compacted |
 //! | `instructions` | says the instructions that it goes by |
@@ -504,10 +505,15 @@ impl Claude {
             "permission" | "/ask" => self.ask_permission(),
             "question" => self.ask_a_question(),
             "call" => self.use_the_hub(body, self.is_over_stdio()),
-            "hangup" => {
+            "hangup" | "parting" => {
                 let (_, call) = body.split_once(' ').expect("a tool");
                 let (tool, input) = call.split_once(' ').expect("the arguments");
-                let input = serde_json::from_str(input).expect("the arguments are JSON");
+                let input: Value = serde_json::from_str(input).expect("the arguments are JSON");
+                self.call(&format!("mcp__hub__{tool}"), input.clone());
+                while first == "parting"
+                    && let Ok(v) = self.input.recv()
+                    && !self.receive(&v)
+                {}
                 self.ask_for_tool(tool, &input);
                 std::process::exit(3);
             }
