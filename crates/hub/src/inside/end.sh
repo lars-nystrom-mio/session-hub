@@ -20,24 +20,44 @@ flock -w 20 8 || {
     exit 1
 }
 
-# Whoever has the file open has the lock: Claude Code, and what it started and left behind.
+# Whether there is something that Claude Code has started, or itself. It may have left something that doesn't have the
+# lock. What grep ends with says nothing, since it can't read those of other users.
+marked() {
+    grep -lsz "^HUB_CONVERSATION=$id\$" /proc/[0-9]*/environ >"$marks"
+    [ -s "$marks" ]
+}
+
 signal() {
+    # Whoever has the file open has the lock.
     for open in /proc/[0-9]*/fd/*; do
-        if [ "$open" -ef "$lock" ]; then
-            pid=${open#/proc/}
-            kill "-$1" "${pid%%/*}" 2>/dev/null
-        fi
+        [ "$open" -ef "$lock" ] && echo "$open"
+    done | cat - "$marks" | sed 's|^/proc/\([0-9]*\)/.*|\1|' | sort -u | while read -r pid; do
+        kill "-$1" "$pid" 2>/dev/null
+    done
+}
+
+# Whether all of it is gone within so many seconds.
+gone() {
+    flock -w "$1" "$lock" true || return 1
+    tries=$(($1 * 5))
+    while marked; do
+        [ "$tries" -gt 0 ] || return 1
+        tries=$((tries - 1))
+        sleep 0.2
     done
 }
 
 settle() {
-    flock -n "$lock" true && how=free && return
+    marks=$HOME/.hub/$id.marks
+    gone 0 && how=free && return
+    marked
     signal TERM
-    flock -w 10 "$lock" true && how=ended && return
+    gone 10 && how=ended && return
     # Again, for what was started meanwhile.
     for _ in 1 2 3; do
+        marked
         signal KILL
-        flock -w 2 "$lock" true && how=killed && return
+        gone 2 && how=killed && return
     done
     return 1
 }
@@ -47,16 +67,20 @@ settle || {
     exit 1
 }
 
-all=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects
-if [ -e "$all" ]; then
-    # Or the loop would find nothing, as when there is none.
-    ls "$all" >/dev/null || exit 1
-fi
-for file in "$all"/*/"$id.jsonl"; do
-    if [ -f "$file" ]; then
-        size=$(wc -c <"$file") || exit 1
-        echo "hub $how $((size))"
-        exec head -c "$((size))" "$file"
+own=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+file=
+if [ -e "$own" ]; then
+    # Without an error for what can't be looked in, it would seem that there is none.
+    ls "$own/" >/dev/null || exit 1
+    if [ -e "$own/projects" ]; then
+        file=$(find "$own/projects/" -maxdepth 2 -name "$id.jsonl") || exit 1
+        file=$(echo "$file" | head -1)
     fi
-done
-echo "hub $how none"
+fi
+if [ -z "$file" ]; then
+    echo "hub $how none"
+    exit
+fi
+size=$(wc -c <"$file") || exit 1
+echo "hub $how $((size))"
+exec head -c "$((size))" "$file"

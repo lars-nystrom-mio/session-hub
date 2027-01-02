@@ -9,7 +9,7 @@ id=$1
 shift
 umask 077
 mkdir -p "$HOME/.hub" || exit 1
-# Claude Code and what it starts inherit this, so the lock is free first when all of them are gone. See end.sh.
+# Claude Code inherits this, so the lock isn't free before it is gone. See end.sh.
 exec 9>>"$HOME/.hub/$id.lock" || exit 1
 flock -w 5 9 || {
     echo "Something in the sandbox still has this conversation." >&2
@@ -24,8 +24,14 @@ unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDECODE NO_COLOR
 echo '{"type":"hub_ready"}'
 role=$HOME/.hub/$id.role
 if IFS= read -r line && printf %s "$line" | base64 -d >"$role"; then
-    "$@" --append-system-prompt-file "$role"
+    # What it starts has this in its environment too, and may not have the lock.
+    HUB_CONVERSATION=$id "$@" --append-system-prompt-file "$role"
     code=$?
+    # As on the PC, nothing that it left running goes on without it.
+    for open in $(grep -lsz "^HUB_CONVERSATION=$id\$" /proc/[0-9]*/environ); do
+        pid=${open#/proc/}
+        kill -KILL "${pid%%/*}" 2>/dev/null
+    done
 else
     echo "The session's instructions did not arrive." >&2
     code=1

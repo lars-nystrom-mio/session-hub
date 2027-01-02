@@ -130,7 +130,7 @@ impl Sandbox {
         c.stdin(Stdio::null());
         let mut child = c.spawn().map_err(|e| trouble(Why::NotRun, e))?;
         // It goes with the hub.
-        let job = Job::around(&child);
+        let job = Job::around_one(&child);
         let stdout = child.stdout.take().expect("stdout is piped");
         let (errors, all_read) = read_tail(child.stderr.take().expect("stderr is piped"));
         let (tx, answer) = channel();

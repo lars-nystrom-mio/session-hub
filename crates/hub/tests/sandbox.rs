@@ -143,14 +143,14 @@ fn only_one_process_has_a_conversation() {
     say(&p, "hello");
     until_line(&rx, "result");
     let (_second, second) = t.start(true);
-    // And what has it isn't ended by that, which would happen if the second saw to the sandbox. So not here.
-    t.made.does("held");
     let (why, by_app, after) = until_ended(&second);
     assert!(
         why.contains("75") && why.contains("still has this conversation"),
         "{why}"
     );
-    assert_eq!((by_app, after), (false, Some(Err("Held".into()))));
+    // What has it isn't ended by that.
+    assert_eq!((by_app, after), (false, None));
+    assert_eq!(t.made.calls(), ["start", "busy"]);
     say(&p, "hello again");
     until_line(&rx, "result");
     p.stop(LONG);
@@ -236,5 +236,5 @@ fn claude_code_that_is_not_there_is_told_of() {
         why.contains("127") && why.contains("claude was not found"),
         "{why}"
     );
-    assert_eq!((by_app, after), (false, Some(Ok(()))));
+    assert_eq!((by_app, after), (false, None));
 }

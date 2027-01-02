@@ -118,18 +118,38 @@ until_said "at work"
 check "what doesn't end when asked to is killed" "hub killed none" "$(finish)"
 hang_up
 
+# As a shell starts things, and as a program that lets them inherit no files.
 program leaves <<'X'
-setsid sleep 61 >/dev/null 2>&1 </dev/null & echo left it
+setsid sleep 61 >/dev/null 2>&1 </dev/null &
+setsid sleep 61 >/dev/null 2>&1 </dev/null 9>&- &
+echo left it; [ "$1" != works ] || { trap '' TERM; while :; do sleep 1; done; }
 X
 another
 begin "$HOME/leaves"
 until_said hub_ready
 role
 until_said hub_ended
+check "what it left running ends with it" "" "$(pgrep -fx "sleep 61")"
 hang_up
-check "what it left running has the conversation still" 75 "$(sh -c "$start" hub-start "$id" true </dev/null >/dev/null 2>&1 5>&-; echo $?)"
-check "and is ended too" "hub ended none" "$(finish)"
 check "so nothing is left" "hub free none" "$(finish)"
+
+another
+begin "$HOME/leaves" works
+until_said hub_ready
+role
+until_said "left it"
+kill -KILL "$started"
+pkill -KILL -f "$HOME/leaves"
+hang_up 2>/dev/null
+check "when all was killed, what it had started is still there" 2 "$(pgrep -fxc "sleep 61")"
+check "one of them has the conversation" 75 "$(sh -c "$start" hub-start "$id" true </dev/null >/dev/null 2>&1; echo $?)"
+check "and both are ended" "hub ended none" "$(finish)"
+check "for certain" "" "$(pgrep -fx "sleep 61")"
+
+another
+HUB_CONVERSATION=$id sleep 63 &
+check "what has only the mark is ended as well" "hub ended none" "$(finish)"
+check "for certain" "" "$(pgrep -fx "sleep 63")"
 
 if sudo -n true 2>/dev/null; then
     another
@@ -158,6 +178,13 @@ if [ "$(id -u)" != 0 ]; then
     chmod 000 "$HOME/.claude/projects"
     check "one that can't be looked for is no answer" "" "$(finish 2>/dev/null)"
     chmod 700 "$HOME/.claude/projects"
+    another
+    chmod 000 "$project"
+    check "nor one where a project can't be looked in" "" "$(finish 2>/dev/null)"
+    chmod 700 "$project"
+    chmod 000 "$HOME/.claude"
+    check "nor one where nothing can" "" "$(finish 2>/dev/null)"
+    chmod 700 "$HOME/.claude"
 fi
 
 rm -rf "$HOME"

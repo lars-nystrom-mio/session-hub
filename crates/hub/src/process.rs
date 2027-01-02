@@ -28,7 +28,8 @@ pub enum Output {
         why: String,
         /// The app ended it, since something was wrong.
         by_app: bool,
-        /// What `Inside::after` gave, if it was needed.
+        /// What `Inside::after` gave, or `None` when it wasn't called. Unless it went well, a transcript that was fetched
+        /// earlier is an old one.
         after: Option<Result<(), String>>,
     },
 }
@@ -39,8 +40,9 @@ pub struct Inside {
     pub opening: String,
     /// How long it gets to say that it is ready, and Claude Code to say something after that.
     pub patience: Duration,
-    /// See to what may be left in the sandbox. Called on a thread of the process's own before `Ended` is told, unless the
-    /// process was asked to end and Claude Code had ended by then. It may take its time.
+    /// See to what may be left in the sandbox, and fetch the transcript. Called on a thread of the process's own before
+    /// `Ended` is told, and may take its time. Not when the process was asked to end and Claude Code did, and not when
+    /// the sandbox never got ready: then something else may have the conversation, which mustn't be ended.
     pub after: Box<dyn FnOnce() -> Result<(), String> + Send>,
 }
 
@@ -89,8 +91,13 @@ impl Process {
         inside: Option<Inside>,
         tell: impl Fn(Output) + Clone + Send + 'static,
     ) -> std::io::Result<Self> {
+        let in_sandbox = inside.is_some();
         let mut child = command.spawn()?;
-        let job = match Job::around(&child) {
+        let job = match if in_sandbox {
+            Job::around_one(&child)
+        } else {
+            Job::around(&child)
+        } {
             Ok(j) => j,
             Err(e) => {
                 let _ = child.kill();
@@ -103,7 +110,6 @@ impl Process {
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         let (keeper, kept) = channel();
-        let in_sandbox = inside.is_some();
         let (opening, patience, after) = match inside {
             Some(i) => (Some(i.opening), Some(i.patience), Some(i.after)),
             None => (None, None, None),
@@ -160,7 +166,7 @@ impl Process {
             let _ = all_read.recv_timeout(Duration::from_millis(500));
             let errors = String::from_utf8_lossy(&errors.lock().unwrap()).into_owned();
             let why = format!("{}\n{}", end.how, errors.trim()).trim().to_string();
-            let after = after.filter(|_| !end.is_clean).map(|a| a());
+            let after = after.filter(|_| end.may_leave).map(|a| a());
             tell(Output::Ended {
                 why,
                 by_app: end.by_app,
@@ -205,8 +211,8 @@ impl Drop for Process {
 struct End {
     how: String,
     by_app: bool,
-    /// It was asked to, and Claude Code said in the sandbox that it had.
-    is_clean: bool,
+    /// Something may go on in the sandbox, or Claude Code ended there by itself.
+    may_leave: bool,
 }
 
 /// Wait for the end, and see to it that it comes. `patience` is for a sandbox, as in `Inside`.
@@ -214,13 +220,14 @@ fn keep(mut child: Child, job: Job, kept: &Receiver<Keep>, patience: Option<Dura
     let soon = || patience.map(|p| Instant::now() + p);
     let mut until = soon();
     let mut late = "The sandbox didn't get ready in time";
-    let mut asked = false;
+    let (mut asked, mut began) = (false, false);
     // `None` when it took too long.
     let heard = loop {
         let next = match until {
             None => kept.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(t) => kept.recv_timeout(t.saturating_duration_since(Instant::now())),
         };
+        began |= matches!(next, Ok(Keep::Ready));
         match next {
             Ok(Keep::Ready) if !asked => {
                 until = soon();
@@ -268,20 +275,20 @@ fn keep(mut child: Child, job: Job, kept: &Receiver<Keep>, patience: Option<Dura
         return End {
             how: format!("exit code: {code}"),
             by_app: false,
-            is_clean: asked,
+            may_leave: !asked,
         };
     }
     if ended_by_app || matches!(heard, Some(Keep::TooLong)) {
         return End {
             how: format!("{wrong}, so the app ended it."),
             by_app: true,
-            is_clean: false,
+            may_leave: began,
         };
     }
     End {
         how: status.map_or("It ended in an unknown way".into(), |s| s.to_string()),
         by_app: false,
-        is_clean: false,
+        may_leave: began,
     }
 }
 

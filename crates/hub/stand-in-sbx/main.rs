@@ -6,7 +6,7 @@
 //! | File or folder | What it is |
 //! | --- | --- |
 //! | `claude` | Claude Code's folder there, for the other stand-in |
-//! | `locks/<conversation>` | there while something has the conversation. It stays when the process is killed, as when Claude Code goes on inside |
+//! | `locks/<conversation>` | the pid of the Claude Code that has the conversation. It goes on when this process is killed |
 //! | `stopped` | the sandbox has stopped. `exec` starts it, and takes the file away |
 //! | `calls` | a line for each `exec` that did something: `start`, `busy`, or what `end` answered |
 //! | `does` | has one of the words below |
@@ -160,6 +160,7 @@ fn start(inside: &Path, does: &str, conversation: &str, command: &[&str]) {
         .stdin(Stdio::piped())
         .spawn();
     let mut child = child.unwrap();
+    std::fs::write(&lock, child.id().to_string()).unwrap();
     let mut to_claude = child.stdin.take().unwrap();
     let (closed, input_closed) = channel::<()>();
     std::thread::spawn(move || {
@@ -188,10 +189,27 @@ fn end(inside: &Path, does: &str, conversation: &str) {
         out("hub held");
         exit(1);
     }
-    let how = if std::fs::remove_file(lock).is_ok() {
-        "ended"
-    } else {
-        "free"
+    let how = match std::fs::read_to_string(&lock) {
+        Ok(pid) => {
+            let mut kill = match cfg!(windows) {
+                true => Command::new("taskkill"),
+                false => Command::new("kill"),
+            };
+            kill.args(if cfg!(windows) {
+                ["/F", "/PID"]
+            } else {
+                ["-s", "KILL"]
+            });
+            // It may have ended by itself, as when its input closed.
+            let _ = kill
+                .arg(pid)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            std::fs::remove_file(lock).unwrap();
+            "ended"
+        }
+        Err(_) => "free",
     };
     called(inside, how);
     let Some(file) = transcript_in(&inside.join("claude/projects"), conversation) else {

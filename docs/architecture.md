@@ -186,7 +186,8 @@ These cost time to find. Keep them in mind when writing the real version.
 **Docker Sandboxes** (sbx 0.57.0; what was tried is in [#41](https://github.com/lars-nystrom-mio/session-hub/issues/41))
 - `sbx exec -i` carries the conversation as it is, without `-t`. Its exit code is the one of what it ran, and 125 when it couldn't run it.
 - `sbx.exe` can hang with its output open when what it runs ends with input on its way. So the hub writes nothing before the script inside (`inside/start.sh`) says that it is ready. Claude Code can also end at once after that, such as when it can't resume, so the script stays around it. It says when Claude Code has ended, and reads on until the hub closes the input.
-- Killing `sbx.exe` may leave `claude` at work inside. It and what it started hold a lock on the conversation by having its file open, and `inside/end.sh` ends all that do. Only when the lock is free is nothing left.
+- Killing `sbx.exe` may leave `claude` at work inside. It holds a lock on the conversation by having its file open, and what it starts has a mark in its environment, since not every program lets others inherit its files. `inside/end.sh` ends all that have either. When the lock is free `claude` is gone for certain. Something that it started can only be missed if it has another environment, or runs as another user.
+- `sbx` may start the service that all sandboxes run in, so its job on Windows holds only itself. That it starts it was read in the program and not tried.
 - The hub's wait for each of these has a limit (`PATIENCE` in `sandbox.rs`).
 - Tried with the scripts in plain Linux and not with sbx: the script around Claude Code, what ignores the request to end, and a detached process that keeps the lock.
 
