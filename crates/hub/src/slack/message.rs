@@ -2,7 +2,7 @@
 //!
 //! All text shows as it was written: a command or a name must not be able to look like something else, or like a button.
 //! Slack runs the lines of a plain text together, so what has lines is rich text, or code when it can be allowed.
-use hub_core::asked::{Ask, about, all_of, items, of_request};
+use hub_core::asked::{Ask, all_of, items, of_request, says, warnings};
 use hub_core::session::Session;
 use hub_core::slack::How;
 use hub_core::wire::{Answer as Given, Request};
@@ -20,6 +20,8 @@ const CHOICES: usize = 10;
 
 /// Slack's most in a heading.
 const HEADING: usize = 150;
+/// What a session's name gets of it. What doesn't fit beside it is below, whole.
+const NAME: usize = 80;
 
 const TOO_LONG: &str = "This is too long to show here. Answer in the app.";
 pub const OVER: &str = "This no longer waits for you.";
@@ -180,7 +182,7 @@ fn title(s: &Session, ask: &Ask) -> String {
         Ask::Go(..) => "has a plan that waits for your go".into(),
         Ask::Review(..) => "has finished work for you to decide on".into(),
     };
-    cut(&format!("{} {what}", cut(&s.name, 80)), HEADING)
+    cut(&format!("{} {what}", cut(&s.name, NAME)), HEADING)
 }
 
 /// All that has to be read before answering. `None` if it is too long.
@@ -193,7 +195,14 @@ fn body(ask: &Ask) -> Option<Vec<Value>> {
     };
     match ask {
         Ask::Need(n) if !n.is_question() => {
-            all.extend(text(&about(n)));
+            // All of this is read before "Allow", so nothing of it may be folded.
+            all.extend(warnings(n).into_iter().map(section));
+            let what = of_request(&n.tool, &n.input);
+            if size(&what) > HEADING - NAME - 1 {
+                all.extend(parts(&what, letters).iter().map(|p| section(p)));
+            }
+            let says = parts(says(n).unwrap_or_default(), letters);
+            all.extend(says.iter().map(|p| section(p)));
             all.extend(code(&all_of(n)));
         }
         Ask::Need(_) | Ask::Question(_) => {
@@ -225,12 +234,14 @@ fn body(ask: &Ask) -> Option<Vec<Value>> {
             if !plan.title.is_empty() {
                 all.push(rich(vec![bold(&plan.title)]));
             }
-            let one = |text: String| vec![plain_part(&text)];
-            let (items, asked) = (items(plan), gate.questions.iter().cloned());
-            all.extend(list("bullet", items.map(one).collect()));
+            // In sections, which aren't folded before "Go".
+            let items: Vec<_> = items(plan).map(|i| format!("• {i}")).collect();
+            let parts = items.iter().flat_map(|i| parts(i, letters));
+            all.extend(parts.map(|p| section(&p)));
             if !gate.questions.is_empty() {
                 all.push(rich(vec![bold("It asks")]));
-                all.extend(list("ordered", asked.map(one).collect()));
+                let one = |(n, q): (usize, &String)| text(&format!("{}. {q}", n + 1));
+                all.extend(gate.questions.iter().enumerate().flat_map(one));
             }
         }
         Ask::Review(r, _) => {
@@ -238,10 +249,9 @@ fn body(ask: &Ask) -> Option<Vec<Value>> {
             all.extend(text(&r.details));
         }
     }
-    let size: usize = all.iter().map(size_of).sum();
-    // Slack takes no more than this in one list either.
+    let total: usize = all.iter().map(size_of).sum();
     let fits = |b: &Value| b["type"] != "rich_text" || size_of(b) <= PART;
-    (size <= PARTS * PART && all.len() <= 40 && all.iter().all(fits)).then_some(all)
+    (total <= PARTS * PART && all.len() <= 40 && all.iter().all(fits)).then_some(all)
 }
 
 fn questions(ask: &Ask) -> Vec<Question> {
@@ -378,24 +388,6 @@ fn rich(all: Vec<Value>) -> Value {
     json!({"type":"rich_text","elements":[{"type":"rich_text_section","elements":all}]})
 }
 
-/// A list, in as many blocks as it takes.
-fn list(style: &str, all: Vec<Vec<Value>>) -> Vec<Value> {
-    let (mut blocks, mut size) = (vec![], 0);
-    for one in all {
-        let one = json!({"type":"rich_text_section","elements":one});
-        size += size_of(&one);
-        if blocks.is_empty() || size > PART {
-            size = size_of(&one);
-            blocks.push(json!({"type":"rich_text","elements":[
-                {"type":"rich_text_list","style":style,"elements":[]}]}));
-        }
-        let last = blocks.last_mut();
-        let all = last.and_then(|b| b["elements"][0]["elements"].as_array_mut());
-        all.into_iter().for_each(|all| all.push(one.clone()));
-    }
-    blocks
-}
-
 fn plain_part(text: &str) -> Value {
     json!({"type":"text","text":some(text)})
 }
@@ -446,7 +438,7 @@ fn size_of(block: &Value) -> usize {
     match block {
         Value::Object(all) => {
             let text = all.get("text").and_then(Value::as_str);
-            let own = text.map_or(0, |t| t.chars().map(letters).sum());
+            let own = text.map_or(0, size);
             own + all.values().map(size_of).sum::<usize>()
         }
         Value::Array(all) => all.iter().map(size_of).sum(),
@@ -473,8 +465,12 @@ fn letters(c: char) -> usize {
     c.len_utf16()
 }
 
+fn size(text: &str) -> usize {
+    text.chars().map(letters).sum()
+}
+
 fn cut(text: &str, most: usize) -> String {
-    if text.chars().map(letters).sum::<usize>() <= most {
+    if size(text) <= most {
         return text.into();
     }
     let mut left = most - 1;
@@ -607,6 +603,35 @@ mod tests {
     }
 
     #[test]
+    fn nothing_folds_before_it_is_allowed() {
+        let mut s = session();
+        s.name = "n".repeat(90);
+        let long = "d".repeat(2000);
+        let n = need(
+            "Bash",
+            json!({"command":"rm a","description":long,"dangerouslyDisableSandbox":true}),
+        );
+        let (_, blocks) = of(&s, &Ask::Need(&n), How::Answer);
+        check(&blocks);
+        assert_eq!(blocks[1]["text"]["text"], "Outside the sandbox.");
+        let all = |b: &Value| {
+            b.as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["type"] == "rich_text")
+        };
+        assert!(!all(&blocks));
+
+        // Which tool it is fits no heading, so it is below.
+        let tool = format!("mcp__{}__{}", "s".repeat(60), "t".repeat(60));
+        let n = need(&tool, json!({"a":1}));
+        let (_, blocks) = of(&s, &Ask::Need(&n), How::Answer);
+        check(&blocks);
+        let whole = of_request(&n.tool, &n.input);
+        assert_eq!(blocks[1]["text"]["text"], *whole);
+    }
+
+    #[test]
     fn what_is_answered_says_what_and_how_in_parts_of_their_own() {
         let s = session();
         let n = need(
@@ -661,18 +686,6 @@ mod tests {
         assert_eq!(texts(&blocks[2]), first);
         assert_eq!(texts(&blocks[3]), ["2. Everywhere"]);
         assert_eq!(ids(&blocks), ["pick 0", "pick 1"]);
-    }
-
-    #[test]
-    fn a_long_plan_takes_several_lists() {
-        let all: Vec<_> = (0..60)
-            .map(|n| vec![plain_part(&format!("{n} {}", "x".repeat(97)))])
-            .collect();
-        let blocks = list("bullet", all);
-        assert_eq!(blocks.len(), 3);
-        assert!(blocks.iter().all(|b| size_of(b) <= PART));
-        let count = |b: &Value| b["elements"][0]["elements"].as_array().unwrap().len();
-        assert_eq!(blocks.iter().map(count).sum::<usize>(), 60);
     }
 
     #[test]

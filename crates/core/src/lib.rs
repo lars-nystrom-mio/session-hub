@@ -41,7 +41,11 @@ pub(crate) fn sentence(v: &serde_json::Value, most: usize) -> String {
     let cut: String = all.chars().take(most - 1).collect();
     let end = match all[cut.len()..].starts_with(' ') {
         true => cut.len(),
-        false => cut.rfind(' ').unwrap_or(cut.len()),
+        // A long link is no word to take away as a whole.
+        false => cut
+            .rfind(' ')
+            .filter(|at| cut[*at..].chars().count() <= 30)
+            .unwrap_or(cut.len()),
     };
     format!("{}…", &cut[..end])
 }

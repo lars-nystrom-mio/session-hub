@@ -245,6 +245,7 @@ impl Worker {
             self.listener = None;
             if self.slack.how == How::Off && self.all && !self.sent.is_empty() {
                 self.sent.clear();
+                self.headings.clear();
                 self.save_sent();
             }
             return None;
@@ -320,9 +321,10 @@ impl Worker {
                 Err(t) if !t.passes => self.write(&text, &message::only_told(&text))?,
                 place => place?,
             };
-            if let Some(heading) = heading {
-                self.headings.insert(name.clone(), heading);
-            }
+            match heading {
+                Some(heading) => self.headings.insert(name.clone(), heading),
+                None => self.headings.remove(&name),
+            };
             self.sent.push((name, place));
             self.save_sent();
         }
@@ -385,7 +387,10 @@ impl Worker {
             Some((s, ask))
         });
         let (text, blocks) = match waiting {
-            None => (message::OVER, message::over(None)),
+            None => {
+                let name = (pressed.session.clone(), pressed.ask.clone());
+                (message::OVER, message::over(self.headings.get(&name)))
+            }
             Some((s, ask)) => {
                 match self.answer(s, &ask, &pressed.answer) {
                     Ok(said) => (said.text, message::answered(s, &ask, &said)),

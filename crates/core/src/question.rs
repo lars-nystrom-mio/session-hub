@@ -116,6 +116,8 @@ mod tests {
         let cut = asked("längre ".repeat(300));
         assert!(cut.ends_with("längre…"), "{cut}");
         assert!(cut.chars().count() <= 1500);
+        let link = asked(format!("Use {}", "x".repeat(2000)));
+        assert_eq!(link.chars().count(), 1500);
     }
 
     #[test]
