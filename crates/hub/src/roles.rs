@@ -193,7 +193,7 @@ small change.";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_core::session::{Mode, Session, Setup, State};
+    use hub_core::session::{Mode, Place, Session, Setup, State};
 
     #[test]
     fn everyone_knows_what_the_mark_means() {
@@ -205,6 +205,7 @@ mod tests {
                 parent: None,
                 folder: "first".into(),
                 repos: vec!["second".into()],
+                runs_in: Place::ThisPc,
                 setup: Setup {
                     model: String::new(),
                     mode: Mode::Manual,

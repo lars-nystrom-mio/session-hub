@@ -7,8 +7,8 @@ use crate::figures::note_hindrance;
 use crate::known::{Known, Telling};
 use crate::log::Log;
 use crate::place::{
-    NO_TERMINAL, NotSettled, NotStarted, Place, Ready, Settled, Site, Starts, Transcript,
-    are_there, is_inside,
+    NO_TERMINAL, NotSettled, NotStarted, Ready, Settled, Site, Starts, Transcript, are_there,
+    is_inside,
 };
 use crate::process::{Ids, Output, Process};
 use crate::pulls::{Asker, pause};
@@ -36,7 +36,7 @@ use hub_core::pull::{self, Pull, PullState, Status};
 use hub_core::question::{self, Question};
 use hub_core::search::{Most, before_compact, search};
 use hub_core::session::{
-    self, Archived, Earlier, Mode, Need, Reported, Role, Session, Setup, State, Update,
+    self, Archived, Earlier, Mode, Need, Place, Reported, Role, Session, Setup, State, Update,
 };
 use hub_core::settings::Settings;
 use hub_core::slack::Going;
@@ -710,7 +710,7 @@ impl Inner {
     /// Before every start in a sandbox, also after an end that went well: another hub may have been here since.
     fn needs_settling(&self, at: usize) -> bool {
         let r = &self.sessions[at];
-        r.record.runs_in.is_sandbox() && !r.settled
+        r.record.session.runs_in.is_sandbox() && !r.settled
     }
 
     fn settle(&mut self, at: usize) {
@@ -832,7 +832,7 @@ impl Inner {
         r.record.session.role == Role::Delivery
             && !r.plain
             // There it is seen to before each start: see `settle`.
-            && !r.record.runs_in.is_sandbox()
+            && !r.record.session.runs_in.is_sandbox()
             && made.is_none_or(|w| !self.site(at).has_worktree(w))
     }
 
@@ -874,7 +874,7 @@ impl Inner {
             let made = made.filter(|w| !site.is_removed(&r.record, w));
             let pull = r.record.session.pull.as_ref();
             let merged = pull.is_some_and(|p| p.state == Some(PullState::Merged));
-            let may = merged || !r.record.runs_in.is_sandbox();
+            let may = merged || !r.record.session.runs_in.is_sandbox();
             let Some(w) = made.filter(|_| may).cloned() else {
                 continue;
             };
@@ -962,7 +962,7 @@ impl Inner {
                     match removed {
                         Ok(true) => {
                             let r = &mut self.sessions[at].record;
-                            r.worktree_removed = r.runs_in.is_sandbox();
+                            r.worktree_removed = r.session.runs_in.is_sandbox();
                             self.save(at);
                             self.note(at, "is merged, so its worktree is removed");
                         }
@@ -1549,7 +1549,7 @@ impl Inner {
 
     /// Where a session runs.
     fn place(&self, at: usize) -> Place {
-        match &self.sessions[at].record.runs_in {
+        match &self.sessions[at].record.session.runs_in {
             Place::ThisPc if self.as_in_a_sandbox => Place::AsInASandbox,
             place => place.clone(),
         }
@@ -1566,7 +1566,7 @@ impl Inner {
         let r = &self.sessions[at];
         let conversation = r.record.conversation();
         let transcript = self.site(at).transcript(conversation);
-        if !r.record.runs_in.is_sandbox() {
+        if !r.record.session.runs_in.is_sandbox() {
             return Ok(transcript);
         }
         match &r.copied {
@@ -1634,6 +1634,7 @@ impl Inner {
                 parent: new.parent,
                 folder: new.folder,
                 repos: vec![],
+                runs_in,
                 setup: new.setup,
                 for_sessions: new.for_sessions,
                 actual: None,
@@ -1652,7 +1653,6 @@ impl Inner {
                 put_away: false,
                 needs: vec![],
             },
-            runs_in,
             worktree: None,
             worktree_removed: false,
             brief: new.brief,
@@ -2436,7 +2436,7 @@ impl Inner {
 
     fn ask_usage(&mut self, at: usize) {
         // A sandbox has a sign-in of its own.
-        let elsewhere = self.sessions[at].record.runs_in.is_sandbox();
+        let elsewhere = self.sessions[at].record.session.runs_in.is_sandbox();
         if elsewhere || self.usage_asked.is_some_and(|t| t.elapsed() < USAGE_AGE) {
             return;
         }
@@ -2466,13 +2466,14 @@ impl Inner {
 
     fn setting_answered(&mut self, at: usize, response: &Value) {
         if response["request_id"] == INIT {
-            if !self.sessions[at].record.runs_in.is_sandbox() {
+            if !self.sessions[at].record.session.runs_in.is_sandbox() {
                 self.learn_account(|a| a.signed_in(&response["response"]));
             }
             self.learn_commands(at, &response["response"]);
             return self.ask_usage(at);
         }
-        if response["request_id"] == USAGE && !self.sessions[at].record.runs_in.is_sandbox() {
+        if response["request_id"] == USAGE && !self.sessions[at].record.session.runs_in.is_sandbox()
+        {
             return self.learn_account(|a| a.used(&response["response"]));
         }
         let r = &mut self.sessions[at];
@@ -2585,7 +2586,7 @@ impl Inner {
         if self.quitting {
             return Err("The hub is ending.".into());
         }
-        if self.sessions[at].record.runs_in.is_sandbox() {
+        if self.sessions[at].record.session.runs_in.is_sandbox() {
             return Err(NO_TERMINAL.into());
         }
         if !matches!(self.transcript(at), Ok(Some(_))) {
@@ -2940,7 +2941,7 @@ impl Inner {
             (record.in_turn, record.in_line) = (more, more);
             self.save(at);
             // The error comes last, since a conversation that ends with one is shown as failed.
-            let in_sandbox = self.sessions[at].record.runs_in.is_sandbox();
+            let in_sandbox = self.sessions[at].record.session.runs_in.is_sandbox();
             let (why, said) = match why.split_once('\n') {
                 Some((how, said)) if in_sandbox => (how, from_sandbox(said)),
                 _ => (why, vec![]),
@@ -3031,7 +3032,7 @@ impl Inner {
                 let record = &mut self.sessions[at].record;
                 let mut claude = v["claude_code_version"].as_str().unwrap_or(UNKNOWN);
                 let mut model = v["model"].as_str().unwrap_or(UNKNOWN);
-                if record.runs_in.is_sandbox() {
+                if record.session.runs_in.is_sandbox() {
                     // Anything could be written there, and the figures only have what they are for.
                     let digits = |c: char| c.is_ascii_digit() || c == '.';
                     if claude.len() > 20 || !claude.chars().all(digits) {
@@ -3100,7 +3101,7 @@ impl Inner {
                 record.figures.called_off(&record.session);
                 self.changed(at);
             }
-            "rate_limit_event" if self.sessions[at].record.runs_in.is_sandbox() => {}
+            "rate_limit_event" if self.sessions[at].record.session.runs_in.is_sandbox() => {}
             "rate_limit_event" => self.learn_account(|a| a.told(&v["rate_limit_info"])),
             "result" => {
                 self.turn_ended(at, v);

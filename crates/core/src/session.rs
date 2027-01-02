@@ -40,6 +40,32 @@ pub enum State {
     Terminal,
 }
 
+/// Where a session runs.
+///
+/// Kept in a session's record. One that this hub doesn't know can't be read, and then the session is left out. It must
+/// never be taken for this PC.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    #[default]
+    ThisPc,
+    /// In the Docker sandbox with this name, which the person has made.
+    Sandbox(String),
+    /// On this PC, but with the hub's tools as in a sandbox. Only for tests and `tools/real`, and never in a record.
+    #[serde(skip)]
+    AsInASandbox,
+}
+
+impl Place {
+    pub fn is_this_pc(&self) -> bool {
+        *self == Place::ThisPc
+    }
+
+    pub fn is_sandbox(&self) -> bool {
+        matches!(self, Place::Sandbox(_))
+    }
+}
+
 /// How much a session may do without asking, the strictest first. Claude Code's mode that asks for nothing at all is
 /// left out on purpose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -94,6 +120,9 @@ pub struct Session {
     pub parent: Option<String>,
     /// Where it works.
     pub folder: PathBuf,
+    /// Left out for this PC, which is all that an older hub or window knows.
+    #[serde(default, skip_serializing_if = "Place::is_this_pc")]
+    pub runs_in: Place,
     /// An orchestrator's other repositories, besides the one in `folder`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<PathBuf>,
