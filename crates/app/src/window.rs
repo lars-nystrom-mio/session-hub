@@ -433,6 +433,7 @@ impl Window {
                 // It tells if it has any.
                 self.has_sbx = false;
                 self.sandboxes.clear();
+                self.show_places();
                 self.untold.connected();
                 self.show_list();
                 // It takes the hub no time to send them all, and an older one doesn't say when it has.
@@ -552,6 +553,10 @@ impl Window {
             }
             Update::Sandboxes => {
                 self.has_sbx = true;
+                // The form may have been open since before the hub was lost. The panel follows its session.
+                if self.app.unwrap().get_making() {
+                    self.look_for(self.new_repo(), false);
+                }
                 self.show_places();
                 self.show_plan();
             }
@@ -1046,6 +1051,7 @@ impl Window {
             }
         }
         app.set_recent_folders(ModelRc::new(VecModel::from(folders)));
+        self.look_for(self.new_repo(), false);
         if !app.get_new_own().model.is_empty() {
             return;
         }
@@ -2835,6 +2841,85 @@ mod tests {
         let parent = all.iter_mut().find(|e| e.session.id == parent);
         parent.unwrap().session.put_away = true;
         assert_eq!(errors(&all), 0);
+    }
+
+    #[test]
+    fn a_sandbox_can_only_be_chosen_where_there_is_sbx() {
+        let (app, _) = crate::modules::without_screen();
+        let asked = Rc::new(RefCell::new(vec![]));
+        let heard = asked.clone();
+        let ask = move |r: Request, _| {
+            if matches!(r, Request::Place { .. } | Request::Sandboxes { .. }) {
+                heard.borrow_mut().push(r);
+            }
+        };
+        Window::open(&app, Box::new(ask), None);
+        let all = crate::samples::layout().into_iter().map(|s| s.session);
+        let all: Vec<_> = all.collect();
+        let tell = |u| with(|w| w.event(Event::Update(u)));
+        for session in all.iter().cloned() {
+            let failed = false;
+            tell(Update::Whole { session, failed });
+        }
+        let mut one = all
+            .into_iter()
+            .find(|s| s.name == "Remote runs cleanup")
+            .unwrap();
+        let places = || -> Vec<(bool, bool)> {
+            let rows = app.get_plan_items();
+            rows.iter().map(|r| (r.places, r.sandbox)).collect()
+        };
+        with(|w| w.choose("Remote runs cleanup"));
+        app.invoke_look_for_place(false);
+        assert!(!app.get_can_place() && !app.get_new_can_place());
+        assert!(places().iter().all(|p| *p == (false, false)));
+        tell(Update::Sandboxes);
+        assert!(app.get_can_place() && app.get_new_can_place() && !app.get_sandbox());
+        // Three have a session, and the last is skipped.
+        let (no, can, there) = ((false, false), (true, false), (true, true));
+        assert_eq!(places(), [no, no, no, can, can, no]);
+        // Nothing is looked for before it is chosen.
+        app.invoke_look_for_place(false);
+        assert!(asked.borrow().is_empty());
+
+        app.invoke_place_item("session-board#98".into(), true);
+        app.invoke_choose_place(true);
+        let place = |item: Option<&str>| Request::Place {
+            session: one.id.clone(),
+            item: item.map(Into::into),
+            place: Where::Sandbox,
+        };
+        assert_eq!(asked.take(), [place(Some("session-board#98")), place(None)]);
+        one.deliver_in(None, Where::Sandbox);
+        one.deliver_in(Some("session-board#98"), Where::ThisPc);
+        let folders = vec![one.folder.clone()];
+        tell(Update::Changed { session: one });
+        assert_eq!(places(), [no, no, no, can, there, no]);
+        assert!(app.get_sandbox());
+        app.invoke_look_for_place(false);
+        // Once is enough until there is an answer.
+        app.invoke_look_for_place(true);
+        assert_eq!(asked.take(), [Request::Sandboxes { folders }]);
+        let more = app.get_place().more;
+        assert_eq!(more, "Looking for the sandbox of session-board…");
+
+        // The form looks when it opens, and again when the hub has been away.
+        app.set_new_folder("C:\\Workspace\\stock".into());
+        app.invoke_choose_new_place(true);
+        let stock = || Request::Sandboxes {
+            folders: vec!["C:\\Workspace\\stock".into()],
+        };
+        app.set_making(true);
+        // Elsewhere this is no full path.
+        let is_full = cfg!(windows);
+        assert_eq!(asked.take(), if is_full { vec![stock()] } else { vec![] });
+        with(|w| w.event(Event::Connected("1".into())));
+        tell(Update::Sandboxes);
+        assert_eq!(asked.take(), if is_full { vec![stock()] } else { vec![] });
+
+        // Another hub has none.
+        with(|w| w.event(Event::Connected("1".into())));
+        assert!(!app.get_new_can_place());
     }
 
     #[test]
