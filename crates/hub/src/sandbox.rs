@@ -533,6 +533,8 @@ fn take_answer(mut from: impl BufRead, to: &Path) -> Result<Option<Settled>, Why
 fn list_in(all: &str) -> Result<Vec<Value>, String> {
     let all: Value = serde_json::from_str(all).map_err(|_| "sbx ls gave no JSON")?;
     let list = match &all {
+        // What sbx writes when there are none hasn't been seen. It is in Go, where an empty list can become this.
+        Value::Null => return Ok(vec![]),
         Value::Object(o) => o.values().find_map(Value::as_array),
         v => v.as_array(),
     };
@@ -542,6 +544,14 @@ fn list_in(all: &str) -> Result<Vec<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn there_may_be_no_sandboxes() {
+        for none in ["[]", "null", r#"{"sandboxes":[]}"#] {
+            assert_eq!(list_in(none), Ok(vec![]));
+        }
+        assert!(list_in("No sandboxes").is_err());
+    }
 
     #[test]
     fn only_a_whole_answer_counts() {

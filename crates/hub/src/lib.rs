@@ -17,6 +17,8 @@ pub mod sandbox;
 mod secrets;
 pub mod server;
 pub mod slack;
+#[cfg(windows)]
+mod spare;
 pub mod store;
 pub mod terminal;
 mod timers;
