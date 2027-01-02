@@ -27,7 +27,7 @@ use hub_core::pull::Pull;
 use hub_core::sandbox::{Fits, Found as SandboxFound, Where};
 use hub_core::search::Found;
 use hub_core::session::{
-    Archived, Mode, Need, Place, Role, Session, Setup, State, Update, is_finished,
+    Archived, Mode, Need, Place, Role, Session, Setup, State, Update, is_finished, is_to_start,
 };
 use hub_core::settings::{ForNew, Settings, Told};
 use hub_core::slack::{Going, How, Keys, NEW_APP};
@@ -790,6 +790,24 @@ impl Window {
                 app.set_settings_open(state != "sandbox-item");
                 self.show_session();
             }
+            "sandbox-refused" => {
+                let at = self.find(&self.selected).unwrap();
+                let s = &mut self.entries[at].session;
+                s.deliver_in(Some("session-board#98"), Where::Sandbox);
+                s.deliver_in(Some("session-board#101"), Where::Sandbox);
+                let text = "You have chosen the repository's sandbox for it, and session-board has none. Make one in \
+                            a terminal, sign it in as the README says, and then tell the orchestrator that it is \
+                            ready.\n\n```\nsbx create --clone --name session-board claude \
+                            C:\\Workspace\\session-board\n```";
+                let error = Item::new(Kind::Error, "98-remote-badge has not started", text);
+                let said = "#98 has to wait: session-board has no sandbox, and only you can make one. The app shows \
+                            how above. I have asked you to say when it is ready, and go on with the rest.";
+                let said = Item::new(Kind::Assistant, "", said);
+                self.shown().add(vec![error, said]);
+                self.update(Update::Sandboxes);
+                self.show_session();
+                app.invoke_show_end();
+            }
             "interrupt" => self.ask_to_interrupt(),
             // The last one first, since opening moves what is below.
             "fold-open" => {
@@ -1384,13 +1402,12 @@ impl Window {
         let of_plan = session.plan.as_ref();
         let mut items = of_plan.map_or(vec![], |p| plan::rows(p, works_on, finished));
         let over = of_plan.is_some_and(|p| p.over);
-        let taken = |key: &str| {
-            let mut all = self.entries.iter().rev().filter(own).map(|e| &e.session);
-            let last = all.find(|s| s.role == Role::Delivery && s.item.as_deref() == Some(key));
-            last.is_some_and(|s| s.can_go_on() || s.is_finished())
+        let to_start = |key: &str| {
+            let all = self.entries.iter().filter(own).map(|e| &e.session);
+            is_to_start(all, key)
         };
         for r in &mut items {
-            if !r.skipped && !over && !taken(&r.key) {
+            if !r.skipped && !over && to_start(&r.key) {
                 r.sandbox = !session.delivers_in(Some(&r.key)).is_this_pc();
                 r.places = self.has_sbx || r.sandbox;
             }
@@ -2032,7 +2049,7 @@ fn let_go(entries: &mut [Entry], recent: &mut Vec<String>, shown: &str) {
 }
 
 fn ends_in_error(items: &[Item]) -> bool {
-    items.last().is_some_and(|i| i.kind == Kind::Error)
+    items.last().is_some_and(Item::is_failure)
 }
 
 /// Let the person pick a folder. On a thread of its own, since the dialog would stop the window from being drawn.

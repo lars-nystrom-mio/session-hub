@@ -224,7 +224,7 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
         }));
         event(Event::Update(Update::Settings {
             settings: Settings::default(),
-            told: for_the_person(),
+            told: for_the_person(false),
         }));
         let all = match state {
             Some(_) => samples::layout(),
@@ -239,7 +239,7 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
                 all: samples::commands(),
             }));
             let id = s.session.id.clone();
-            let failed = s.items.last().is_some_and(|i| i.kind == Kind::Error);
+            let failed = s.items.last().is_some_and(Item::is_failure);
             event(Event::Update(Update::Whole {
                 session: s.session,
                 failed,

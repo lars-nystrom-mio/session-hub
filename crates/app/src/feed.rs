@@ -282,6 +282,7 @@ impl Feed {
             }
             Part::Letter { .. } => match &self.items[r.item] {
                 i if i.kind == Kind::Tool => words::hub_letter(&i.title, text).unwrap_or_default(),
+                i if i.kind == Kind::Error => text.into(),
                 _ => words::of_letter(text).1.into(),
             },
             // A written file as it is, without the marks of a change.
@@ -401,8 +402,10 @@ impl Feed {
             }
             Kind::Error => {
                 self.steps = None;
-                self.rows.push(row(Part::Fold(Fold { open: 1 })));
-                self.rows.push(row(Part::Output { all: false }));
+                let inside = in_error(item, &i);
+                let open = inside.len();
+                self.rows.push(row(Part::Fold(Fold { open })));
+                self.rows.extend(inside);
             }
         }
         self.items.push(i);
@@ -549,22 +552,12 @@ impl Feed {
     fn inside(&self, row: &Row) -> Vec<Row> {
         let item = row.item;
         let i = &self.items[item];
-        let letter = |text: &str| -> Vec<Row> {
-            let parts = numbered(text).map(|(first, block, quote)| Part::Letter {
-                block,
-                first,
-                quote,
-            });
-            parts.map(|part| Row { item, part }).collect()
-        };
+        let letter = |text: &str| letter(item, text);
         let result = self.went(item).result;
         let failed = self.has_failed(item);
         match i.kind {
             Kind::Report | Kind::User => letter(words::of_letter(&i.text).1),
-            Kind::Error => vec![Row {
-                item,
-                part: Part::Output { all: false },
-            }],
+            Kind::Error => in_error(item, i),
             _ => match words::hub_letter(&i.title, &i.text) {
                 // The hub's answer to these is only meant for Claude.
                 Some(text) if !failed && !text.is_empty() => letter(&text),
@@ -578,6 +571,26 @@ impl Feed {
                 }
             },
         }
+    }
+}
+
+/// A text that is folded in, a part to each row.
+fn letter(item: usize, text: &str) -> Vec<Row> {
+    let parts = numbered(text).map(|(first, block, quote)| Part::Letter {
+        block,
+        first,
+        quote,
+    });
+    parts.map(|part| Row { item, part }).collect()
+}
+
+fn in_error(item: usize, i: &Item) -> Vec<Row> {
+    match i.is_explained() {
+        true => letter(item, &i.text),
+        false => vec![Row {
+            item,
+            part: Part::Output { all: false },
+        }],
     }
 }
 
@@ -604,6 +617,7 @@ fn numbered(text: &str) -> impl Iterator<Item = (bool, Block, Option<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_core::conversation::NOT_STARTED;
 
     /// A feed together with a copy that only follows its changes, as the window does.
     #[derive(Default)]
@@ -854,6 +868,24 @@ mod tests {
         assert_eq!(copied(7, false), "one\n\n+two");
         assert_eq!(copied(9, true), "Hi\n\nyou");
         assert_eq!(copied(12, false), "exit 1");
+    }
+
+    #[test]
+    fn an_error_in_the_hubs_own_words_is_text() {
+        let text = "Make one:\n\n```\nsbx create\n```";
+        let title = format!("two{NOT_STARTED}");
+        let mut f = Followed::with(vec![Item::new(Kind::Error, &title, text)]);
+        assert_eq!(f.fold(0).open, 2);
+        assert!(matches!(
+            f.parts()[1..],
+            [Part::Letter { .. }, Part::Letter { .. }]
+        ));
+        assert_eq!(f.feed.text_to_copy(2, false), "sbx create");
+        assert_eq!(f.feed.text_to_copy(1, true), text);
+        f.then(|f| f.toggle(0));
+        assert_eq!(f.feed.rows().len(), 1);
+        f.then(|f| f.toggle(0));
+        assert_eq!(f.feed.rows().len(), 3);
     }
 
     #[test]

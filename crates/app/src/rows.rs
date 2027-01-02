@@ -166,7 +166,10 @@ fn view(feed: &Feed, r: &Row) -> RowView {
         } => RowView {
             first: *first,
             can_take: quote.is_some(),
-            tone: Tone::Letter,
+            tone: match feed.item(r.item).is_some_and(Item::is_explained) {
+                true => Tone::Bad,
+                false => Tone::Letter,
+            },
             ..block_view(block)
         },
         Part::Steps(s) => steps_view(feed, r.item, s),

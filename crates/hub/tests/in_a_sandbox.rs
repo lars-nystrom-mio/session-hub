@@ -8,7 +8,7 @@ use hub_core::claude::messages_given;
 use hub_core::conversation::{Item, Kind};
 use hub_core::pull::{PullState, Status};
 use hub_core::sandbox::{Fits, Found, Where};
-use hub_core::session::{Mode, Role, Session, Setup, State, Update};
+use hub_core::session::{Mode, Place, Role, Session, Setup, State, Update};
 use hub_core::wire::{NewSession, Request};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -1001,4 +1001,207 @@ fn a_window_learns_which_sandbox_fits() {
         found,
         [one(work, Fits::One(name)), one(other, Fits::NoRepository)]
     );
+}
+
+/// With nothing in a sandbox but what the person chooses.
+fn by_choice() -> Try {
+    let mut t = Try::with_clone();
+    t.end();
+    let only_chosen = Sandboxes {
+        for_sessions: None,
+        ..Try::in_it(&t.made)
+    };
+    t.hub = Some(start(&t.folder, Some(only_chosen)));
+    t
+}
+
+fn choose(t: &Try, item: Option<&str>, place: Where) {
+    t.ask(Request::Place {
+        session: t.one.clone(),
+        item: item.map(Into::into),
+        place,
+    })
+    .unwrap();
+}
+
+/// Have the orchestrator use a tool, and give the answer. It also hears of its sessions meanwhile, and answers that.
+fn call(t: &Try, what: &str) -> String {
+    let before = t.items(&t.one).len();
+    t.send(&t.one, &format!("call {what}"));
+    let said = wait_for("answered by the hub", || {
+        let said = t.items(&t.one).split_off(before);
+        let mut said = said.into_iter().filter(|i| i.kind == Kind::Assistant);
+        said.find(|i| i.text.starts_with("The hub said: "))
+    });
+    t.until(&t.one, State::Idle);
+    said.text
+}
+
+/// Have the orchestrator start it, and give the answer.
+fn begin(t: &Try, name: &str, role: &str) -> String {
+    let new = json!({"name":name,"role":role,"brief":"hello"});
+    call(t, &format!("start_session {new}"))
+}
+
+fn named(t: &Try, name: &str) -> Option<Session> {
+    let all = t.store().load().0.into_iter().map(|r| r.session);
+    all.into_iter().find(|s| s.name == name)
+}
+
+#[test]
+fn a_delivery_starts_where_the_person_has_chosen() {
+    let t = by_choice();
+    assert!(!begin(&t, "here", "delivery").contains("sandbox"));
+    assert!(!named(&t, "here").unwrap().runs_in.is_sandbox());
+
+    choose(&t, None, Where::Sandbox);
+    let said = begin(&t, "there", "delivery");
+    let started = "Started there in the repository's sandbox, as the person has chosen. There it has a clone of the \
+                   repository, and not the person's other files, programs and sign-ins. If your brief";
+    assert!(said.contains(started), "{said}");
+    let there = named(&t, "there").unwrap();
+    assert_eq!(there.runs_in, Place::Sandbox(t.made.name.clone()));
+    t.until(&there.id, State::Idle);
+    assert!(t.made.transcript(&there.id).is_some() && !t.is_on_this_pc(&there.id));
+
+    // The choice is only about deliveries.
+    assert!(!begin(&t, "asks", "exploration").contains("sandbox"));
+    assert!(!named(&t, "asks").unwrap().runs_in.is_sandbox());
+
+    let listed = call(&t, "list_sessions {}");
+    assert_eq!(listed.matches("\"runs_in\": \"sandbox\"").count(), 1);
+}
+
+#[test]
+fn a_plan_tells_what_runs_in_the_sandbox() {
+    let t = by_choice();
+    let item = |id: &str| json!({"repo":"shop","id":id,"title":"Pay","start":"now"});
+    let plan = json!({"title":"Shop","items":[item("1"), item("2")]});
+    let set = || call(&t, &format!("plan {plan}"));
+    assert!(set().ends_with("The plan is saved."));
+    choose(&t, Some("shop#2"), Where::Sandbox);
+    let said = set();
+    let one = "The plan is saved. The person has chosen that shop#2 runs in the repository's sandbox, and only they";
+    assert!(said.contains(one), "{said}");
+    let listed = call(&t, "list_sessions {}");
+    assert_eq!(listed.matches("\"runs_in\": \"sandbox\"").count(), 1);
+    t.until(&t.one, State::Idle);
+
+    // One for it must not slip through because the item isn't said.
+    let said = begin(&t, "pay", "delivery");
+    assert!(
+        said.contains("sandbox for shop#2. Say with item which one pay is for."),
+        "{said}"
+    );
+    assert!(named(&t, "pay").is_none());
+    // An exploration has looked at it, which changes nothing.
+    let new = json!({"name":"look","role":"exploration","brief":"hello","item":"shop#2"});
+    call(&t, &format!("start_session {new}"));
+    assert!(set().contains(one));
+
+    assert!(!begin(&t, "1-pay", "delivery").contains("sandbox"));
+    assert!(begin(&t, "2-pay", "delivery").contains("Started 2-pay in the repository's sandbox"));
+    // Nothing is left to choose for.
+    assert!(set().ends_with("The plan is saved."));
+}
+
+#[test]
+fn a_delivery_for_the_sandbox_never_starts_here_instead() {
+    let mut t = by_choice();
+    choose(&t, None, Where::Sandbox);
+    let own = format!("{}:/c/work", t.work().display());
+    for (mounts, why, shown) in [
+        (
+            vec![],
+            "work has none",
+            "sbx create --clone --name work claude ",
+        ),
+        (
+            vec![own.as_str()],
+            "the one for work has no clone of its own",
+            "works in your own files",
+        ),
+    ] {
+        t.made.mounts(&mounts);
+        let said = begin(&t, "two", "delivery");
+        let refused = format!(
+            "sandbox for two, and {why}. It hasn't started, and doesn't start on this computer"
+        );
+        assert!(said.contains(&refused), "{said}");
+        let items = t.items(&t.one);
+        let error = items.iter().rfind(|i| i.kind == Kind::Error).unwrap();
+        assert_eq!(error.title, "two has not started");
+        assert!(error.text.contains(shown), "{}", error.text);
+        assert!(named(&t, "two").is_none());
+    }
+    // A hub that has lost sbx.
+    t.end();
+    t.hub = Some(start(&t.folder, None));
+    assert!(begin(&t, "two", "delivery").contains("(sbx) isn't on this computer. It hasn't"));
+    assert!(named(&t, "two").is_none());
+    choose(&t, None, Where::ThisPc);
+    assert!(begin(&t, "two", "delivery").contains("Started two."));
+    assert_eq!(t.made.calls().len(), 0);
+}
+
+#[test]
+fn nothing_starts_when_the_turn_was_ended_meanwhile() {
+    let t = by_choice();
+    choose(&t, None, Where::Sandbox);
+    t.made.does("slow-ls");
+    for stop in [true, false] {
+        let new = json!({"name":"two","role":"delivery","brief":"hello"});
+        t.send(&t.one, &format!("call start_session {new}"));
+        t.until(&t.one, State::Working);
+        std::thread::sleep(Duration::from_millis(700));
+        if stop {
+            t.stop(&t.one);
+            t.until(&t.one, State::Stopped);
+        } else {
+            let session = t.one.clone();
+            t.ask(Request::Interrupt { session }).unwrap();
+        }
+        // At work again at once, with something else.
+        t.send(&t.one, "slow and steady");
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(named(&t, "two").is_none(), "{stop}");
+        t.until(&t.one, State::Idle);
+    }
+    t.made.does("");
+    assert!(begin(&t, "two", "delivery").contains("Started two in the repository's sandbox"));
+}
+
+#[test]
+fn an_item_for_the_sandbox_is_not_forgotten() {
+    let t = by_choice();
+    let plan =
+        json!({"title":"Shop","items":[{"repo":"shop","id":"2","title":"Pay","start":"now"}]});
+    let hears = |what: &str, answer: &str| {
+        let said = call(&t, what);
+        assert!(said.contains(answer), "{said}");
+    };
+    let set = format!("plan {plan}");
+    hears(&set, "The plan is saved.");
+    choose(&t, Some("shop#2"), Where::Sandbox);
+    let refused = |name: &str| {
+        let new = json!({"name":name,"role":"delivery","brief":"hello"});
+        hears(
+            &format!("start_session {new}"),
+            "sandbox for shop#2. Say with item",
+        );
+        assert!(named(&t, name).is_none());
+    };
+    // Without the plan that it stood in.
+    hears("plan {\"clear\":true}", "The plan is removed.");
+    refused("2-pay");
+    hears(&set, "shop#2 runs in the repository's sandbox");
+    // When the one that was started has failed, and another is to do it.
+    begin(&t, "2-pay", "delivery");
+    let first = named(&t, "2-pay").unwrap();
+    assert!(first.runs_in.is_sandbox());
+    t.until(&first.id, State::Idle);
+    t.send(&first.id, "die");
+    t.until(&first.id, State::Stopped);
+    refused("pay-again");
+    hears(&set, "shop#2 runs in the repository's sandbox");
 }

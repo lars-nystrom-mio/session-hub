@@ -29,7 +29,7 @@ pub fn wording(role: Role) -> Wording {
             );
             (all.notes, all.afresh) = (NOTES.into(), AFRESH.into());
         }
-        Role::Delivery => all.worktree = WORKTREE.into(),
+        Role::Delivery => (all.worktree, all.sandbox) = (WORKTREE.into(), SANDBOX.into()),
         Role::Exploration => {}
     }
     all
@@ -51,13 +51,18 @@ pub fn after_compact(notes: &[Note]) -> String {
     format!("{COMPACTED}\n\n{}\n\n{COMPACTED_TOO}", as_text(notes))
 }
 
-/// The same for the person to read, with words in place of what differs between sessions.
-pub fn for_the_person() -> Vec<Told> {
+/// The same for the person to read, with words in place of what differs between sessions. What is only for one in a
+/// sandbox is left out when none can run there.
+pub fn for_the_person(has_sandboxes: bool) -> Vec<Told> {
     let roles = [Role::Orchestrator, Role::Delivery, Role::Exploration];
     let told = roles.map(|role| {
         let folders = ["(the repositories that you have chosen for it)".to_string()];
         let notes = "(the notes that it has written)";
-        let text = wording(role).fill(folders.into_iter(), true, notes, false);
+        let all = wording(role);
+        let mut text = all.fill(folders.into_iter(), true, notes, false);
+        if has_sandboxes && !all.sandbox.is_empty() {
+            text += &format!("\n\n{ONLY_IN_A_SANDBOX}\n\n{}", all.sandbox);
+        }
         Told { role, text }
     });
     told.into()
@@ -170,6 +175,16 @@ Your folder is a git worktree that the app made for you, at the newest commit of
 make your branch there. Don't create another worktree, also when a skill tells you to, and leave the person's own \
 checkout alone. The app removes the worktree when the work is merged and you have reported DONE.";
 
+const SANDBOX: &str = "\
+You run in a Docker sandbox that the person made for this repository, in a clone of it, and not on their computer. \
+Their other files, programs and sign-ins aren't here, and the network may be limited. When you need something that is \
+blocked or missing, such as a server, a sign-in or a name for git to commit with, don't look for a way around it. \
+Report what it is and what it is for, since only the person can change the sandbox. Other sessions may work here at \
+the same time, so end only processes that you started, and leave their folders alone.";
+
+/// Before that in Settings, where the person reads it. No session is given this line.
+const ONLY_IN_A_SANDBOX: &str = "Only a delivery in a sandbox is also told:";
+
 const EXPLORATION: &str = "\
 You are an exploration session in Session hub, started by an orchestrator. You find out what your brief asks.
 
@@ -195,45 +210,58 @@ mod tests {
     use super::*;
     use hub_core::session::{Mode, Place, Session, Setup, State};
 
+    fn a(role: Role) -> Session {
+        Session {
+            id: String::new(),
+            name: String::new(),
+            role,
+            parent: None,
+            folder: "first".into(),
+            repos: vec!["second".into()],
+            runs_in: Place::ThisPc,
+            setup: Setup {
+                model: String::new(),
+                mode: Mode::Manual,
+            },
+            for_sessions: None,
+            deliveries_in: Default::default(),
+            items_in: Default::default(),
+            actual: None,
+            state: State::Idle,
+            under_way: false,
+            used: Default::default(),
+            reported: None,
+            pull: None,
+            plan: None,
+            item: None,
+            steps: vec![],
+            notes: vec![],
+            fresh: false,
+            earlier: vec![],
+            questions: vec![],
+            put_away: false,
+            needs: vec![],
+        }
+    }
+
     #[test]
     fn everyone_knows_what_the_mark_means() {
         for role in [Role::Orchestrator, Role::Delivery, Role::Exploration] {
-            let session = Session {
-                id: String::new(),
-                name: String::new(),
-                role,
-                parent: None,
-                folder: "first".into(),
-                repos: vec!["second".into()],
-                runs_in: Place::ThisPc,
-                setup: Setup {
-                    model: String::new(),
-                    mode: Mode::Manual,
-                },
-                for_sessions: None,
-                deliveries_in: Default::default(),
-                items_in: Default::default(),
-                actual: None,
-                state: State::Idle,
-                under_way: false,
-                used: Default::default(),
-                reported: None,
-                pull: None,
-                plan: None,
-                item: None,
-                steps: vec![],
-                notes: vec![],
-                fresh: false,
-                earlier: vec![],
-                questions: vec![],
-                put_away: false,
-                needs: vec![],
-            };
+            let session = a(role);
             let text = wording(role).for_session(&session, false);
             let knows_folders = text.contains("- first\n- second\n");
             assert_eq!(knows_folders, role == Role::Orchestrator);
             assert!(text.contains(&format!("start with {MARK} ")));
         }
+    }
+
+    #[test]
+    fn only_a_delivery_in_a_sandbox_is_told_what_is_not_there() {
+        let mut session = a(Role::Delivery);
+        let text = |s: &Session| wording(s.role).for_session(s, true);
+        assert!(text(&session).ends_with(WORKTREE));
+        session.runs_in = Place::Sandbox("box".into());
+        assert!(text(&session).ends_with(&format!("{WORKTREE}\n\n{SANDBOX}")));
     }
 
     #[test]
@@ -246,11 +274,17 @@ mod tests {
 
     #[test]
     fn the_person_can_read_all_of_it() {
-        let told = for_the_person();
+        let told = for_the_person(true);
         assert_eq!(told.len(), 3);
         assert!(told.iter().all(|t| t.text.contains(COMMON)));
         assert!(told[0].text.starts_with(ORCHESTRATOR));
-        assert!(told[1].text.starts_with(DELIVERY) && told[1].text.ends_with(WORKTREE));
+        assert!(told[1].text.starts_with(DELIVERY) && told[1].text.contains(WORKTREE));
+        assert!(
+            told[1]
+                .text
+                .ends_with(&format!("{ONLY_IN_A_SANDBOX}\n\n{SANDBOX}"))
+        );
         assert!(told[2].text.starts_with(EXPLORATION));
+        assert!(for_the_person(false)[1].text.ends_with(WORKTREE));
     }
 }

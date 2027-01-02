@@ -6,6 +6,7 @@ use crate::archive::Archive;
 use crate::figures::note_hindrance;
 use crate::known::{Known, Telling};
 use crate::log::Log;
+use crate::not_there::{WHAT_IT_HAS, in_plan, not_there, which_item};
 use crate::place::{
     NO_TERMINAL, NotSettled, NotStarted, Ready, Settled, Site, Starts, Transcript, are_there,
     is_inside,
@@ -35,7 +36,7 @@ use hub_core::pictures;
 use hub_core::plan::{self, Plan, Start};
 use hub_core::pull::{self, Pull, PullState, Status};
 use hub_core::question::{self, Question};
-use hub_core::sandbox::Where;
+use hub_core::sandbox::{Fits, Found, Where};
 use hub_core::search::{Most, before_compact, search};
 use hub_core::session::{
     self, Archived, Earlier, Mode, Need, Place, Reported, Role, Session, Setup, State, Update,
@@ -148,6 +149,14 @@ struct NotKnown;
 /// Why a session can't start: what is counted, and what its orchestrator is told.
 struct No(Refusal, String);
 
+/// What has become of a start that an orchestrator asked for.
+enum Begun {
+    /// With what to tell it.
+    Yes(String),
+    /// It has to be known first which sandbox goes with this folder.
+    Look(PathBuf),
+}
+
 fn refuse<T>(why: Refusal, text: impl Into<String>) -> Result<T, No> {
     Err(No(why, text.into()))
 }
@@ -161,6 +170,9 @@ enum Message {
     Role(String, Sender<Option<Role>>),
     /// From the session with this token.
     Tool(String, Call, Sender<Answer<String>>),
+    /// The same, when it is known which sandbox goes with the folder that it is about. The number is the session's `ends`
+    /// when it called.
+    Fits(String, Call, Found, u64, Sender<Answer<String>>),
     /// From the process with this number.
     Output(String, u64, Output),
     /// A worktree for this session is ready. `None` when its folder isn't in a repository.
@@ -377,6 +389,9 @@ struct Run {
     token: String,
     /// What the conversation ends with, or `None` when nothing has been said. The rest is only in its file.
     last: Option<Kind>,
+    /// How many times it was interrupted or stopped, or its process ended, since the hub started. What it waited for
+    /// before that is cut off.
+    ends: u64,
     /// From the last process that told them.
     commands: Vec<Command>,
     /// What Claude is writing. It becomes an item when it is whole.
@@ -966,11 +981,18 @@ impl Inner {
                 let at = self.with_token(&token);
                 let _ = reply.send(at.map(|at| self.sessions[at].record.session.role));
             }
-            Message::Tool(token, call, reply) => {
-                let me = self
-                    .with_token(&token)
-                    .ok_or("There is no such session.".into());
-                let _ = reply.send(me.and_then(|me| self.tool(me, &call)));
+            Message::Tool(token, call, reply) => self.called(token, call, None, reply),
+            Message::Fits(token, call, found, ends, reply) => {
+                let me = self.with_token(&token).map(|me| &self.sessions[me]);
+                // It may also have called after it was asked to stop.
+                let stops = |r: &Run| r.process.as_ref().is_some_and(Process::is_stopping);
+                if me.is_some_and(|r| r.ends == ends && !stops(r)) && !self.quitting {
+                    self.called(token, call, Some(found), reply);
+                } else {
+                    // The person may have ended the turn to stop just this.
+                    let text = "The call was cut off, so nothing has started.";
+                    let _ = reply.send(Err(text.into()));
+                }
             }
             Message::Made(id, made) => {
                 if let Ok(at) = self.find(&id) {
@@ -1027,7 +1049,7 @@ impl Inner {
 
     fn ask(&mut self, request: Request) -> Outcome {
         match request {
-            Request::Create(new) => return self.create(new).map(Some),
+            Request::Create(new) => return self.create(new, None).map(Some),
             Request::Send {
                 session,
                 text,
@@ -1633,7 +1655,10 @@ impl Inner {
             i.at = now() / 1_000_000;
         }
         let r = &mut self.sessions[at];
-        r.last = items.last().map(|i| i.kind);
+        r.last = items.last().map(|i| match i.is_explained() {
+            true => Kind::Note,
+            false => i.kind,
+        });
         r.live.clear();
         let id = r.record.session.id.clone();
         if let Err(e) = self.store.append(&id, &items) {
@@ -1649,7 +1674,8 @@ impl Inner {
         self.log.note(&what);
     }
 
-    fn create(&mut self, new: NewSession) -> Answer<String> {
+    /// In the sandbox with this name, if there is one.
+    fn create(&mut self, new: NewSession, sandbox: Option<String>) -> Answer<String> {
         let name = check_name(&new.name)?;
         are_there([&new.folder])?;
         check_setups(&new.setup, new.for_sessions.as_ref())?;
@@ -1658,8 +1684,8 @@ impl Inner {
         }
         self.may_choose(new.role, new.deliveries_in)?;
         let (id, created) = (Uuid::new_v4().to_string(), now());
-        let sandbox = self.config.sandboxes.as_ref();
-        let sandbox = sandbox.and_then(|s| s.for_sessions.clone());
+        let for_all = self.config.sandboxes.as_ref();
+        let sandbox = sandbox.or_else(|| for_all?.for_sessions.clone());
         let runs_in = match sandbox.filter(|_| new.role != Role::Orchestrator) {
             Some(name) => Place::Sandbox(name),
             None => Place::ThisPc,
@@ -2087,15 +2113,36 @@ impl Inner {
         // First, so that nothing seems to wait for an item whose delivery isn't known yet.
         self.follow_plan(me);
         self.changed(me);
-        Ok(if waits {
+        let there = self.in_sandbox_by_plan(me);
+        let answer = if waits {
             "The person sees the plan. Deliveries can't start before their go, so end your turn. Their answer \
              arrives as a message."
         } else if gone {
             "The plan is removed."
         } else {
             "The plan is saved."
-        }
-        .into())
+        };
+        Ok(format!("{answer}{there}"))
+    }
+
+    /// What to tell orchestrator `me` of where the person wants the deliveries that its plan has left.
+    fn in_sandbox_by_plan(&self, me: usize) -> String {
+        let left = self.to_start(me);
+        let there = left.iter().filter(|(_, there)| *there);
+        let there: Vec<_> = there.map(|(key, _)| key.clone()).collect();
+        in_plan(&there, left.len())
+    }
+
+    /// The items in orchestrator `me`'s plan that a delivery is still to start for, and whether the person wants it in
+    /// a sandbox.
+    fn to_start(&self, me: usize) -> Vec<(String, bool)> {
+        let session = &self.sessions[me].record.session;
+        let plan = session.plan.iter().filter(|p| !p.over);
+        let items = plan.flat_map(|p| &p.items);
+        let left = items.filter(|i| i.start != Start::Skip).map(|i| i.key());
+        let left = left.filter(|key| self.is_to_start(me, key));
+        let there = |key: &str| !session.delivers_in(Some(key)).is_this_pc();
+        left.map(|key| (key.clone(), there(&key))).collect()
     }
 
     /// The sessions that orchestrator `me` has started.
@@ -2109,21 +2156,27 @@ impl Inner {
         session::is_finished(self.children(me), key)
     }
 
+    /// The last delivery that orchestrator `me` has started for an item.
+    fn newest_for(&self, me: usize, key: &str) -> Option<&Run> {
+        let id = Some(&self.sessions[me].record.session.id);
+        let mut all = self.sessions.iter().rev().filter(|r| {
+            let s = &r.record.session;
+            s.role == Role::Delivery && s.parent.as_ref() == id && s.item.as_deref() == Some(key)
+        });
+        all.next()
+    }
+
+    /// Whether the next delivery for an item is still to be started.
+    fn is_to_start(&self, me: usize, key: &str) -> bool {
+        let newest = self.newest_for(me, key);
+        newest.is_none_or(|r| !r.can_be_written_to() && !r.record.session.is_finished())
+    }
+
     /// Why a delivery can't start for an item yet, in words for the orchestrator.
     fn may_start(&self, me: usize, plan: &Plan, item: &plan::Item) -> Result<(), No> {
         let key = item.key();
-        let on = |key: &str| {
-            let mut all = self.sessions.iter().rev().filter(|r| {
-                let s = &r.record.session;
-                s.role == Role::Delivery
-                    && s.parent.as_ref() == Some(&self.sessions[me].record.session.id)
-                    && s.item.as_deref() == Some(key)
-            });
-            all.next()
-        };
-        // One that an error has stopped may be beyond help.
-        let failed = |r: &Run| r.last == Some(Kind::Error);
-        if let Some(r) = on(&key).filter(|r| r.record.session.can_go_on() && !failed(r)) {
+        let on = |key: &str| self.newest_for(me, key);
+        if let Some(r) = on(&key).filter(|r| r.can_be_written_to()) {
             return refuse(
                 Refusal::Taken,
                 format!(
@@ -2502,7 +2555,7 @@ impl Inner {
     fn told_settings(&self) -> Update {
         Update::Settings {
             settings: self.settings.clone(),
-            told: for_the_person(),
+            told: for_the_person(self.config.sandboxes.is_some()),
         }
     }
 
@@ -2600,6 +2653,7 @@ impl Inner {
     }
 
     fn interrupt(&mut self, at: usize) {
+        self.sessions[at].ends += 1;
         self.sessions[at].write(
             &json!({"type":"control_request","request_id":Uuid::new_v4().to_string(),
             "request":{"subtype":"interrupt"}}),
@@ -2608,6 +2662,7 @@ impl Inner {
 
     fn stop(&mut self, at: usize) {
         let r = &mut self.sessions[at];
+        r.ends += 1;
         // What was kept from before still goes along with the next message: all of it when nothing runs or is to start,
         // and otherwise what the process hasn't been given.
         let all = r.record.unanswered.len();
@@ -3007,6 +3062,7 @@ impl Inner {
 
     fn ended(&mut self, at: usize, why: &str, by_app: bool) {
         let r = &mut self.sessions[at];
+        r.ends += 1;
         let asked_to = r.process.take().is_some_and(|p| p.was_asked_to_stop());
         r.live.clear();
         r.record.session.needs.clear();
@@ -3371,6 +3427,45 @@ impl Inner {
     }
 
     /// Session `me` uses one of the hub's tools.
+    /// The session with this token has called a tool. What was `found` is about the same call.
+    fn called(
+        &mut self,
+        token: String,
+        call: Call,
+        found: Option<Found>,
+        reply: Sender<Answer<String>>,
+    ) {
+        let Some(me) = self.with_token(&token) else {
+            return drop(reply.send(Err("There is no such session.".into())));
+        };
+        let role = self.sessions[me].record.session.role;
+        if role != Role::Orchestrator || call.tool != "start_session" {
+            return drop(reply.send(self.tool(me, &call)));
+        }
+        let folder = match self.start_session(me, &call.input, found.as_ref()) {
+            Ok(Begun::Look(folder)) => folder,
+            Ok(Begun::Yes(text)) => return drop(reply.send(Ok(text))),
+            Err(text) => return drop(reply.send(Err(text))),
+        };
+        let sbx = self.config.sandboxes.as_ref().map(|s| s.sbx.clone());
+        let (queue, ends) = (self.queue.clone(), self.sessions[me].ends);
+        // sbx takes its time. The call is gone through again after that, since anything may have changed.
+        std::thread::spawn(move || {
+            let found = sbx.and_then(|sbx| that_fit(&sbx, vec![folder]).pop());
+            if let Some(found) = found {
+                let _ = queue.send(Message::Fits(token, call, found, ends, reply));
+            }
+        });
+    }
+
+    fn start_session(&mut self, me: usize, input: &Value, found: Option<&Found>) -> Answer<Begun> {
+        self.start_child(me, input, found).map_err(|No(why, text)| {
+            self.sessions[me].record.figures.refused(why);
+            self.save(me);
+            text
+        })
+    }
+
     fn tool(&mut self, me: usize, call: &Call) -> Answer<String> {
         let arg = |k: &str| call.input[k].as_str().unwrap_or("").trim();
         let Session { name, role, .. } = self.sessions[me].record.session.clone();
@@ -3384,12 +3479,12 @@ impl Inner {
                 self.changed(me);
                 Ok("The person sees the list.".into())
             }
+            // Only for an orchestrator with its tools over stdin and stdout, which the app has none of. See `called`.
             (Role::Orchestrator, "start_session") => {
-                self.start_child(me, &call.input).map_err(|No(why, text)| {
-                    self.sessions[me].record.figures.refused(why);
-                    self.save(me);
-                    text
-                })
+                match self.start_session(me, &call.input, None)? {
+                    Begun::Yes(text) => Ok(text),
+                    Begun::Look(_) => Err("No sandbox can be looked for from here.".into()),
+                }
             }
             (Role::Orchestrator, "remember") => {
                 let at = now() / 1_000_000;
@@ -3572,7 +3667,13 @@ impl Inner {
         Ok(Said::new(text, item.pictures.clone()))
     }
 
-    fn start_child(&mut self, me: usize, input: &Value) -> Result<String, No> {
+    /// Nothing is started until it is `found` which sandbox to use, if it is to be in one.
+    fn start_child(
+        &mut self,
+        me: usize,
+        input: &Value,
+        found: Option<&Found>,
+    ) -> Result<Begun, No> {
         let arg = |k: &str| input[k].as_str().unwrap_or("").trim();
         let role = match arg("role") {
             "delivery" => Role::Delivery,
@@ -3666,6 +3767,20 @@ impl Inner {
                 ),
             );
         }
+        let to = match role {
+            Role::Delivery => mine.delivers_in(item),
+            _ => Where::ThisPc,
+        };
+        if role == Role::Delivery && item.is_none() && to.is_this_pc() {
+            // It may be for one of these, and then it must not start here. The plan doesn't count, since the
+            // orchestrator writes that.
+            let chosen = mine.items_in.iter().filter(|(_, to)| !to.is_this_pc());
+            let there = chosen.filter(|(key, _)| self.is_to_start(me, key));
+            let there: Vec<_> = there.map(|(key, _)| key.clone()).collect();
+            if !there.is_empty() {
+                return refuse(Refusal::Item, which_item(name, &there));
+            }
+        }
         let mut setup = mine.for_sessions.unwrap_or(mine.setup);
         if !arg("model").is_empty() {
             setup.model = arg("model").into();
@@ -3688,6 +3803,23 @@ impl Inner {
             setup.mode = mode;
         }
         let other = |e| No(Refusal::Other, e);
+        let sandbox = match to {
+            Where::ThisPc => None,
+            Where::Sandbox => {
+                are_there([&folder]).map_err(other)?;
+                let has_sbx = self.config.sandboxes.is_some();
+                let fits = found.filter(|f| f.folder == folder).map(|f| &f.fits);
+                match fits {
+                    Some(Fits::One(sandbox)) => Some(sandbox.clone()),
+                    None if has_sbx => return Ok(Begun::Look(folder)),
+                    _ => {
+                        let (told, shown) = not_there(name, &folder, fits);
+                        self.add(me, vec![shown]);
+                        return refuse(Refusal::Sandbox, told);
+                    }
+                }
+            }
+        };
         let new = NewSession {
             name: name.into(),
             role,
@@ -3698,7 +3830,7 @@ impl Inner {
             deliveries_in: Where::ThisPc,
             brief: passed::unmarked(brief),
         };
-        let id = self.create(new).map_err(other)?;
+        let id = self.create(new, sandbox).map_err(other)?;
         let at = self.find(&id).map_err(other)?;
         let record = &mut self.sessions[at].record;
         record.session.item = item.map(Into::into);
@@ -3706,16 +3838,29 @@ impl Inner {
         self.send(at, Kind::Report, self.brief_for(at))
             .map_err(other)?;
         self.fill_slots();
+        let there = match to {
+            Where::ThisPc => String::new(),
+            Where::Sandbox => format!(
+                " There it has {WHAT_IT_HAS} If your brief points to anything else on this computer, or to work that \
+                 hasn't been pushed, write to it now with what it needs."
+            ),
+        };
+        let chosen = match to {
+            Where::ThisPc => "",
+            Where::Sandbox => " in the repository's sandbox, as the person has chosen",
+        };
         if self.sessions[at].can_start() {
-            return Ok(format!(
-                "{name} waits for its turn, since {} sessions run already. It starts by itself{along}. Its reports will \
-                 arrive as messages, so end your turn instead of waiting.",
+            let comma = if chosen.is_empty() { "" } else { "," };
+            return Ok(Begun::Yes(format!(
+                "{name} waits for its turn, since {} sessions run already. It starts by itself{along}{comma}{chosen}.\
+                 {there} Its reports will arrive as messages, so end your turn instead of waiting.",
                 self.settings.sessions
-            ));
+            )));
         }
-        Ok(format!(
-            "Started {name}{along}. Its reports will arrive as messages, so end your turn instead of waiting."
-        ))
+        Ok(Begun::Yes(format!(
+            "Started {name}{along}{chosen}.{there} Its reports will arrive as messages, so end your turn instead of \
+             waiting."
+        )))
     }
 
     fn list_children(&self, me: usize) -> String {
@@ -3733,10 +3878,14 @@ impl Inner {
                 let pull = r.session.pull.as_ref();
                 let pull = pull.map(|p| json!({"url":p.url,"state":p.state}));
                 let asks: Vec<_> = r.session.needs.iter().map(|n| &n.tool).collect();
-                json!({"name":r.session.name,"role":r.session.role,"state":r.session.state,
+                let mut one = json!({"name":r.session.name,"role":r.session.role,"state":r.session.state,
                     "folder":r.session.folder,"item":r.session.item,"brief":cut(&r.brief, 200),"progress":steps::progress(&r.session.steps),
                     "last_report":last,"pull_request":pull,
-                    "waits_for_the_person":asks,"the_person_wrote_to_it":r.direct})
+                    "waits_for_the_person":asks,"the_person_wrote_to_it":r.direct});
+                if r.session.runs_in.is_sandbox() {
+                    one["runs_in"] = json!("sandbox");
+                }
+                one
             })
             .collect();
         // The plan too, since the orchestrator may have forgotten it in a long conversation.
@@ -3746,7 +3895,15 @@ impl Inner {
             .iter()
             .map(|q| json!({"name":q.name,"question":q.text}))
             .collect();
-        let all = json!({"sessions":list,"plan":mine.plan,"questions_to_the_person":asked});
+        let mut plan = json!(mine.plan);
+        let items = plan["items"].as_array_mut().into_iter().flatten();
+        let to_start = self.to_start(me);
+        for (item, shown) in mine.plan.iter().flat_map(|p| &p.items).zip(items) {
+            if to_start.contains(&(item.key(), true)) {
+                shown["runs_in"] = json!("sandbox");
+            }
+        }
+        let all = json!({"sessions":list,"plan":plan,"questions_to_the_person":asked});
         serde_json::to_string_pretty(&all).unwrap_or_default()
     }
 
@@ -4054,6 +4211,7 @@ impl Run {
             record,
             token: Uuid::new_v4().to_string(),
             last: None,
+            ends: 0,
             commands: vec![],
             live: String::new(),
             process: None,
@@ -4083,6 +4241,11 @@ impl Run {
             to_terminal: false,
             pull_asked: None,
         }
+    }
+
+    /// Instead of starting another for the same work. One that an error has stopped may be beyond help.
+    fn can_be_written_to(&self) -> bool {
+        self.record.session.can_go_on() && self.last != Some(Kind::Error)
     }
 
     /// The session as windows get it.

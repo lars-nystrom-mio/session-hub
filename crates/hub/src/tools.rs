@@ -9,7 +9,8 @@ use std::io::Read;
 use std::sync::Arc;
 use tiny_http::{Header, Method, Request, Response, Server};
 
-/// Enough for calls that come at the same time. Each is answered in moments.
+/// Enough for calls that come at the same time. Each is answered in moments, but for a start that waits
+/// for sbx.
 const THREADS: usize = 4;
 /// No brief or report is near this.
 const LARGEST: u64 = 1 << 20;

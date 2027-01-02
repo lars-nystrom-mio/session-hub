@@ -294,6 +294,16 @@ pub fn is_finished<'a>(sessions: impl Iterator<Item = &'a Session>, item: &str) 
     tell.any(|s| s.is_finished())
 }
 
+/// Whether the next delivery for an item in a plan is still to be started, from the orchestrator's sessions with the
+/// oldest first. Explorations don't count, nor does a delivery that came to nothing.
+pub fn is_to_start<'a>(sessions: impl Iterator<Item = &'a Session>, item: &str) -> bool {
+    let deliveries = sessions.filter(|s| s.role == Role::Delivery);
+    let newest = deliveries
+        .filter(|s| s.item.as_deref() == Some(item))
+        .last();
+    newest.is_none_or(|s| !s.can_go_on() && !s.is_finished())
+}
+
 /// An orchestrator in a zip file, with its sessions.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Archived {

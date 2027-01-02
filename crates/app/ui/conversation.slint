@@ -218,7 +218,8 @@ component Box inherits Rectangle {
         }
         if r.kind == RowKind.code && !r.colored: Mono {
             text: r.text;
-            ink: r.tone == Tone.bad ? Look.bad : Look.text;
+            // Without a word above it, it is for the person to run.
+            ink: r.tone == Tone.bad && r.marker != "" ? Look.bad : Look.text;
         }
         if r.kind == RowKind.change: VerticalLayout {
             for l in r.lines: Rectangle {

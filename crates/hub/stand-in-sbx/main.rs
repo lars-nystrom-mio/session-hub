@@ -19,6 +19,7 @@
 //! | `hangs-after` | it says that it is ready, and then nothing |
 //! | `slow` | it takes three seconds to answer what is left |
 //! | `very-slow` | half a minute |
+//! | `slow-ls` | `ls` takes two seconds, also for others |
 //! | `held` | what has a conversation can't be ended |
 //! | `cut` | the transcript is cut off on its way |
 //! | `no-answer` | the end script fails without an answer |
@@ -44,6 +45,18 @@ fn main() {
     let all = std::env::temp_dir().join("sbx-stand-in");
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["ls", "--json"] {
+        // It isn't about one of them, so any can ask for it.
+        let slow = |d: std::fs::DirEntry| {
+            std::fs::read_to_string(d.path().join("does")).is_ok_and(|does| does == "slow-ls")
+        };
+        if std::fs::read_dir(&all)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(slow)
+        {
+            std::thread::sleep(Duration::from_secs(2));
+        }
         let list = std::fs::read_dir(&all)
             .into_iter()
             .flatten()
