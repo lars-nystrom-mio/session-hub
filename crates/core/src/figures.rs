@@ -3,6 +3,7 @@
 //!
 //! Only numbers, versions, dates and fixed words are kept here, and never anything that was said.
 use crate::delivery::{Delivery, Ended};
+use crate::failure::Failure;
 use crate::pull::Pull;
 use crate::session::{Role, Session};
 use crate::used::Used;
@@ -28,6 +29,12 @@ pub struct Figures {
     /// What waits for the person.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<Waiting>,
+    /// Since when it waits for a place among the sessions that run, in microseconds since 1970.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    place: Option<u64>,
+    /// A turn has begun and not ended. Unlike the record's `in_turn`, not while a message only waits for a process.
+    #[serde(skip_serializing_if = "is_nothing")]
+    at_work: bool,
     /// Only for a delivery, and not for one that began before this was kept, since nobody knows how long it had waited.
     #[serde(skip_serializing_if = "Option::is_none")]
     delivery: Option<Delivery>,
@@ -80,6 +87,12 @@ pub struct Counts {
     /// Turns that failed, processes that ended by themselves, and starts that Claude Code or git refused.
     #[serde(skip_serializing_if = "is_nothing")]
     pub errors: u32,
+    /// Those by `Failure::word`. What is missing was counted before this was kept, and nobody knows why it failed.
+    #[serde(skip_serializing_if = "is_nothing")]
+    pub causes: BTreeMap<String, u32>,
+    /// Turns that the end of a hub cut off, and that went on with the next one.
+    #[serde(skip_serializing_if = "is_nothing")]
+    pub cut_off: u32,
     /// Turns that ended without a report on what it was given.
     #[serde(skip_serializing_if = "is_nothing")]
     pub silent: u32,
@@ -97,6 +110,12 @@ pub struct Counts {
     /// Plans that waited for a go, and work that waited in review.
     #[serde(skip_serializing_if = "is_nothing")]
     pub approvals: Waits,
+    /// For a place among the sessions that run.
+    #[serde(skip_serializing_if = "is_nothing")]
+    pub places: Waits,
+    /// For an orchestrator: items in its plan that waited for earlier ones.
+    #[serde(skip_serializing_if = "is_nothing")]
+    pub items: Waits,
 }
 
 fn is_nothing<T: Default + PartialEq>(it: &T) -> bool {
@@ -112,6 +131,16 @@ pub struct Waits {
 }
 
 impl Waits {
+    /// One more. Both are in microseconds since 1970.
+    fn one(&mut self, since: u64, until: u64) {
+        let took = until.saturating_sub(since) / 1_000_000;
+        self.add(&Waits {
+            n: 1,
+            total: took,
+            longest: took,
+        });
+    }
+
     fn add(&mut self, other: &Waits) {
         self.n += other.n;
         self.total += other.total;
@@ -124,6 +153,10 @@ impl Counts {
         self.turns += other.turns;
         self.cost += other.cost;
         self.errors += other.errors;
+        for (why, n) in &other.causes {
+            *self.causes.entry(why.clone()).or_default() += n;
+        }
+        self.cut_off += other.cut_off;
         self.silent += other.silent;
         self.direct += other.direct;
         for (why, n) in &other.refused {
@@ -132,7 +165,18 @@ impl Counts {
         self.questions.add(&other.questions);
         self.permissions.add(&other.permissions);
         self.approvals.add(&other.approvals);
+        self.places.add(&other.places);
+        self.items.add(&other.items);
     }
+}
+
+/// When an item in a plan began to wait for earlier ones, and what its orchestrator ran with then. It is kept beside the
+/// figures, since the item's name is someone's own words.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Since {
+    /// In microseconds since 1970.
+    at: u64,
+    ran: Versions,
 }
 
 /// Why the hub refused to start a session.
@@ -263,6 +307,58 @@ impl Figures {
         self.count(|c| *c.refused.entry(word).or_default() += 1);
     }
 
+    pub fn error(&mut self, why: Failure) {
+        let word = why.word().into();
+        self.count(|c| {
+            c.errors += 1;
+            *c.causes.entry(word).or_default() += 1;
+        });
+    }
+
+    /// Nothing is under way any more, so a hub that ends now cuts nothing off.
+    pub fn turn_over(&mut self) {
+        self.at_work = false;
+    }
+
+    /// What the last hub's end cut off goes on. It may only have been a message that waited, and then it isn't counted.
+    pub fn went_on(&mut self) {
+        if std::mem::take(&mut self.at_work) {
+            self.count(|c| c.cut_off += 1);
+        }
+    }
+
+    /// There is no place for it to run. True when it has just begun to wait. `now` is in microseconds since 1970, here
+    /// and below.
+    pub fn waits_for_place(&mut self, now: u64) -> bool {
+        let new = self.place.is_none();
+        self.place.get_or_insert(now);
+        new
+    }
+
+    /// It no longer waits for a place, if it did.
+    pub fn got_place(&mut self, now: u64) {
+        if let Some(since) = self.place.take() {
+            self.count(|c| c.places.one(since, now));
+        }
+    }
+
+    /// It never got one, or nobody knows how long it waited.
+    pub fn needs_no_place(&mut self) {
+        self.place = None;
+    }
+
+    /// An item in its plan begins to wait for earlier ones.
+    pub fn item_waits(&self, now: u64) -> Since {
+        Since {
+            at: now,
+            ran: self.now.clone(),
+        }
+    }
+
+    pub fn item_waited(&mut self, Since { at, ran }: &Since, now: u64) {
+        self.on(&today(), ran).items.one(*at, now);
+    }
+
     fn on(&mut self, day: &str, ran: &Versions) -> &mut Counts {
         let same = |d: &Day| d.day == day && d.ran == *ran;
         let at = self.days.iter().rposition(same).unwrap_or_else(|| {
@@ -292,12 +388,12 @@ impl Figures {
         before.filter(|r| r.instructions.is_empty()).for_each(told);
     }
 
-    /// A turn begins, and Claude Code says what it is. True when that, or the day, is new.
+    /// A turn begins, and Claude Code says what it is. True when there is something new to save.
     pub fn runs(&mut self, claude: &str, model: &str) -> bool {
         (self.now.claude, self.now.model) = (claude.into(), model.into());
         let before = self.days.len();
         self.count(|_| {});
-        self.days.len() > before
+        !std::mem::replace(&mut self.at_work, true) || self.days.len() > before
     }
 
     /// Count what no longer waits. Called each time something about the session may have changed. `now` is in
@@ -309,18 +405,13 @@ impl Figures {
             if on == On::Review && !matches!(kind, "IN_REVIEW" | "DONE" | "PARKED") {
                 continue;
             }
-            let took = now.saturating_sub(since) / 1_000_000;
             let c = self.on(&today(), &ran);
             let waits = match on {
                 On::Question => &mut c.questions,
                 On::Permission => &mut c.permissions,
                 On::Go | On::Review => &mut c.approvals,
             };
-            waits.add(&Waits {
-                n: 1,
-                total: took,
-                longest: took,
-            });
+            waits.one(since, now);
             if let Some(d) = &mut self.delivery {
                 d.has_waited(since, now);
             }
@@ -505,24 +596,30 @@ pub fn sum_up<'a>(all: impl Iterator<Item = (Role, &'a Figures)>, from: &str, to
 
 /// `reports` for sessions that have an orchestrator to report to.
 fn in_lines(c: &Counts, reports: bool) -> String {
-    let mut text = format!("  Turns: {}\n  Errors: {}\n", c.turns, c.errors);
+    let mut causes = c.causes.clone();
+    let known: u32 = causes.values().sum();
+    if c.errors > known {
+        *causes.entry(Failure::Unknown.word().into()).or_default() += c.errors - known;
+    }
+    let mut text = format!("  Turns: {}\n", c.turns);
+    text += &format!("  Errors: {}{}\n", c.errors, by_word(&causes));
+    text += &format!("  Turns cut off that went on: {}\n", c.cut_off);
     if reports {
         text += &format!("  Turns that ended without a report: {}\n", c.silent);
         text += &format!("  Messages from the person directly: {}\n", c.direct);
     } else {
-        let why = c.refused.iter().map(|(why, n)| format!("{why} {n}"));
-        let why = why.collect::<Vec<_>>().join(", ");
-        let why = Some(why).filter(|w| !w.is_empty());
-        let why = why.map_or(String::new(), |w| format!(" ({w})"));
-        text += &format!(
-            "  Refused starts: {}{why}\n",
-            c.refused.values().sum::<u32>()
-        );
+        let n: u32 = c.refused.values().sum();
+        text += &format!("  Refused starts: {n}{}\n", by_word(&c.refused));
     }
     for (what, w) in [
         ("Questions", &c.questions),
         ("Permission requests", &c.permissions),
         ("Approvals", &c.approvals),
+        // An orchestrator starts at once, and only it has a plan.
+        match reports {
+            true => ("Waits for a place to run", &c.places),
+            false => ("Items that waited for earlier ones", &c.items),
+        },
     ] {
         text += &match w.n {
             0 => format!("  {what}: 0\n"),
@@ -534,6 +631,15 @@ fn in_lines(c: &Counts, reports: bool) -> String {
         };
     }
     text
+}
+
+/// ` (limit 2, unknown 1)`, or nothing when there are none.
+fn by_word(all: &BTreeMap<String, u32>) -> String {
+    let all: Vec<_> = all.iter().map(|(why, n)| format!("{why} {n}")).collect();
+    match all.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", all.join(", ")),
+    }
 }
 
 fn took(s: u64) -> String {
@@ -662,6 +768,8 @@ mod tests {
         assert_eq!((f.days.len(), f.days[0].ran.told().as_str()), (1, "aa+t"));
         assert!(f.runs("2.1", "opus"));
         assert!(!f.runs("2.1", "opus"));
+        f.turn_over();
+        assert!(f.runs("2.1", "opus"));
         f.count(|c| c.turns += 1);
         assert!(f.runs("2.1", "sonnet"));
         f.count(|c| c.turns += 1);
@@ -698,6 +806,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_turn_that_had_begun_was_cut_off() {
+        let cut_off = |f: &Figures| f.days.iter().map(|d| d.counts.cut_off).sum::<u32>();
+        let mut f = Figures::default();
+        f.went_on();
+        f.runs("2.1", "opus");
+        // Another hub takes over, and is ended before the turn has begun again.
+        let mut f: Figures = serde_json::from_value(json!(f)).unwrap();
+        f.went_on();
+        f.went_on();
+        assert_eq!(cut_off(&f), 1);
+        f.runs("2.1", "opus");
+        f.turn_over();
+        f.went_on();
+        assert_eq!(cut_off(&f), 1);
+    }
+
+    #[test]
+    fn a_wait_for_a_place_is_counted_when_it_gets_one() {
+        let mut f = Figures::default();
+        f.got_place(S);
+        assert!(f.days.is_empty());
+        assert!(f.waits_for_place(10 * S));
+        assert!(!f.waits_for_place(20 * S));
+        f.got_place(70 * S);
+        f.waits_for_place(80 * S);
+        f.needs_no_place();
+        f.got_place(90 * S);
+        let waited = Waits {
+            n: 1,
+            total: 60,
+            longest: 60,
+        };
+        assert_eq!(f.days[0].counts.places, waited);
+    }
+
+    #[test]
+    fn errors_from_before_their_causes_were_kept_are_unknown() {
+        let old = json!({"days":[{"day":"2027-01-01","ran":{"instructions":"aa","tools":"t"},"counts":{"errors":3}}]});
+        let old: Figures = serde_json::from_value(old).unwrap();
+        let mut new = old.clone();
+        new.days[0].counts.errors = 4;
+        // One is of a kind that a newer version knows.
+        new.days[0].counts.causes = [("limit".into(), 2), ("newer".into(), 1)].into();
+        let all = [&old, &new].map(|f| (Role::Delivery, f));
+        let text = sum_up(all.into_iter(), "2027-01-01", "2027-01-01");
+        let wanted = "  Errors: 7 (limit 2, newer 1, unknown 4)\n";
+        assert!(text.contains(wanted), "{text}");
+    }
+
     fn day(day: &str, told: &str, under: &str, counts: Counts) -> Day {
         Day {
             day: day.into(),
@@ -725,6 +883,11 @@ mod tests {
         let refused = Counts {
             turns: 2,
             refused: [("order".to_string(), 2), ("gate".to_string(), 1)].into(),
+            items: Waits {
+                n: 2,
+                total: 60,
+                longest: 40,
+            },
             questions: Waits {
                 n: 2,
                 total: 7300,
@@ -734,6 +897,14 @@ mod tests {
         };
         let direct = Counts {
             turns: 4,
+            errors: 1,
+            causes: [("limit".to_string(), 1)].into(),
+            cut_off: 1,
+            places: Waits {
+                n: 1,
+                total: 90,
+                longest: 90,
+            },
             direct: 1,
             silent: 1,
             ..Counts::default()
@@ -784,18 +955,22 @@ orchestrator bb+t, first used 2026-12-01
   Sessions: 1
   Turns: 2
   Errors: 0
+  Turns cut off that went on: 0
   Refused starts: 3 (gate 1, order 2)
   Questions: 2, waited 1 h 0 min on average and 2 h 0 min at most
   Permission requests: 0
   Approvals: 0
+  Items that waited for earlier ones: 2, waited 30 s on average and 40 s at most
   Sessions that worked for it: 2
     Turns: 4
-    Errors: 0
+    Errors: 1 (limit 1)
+    Turns cut off that went on: 1
     Turns that ended without a report: 1
     Messages from the person directly: 1
     Questions: 0
     Permission requests: 0
     Approvals: 0
+    Waits for a place to run: 1, waited 1 min on average and 1 min at most
     Deliveries that ended: 2
       merged: 2, median 1 h 1 min from start to end, 1 min waiting for the person, worth $0.75 at API prices
 
@@ -804,21 +979,25 @@ orchestrator aa+t, first used 2027-01-01
   Sessions: 2
   Turns: 6
   Errors: 0
+  Turns cut off that went on: 0
   Refused starts: 0
   Questions: 0
   Permission requests: 0
   Approvals: 0
+  Items that waited for earlier ones: 0
 
 delivery cc+t, first used 2026-12-30
   Claude Code 2.1 with opus
   Sessions: 2
   Turns: 4
-  Errors: 0
+  Errors: 1 (limit 1)
+  Turns cut off that went on: 1
   Turns that ended without a report: 1
   Messages from the person directly: 1
   Questions: 0
   Permission requests: 0
   Approvals: 0
+  Waits for a place to run: 1, waited 1 min on average and 1 min at most
   Deliveries that ended: 2
     merged: 2, median 1 h 1 min from start to end, 1 min waiting for the person, worth $0.75 at API prices
 ";

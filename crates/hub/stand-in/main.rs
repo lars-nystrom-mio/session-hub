@@ -12,7 +12,7 @@
 //! | `wakeup` | sets itself a timer, which begins a turn with `woke up` most of a second later |
 //! | `job` | sets a timer that repeats every hour. Resumed, it comes back and goes off like `wakeup` |
 //! | `slow` | writes 200 words, 20 ms apart |
-//! | `fail` | a turn that the API refused |
+//! | `fail` | a turn that the API refused, for the reason that the next word says, as Claude Code labels it |
 //! | `beyond` | the plan is used up, and it goes on at extra cost |
 //! | `dear` | a turn that costs much more than the others |
 //! | `late` | costs a dollar more after the turn has ended |
@@ -528,10 +528,13 @@ impl Claude {
             "slow" => self.say(&"word ".repeat(200), Duration::from_millis(20)),
             "fail" => {
                 let why = "API Error: 400 This is what a refused request looks like";
+                let label = body.split_whitespace().nth(1);
+                let status = label.map_or(json!(400), |_| Value::Null);
                 self.out(json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":why}]},
-                    "error":"unknown","is_api_error_message":true,"api_error_status":400}));
+                    "error":label.unwrap_or("unknown"),"is_api_error_message":true,"api_error_status":status}));
                 // Claude Code calls this a success with `is_error` set.
-                return self.result(json!({"subtype":"success","is_error":true,"result":why,"terminal_reason":"api_error"}));
+                return self.result(json!({"subtype":"success","is_error":true,"result":why,"terminal_reason":"api_error",
+                    "api_error_status":status}));
             }
             "beyond" => {
                 self.out(json!({"type":"rate_limit_event","rate_limit_info":

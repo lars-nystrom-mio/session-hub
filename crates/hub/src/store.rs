@@ -6,11 +6,12 @@ use crate::timers::Running;
 use crate::worktree::Worktree;
 use hub_core::commands::Command;
 use hub_core::conversation::{Item, Kind, is_claude_codes};
-use hub_core::figures::Figures;
+use hub_core::figures::{Figures, Since};
 use hub_core::session::Session;
 use hub_core::settings::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -156,6 +157,9 @@ pub struct Record {
     /// What it was told, and how the work went.
     #[serde(default)]
     pub figures: Figures,
+    /// For an orchestrator: the items in its plan that wait for earlier ones, by key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub item_waits: BTreeMap<String, Since>,
 }
 
 impl Record {
@@ -448,6 +452,7 @@ mod tests {
             telling: vec![],
             running: Running::default(),
             figures: Figures::default(),
+            item_waits: BTreeMap::new(),
         }
     }
 

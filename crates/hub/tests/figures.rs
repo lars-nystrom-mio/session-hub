@@ -11,6 +11,7 @@ use hub_core::figures::{Counts, period, today};
 use hub_core::notes::{About, Note};
 use hub_core::pull::{PullState, Status};
 use hub_core::session::{Mode, Role, Setup, State, Update};
+use hub_core::settings::Settings;
 use hub_core::used::worth;
 use hub_core::wire::{Answer, NewSession, Request};
 use serde_json::{Value, json};
@@ -510,8 +511,130 @@ fn a_start_that_fails_is_an_error() {
         pictures: vec![],
     };
     assert!(t.hub.ask(request).unwrap_err().contains("is gone"));
-    t.own(|r| sum(r, |c| c.errors) == 1);
+    let own = t.own(|r| sum(r, |c| c.errors) == 1);
+    assert_eq!(causes(&own), ["folder 1"]);
     t.quit();
+}
+
+/// Over all days and versions, sorted.
+fn causes(r: &Record) -> Vec<String> {
+    let days = r.figures.days.iter();
+    let all = days.flat_map(|d| d.counts.causes.iter().map(|(why, n)| format!("{why} {n}")));
+    let mut all: Vec<_> = all.collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn errors_are_counted_by_cause_and_never_in_claude_codes_words() {
+    let t = Trial::new();
+    for (n, text) in ["fail", "fail rate_limit", "fail sentinel", "die", "deaf"]
+        .into_iter()
+        .enumerate()
+    {
+        t.send(&t.id, text);
+        t.own(|r| sum(r, |c| c.errors) == n as u32 + 1 && !r.in_turn);
+    }
+    let own = t.own(|_| true);
+    assert_eq!(
+        causes(&own),
+        ["ended 1", "killed 1", "limit 1", "request 1", "unknown 1"]
+    );
+    t.quit();
+    let log = std::fs::read_to_string(t.data().join("hub.log")).unwrap();
+    let all = t.summary();
+    assert!(all.contains("  Errors: 5 (ended 1, killed 1, limit 1, request 1, unknown 1)\n"));
+    for place in [json!(own.figures).to_string(), log, all] {
+        assert!(!place.contains("sentinel"), "{place}");
+    }
+}
+
+#[test]
+fn what_waited_for_a_place_was_not_cut_off() {
+    let mut t = Trial::new();
+    let settings = Settings {
+        sessions: 1,
+        ..Settings::default()
+    };
+    t.hub.ask(Request::Settings { settings }).unwrap();
+    let start = |name: &str, brief: &str| {
+        let new = json!({"name":name,"role":"exploration","brief":brief});
+        t.call("start_session", new);
+    };
+    start("1", "permission");
+    t.until("1", |r| !r.session.needs.is_empty());
+    start("2", "hello");
+    let waits = |r: &Record| json!(r.figures)["place"].is_u64();
+    t.until("2", waits);
+    let (places, cut_off) = (|c: &Counts| c.places.n, |c: &Counts| c.cut_off);
+    t.own(|r| !r.in_turn);
+    t.quit();
+    let two = t.until("2", |r| !waits(r));
+    assert_eq!((sum(&two, places), sum(&two, cut_off)), (1, 0));
+
+    // Both wait for the only place, and the first was in a turn.
+    t.restart();
+    for name in ["1", "2"] {
+        let wanted = |r: &Record| sum(r, |c| c.turns) >= 1 && !r.in_turn;
+        t.until(name, wanted);
+    }
+    let (one, two) = (t.until("1", |_| true), t.until("2", |_| true));
+    assert_eq!((sum(&one, cut_off), sum(&two, cut_off)), (1, 0));
+    assert_eq!(sum(&one, places) + sum(&two, places), 2);
+    // Also when it is resumed. The person's message starts the first beside it, so it has to end before that.
+    let session = two.session.id.clone();
+    t.hub.ask(Request::Stop { session }).unwrap();
+    t.until("2", |r| r.session.state == State::Stopped);
+    t.send(&one.session.id, "permission");
+    t.until("1", |r| !r.session.needs.is_empty());
+    let before = sum(&two, places);
+    t.call("message_session", json!({"name":"2","text":"again"}));
+    t.until("2", waits);
+    let session = one.session.id.clone();
+    t.hub.ask(Request::Stop { session }).unwrap();
+    t.until("2", |r| sum(r, places) == before + 1);
+    t.quit();
+    let all = t.summary();
+    assert!(all.contains("Turns cut off that went on: 1\n"), "{all}");
+    assert!(all.contains("Waits for a place to run: 3, waited"), "{all}");
+}
+
+#[test]
+fn an_item_waits_until_the_ones_before_it_are_finished() {
+    let t = Trial::new();
+    let item = |id: &str, after: Value| json!({"repo":"sentinel","id":id,"title":"sentinel","start":"now","after":after});
+    let items = json!([
+        item("1", json!([])),
+        item("2", json!(["1"])),
+        item("3", json!(["1"]))
+    ]);
+    t.call("plan", json!({"items":items,"waiting_for_go":true}));
+    t.own(|r| r.session.plan.is_some() && !r.in_turn);
+    // So far it waits for the go.
+    assert!(t.own(|_| true).item_waits.is_empty());
+    t.call("plan", json!({"items":items}));
+    t.own(|r| r.item_waits.len() == 2);
+    // The person doesn't want to wait, which ends the wait too.
+    let early = Request::Early {
+        session: t.id.clone(),
+        item: "sentinel#3".into(),
+    };
+    t.hub.ask(early).unwrap();
+    let waited = |n| move |r: &Record| sum(r, |c| c.items.n) == n && !r.in_turn;
+    assert_eq!(t.own(waited(1)).item_waits.len(), 1);
+
+    let report = json!({"kind":"DONE","summary":"ok","details":""});
+    let brief = format!("call report {report}");
+    t.call(
+        "start_session",
+        json!({"name":"1","role":"delivery","brief":brief}),
+    );
+    let own = t.own(waited(2));
+    assert!(own.item_waits.is_empty());
+    assert!(!json!(own.figures).to_string().contains("sentinel"));
+    t.quit();
+    let all = t.summary();
+    assert!(all.contains("Items that waited for earlier ones: 2, waited"));
 }
 
 #[test]
@@ -605,4 +728,97 @@ fn a_delivery_that_is_ended_before_it_is_done_was_stopped() {
     t.archive();
     t.quit();
     assert_eq!(t.summary(), all);
+}
+
+#[test]
+fn nothing_waits_for_what_was_done_before_the_plan() {
+    let t = Trial::new();
+    let report = json!({"kind":"DONE","summary":"ok","details":""});
+    let new = json!({"name":"1","role":"delivery","brief":format!("call report {report}")});
+    t.call("start_session", new);
+    t.until("1", |r| !r.reports.is_empty() && !r.in_turn);
+    t.own(|r| !r.in_turn);
+    let item = |id: &str, after: Value| json!({"repo":"a","id":id,"title":"b","start":"now","after":after});
+    t.call(
+        "plan",
+        json!({"items":[item("1", json!([])), item("2", json!(["1"]))]}),
+    );
+    let own = t.own(|r| r.session.plan.is_some() && !r.in_turn);
+    assert_eq!((own.item_waits.len(), sum(&own, |c| c.items.n)), (0, 0));
+    t.quit();
+}
+
+#[test]
+fn a_turn_that_the_person_ended_is_not_cut_off_later() {
+    let mut t = Trial::new();
+    let settings = Settings {
+        sessions: 1,
+        ..Settings::default()
+    };
+    t.hub.ask(Request::Settings { settings }).unwrap();
+    let waits = |r: &Record| json!(r.figures)["place"].is_u64();
+    let asks = |r: &Record| !r.session.needs.is_empty();
+    let start = |name: &str| {
+        let new = json!({"name":name,"role":"exploration","brief":"permission"});
+        t.call("start_session", new);
+    };
+    start("1");
+    let one = t.until("1", asks);
+    assert_eq!(json!(one.figures)["at_work"], true);
+    start("2");
+    let two = t.until("2", waits);
+    // The person starts the second too, so both are in a turn when the hub ends.
+    t.send(&two.session.id, "permission");
+    t.until("2", asks);
+    t.quit();
+    // Without a transcript they begin again with their brief, so the one that gets the only place keeps it.
+    for r in [&one, &two] {
+        let transcript = transcript_in(&t.folder.0.join("claude/projects"), &r.session.id);
+        std::fs::remove_file(transcript.unwrap()).unwrap();
+    }
+    t.restart();
+    let end = Instant::now() + Duration::from_secs(20);
+    let waiting = loop {
+        let (all, _) = t.store().load();
+        if let Some(r) = all.into_iter().find(waits) {
+            break r;
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let (session, name) = (waiting.session.id.clone(), waiting.session.name.clone());
+    t.hub.ask(Request::Stop { session }).unwrap();
+    let ended = t.until(&name, |r| !waits(r));
+    assert!(json!(ended.figures)["at_work"].is_null());
+    t.quit();
+}
+
+#[test]
+fn an_item_waits_on_when_the_one_before_it_says_done_too_early() {
+    static SERVER: Mutex<PullState> = Mutex::new(PullState::Open);
+    let folder = Folder::new();
+    let config = Config {
+        ask_pull: |_| {
+            let (state, review) = (*SERVER.lock().unwrap(), None);
+            Ok(Status { state, review })
+        },
+        ..config(&folder)
+    };
+    let t = Trial::with(folder, config);
+    let item = |id: &str, after: Value| json!({"repo":"a","id":id,"title":"b","start":"now","after":after});
+    let items = json!([item("1", json!([])), item("2", json!(["1"]))]);
+    t.call("plan", json!({"items":items}));
+    let began = t.own(|r| r.item_waits.len() == 1 && !r.in_turn).item_waits;
+    let report =
+        json!({"kind":"DONE","summary":"ok","details":"https://github.com/a/b/pull/7"}).to_string();
+    let new = json!({"name":"1","role":"delivery","brief":format!("call report {report}")});
+    t.call("start_session", new);
+    let state = |r: &Record| r.session.pull.as_ref().and_then(|p| p.state);
+    t.until("1", |r| state(r) == Some(PullState::Open));
+    let own = t.own(|r| !r.in_turn);
+    assert_eq!((sum(&own, |c| c.items.n), own.item_waits), (0, began));
+    *SERVER.lock().unwrap() = PullState::Merged;
+    t.hub.ask(Request::Look).unwrap();
+    assert!(t.own(|r| sum(r, |c| c.items.n) == 1).item_waits.is_empty());
+    t.quit();
 }

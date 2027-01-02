@@ -24,6 +24,8 @@ pub enum Output {
     Ended {
         /// How it ended, and the end of its error output.
         why: String,
+        /// The app ended it, since something was wrong.
+        by_app: bool,
     },
 }
 
@@ -86,11 +88,11 @@ impl Process {
         });
         let (errors, all_read) = read_tail(stderr);
         std::thread::spawn(move || {
-            let how = keep(child, job, &kept);
+            let (how, by_app) = keep(child, job, &kept);
             let _ = all_read.recv_timeout(Duration::from_millis(500));
             let errors = String::from_utf8_lossy(&errors.lock().unwrap()).into_owned();
             let why = format!("{how}\n{}", errors.trim()).trim().to_string();
-            tell(Output::Ended { why });
+            tell(Output::Ended { why, by_app });
         });
         Ok(Process {
             input: Some(input),
@@ -117,8 +119,8 @@ impl Process {
     }
 }
 
-/// Wait for the end, and see to it that it comes.
-fn keep(mut child: Child, job: Job, kept: &Receiver<Keep>) -> String {
+/// Wait for the end, and see to it that it comes. Gives how it ended, and whether the app did it.
+fn keep(mut child: Child, job: Job, kept: &Receiver<Keep>) -> (String, bool) {
     let mut heard = kept.recv();
     if let Ok(Keep::StopWithin(d)) = heard {
         heard = kept.recv_timeout(d).map_err(|_| RecvError);
@@ -149,9 +151,10 @@ fn keep(mut child: Child, job: Job, kept: &Receiver<Keep>) -> String {
         let _ = kept.recv_timeout(Duration::from_millis(500));
     }
     if ended_by_app || matches!(heard, Ok(Keep::TooLong)) {
-        return format!("{wrong}, so the app ended it.");
+        return (format!("{wrong}, so the app ended it."), true);
     }
-    status.map_or("It ended in an unknown way".into(), |s| s.to_string())
+    let how = status.map_or("It ended in an unknown way".into(), |s| s.to_string());
+    (how, false)
 }
 
 /// Give each line to `take`, until the end or a line of more than `longest` bytes. No more than that is ever held.
