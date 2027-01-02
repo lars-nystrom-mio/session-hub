@@ -623,6 +623,10 @@ mod tests {
             &["worktree", "add", "-q", "--detach", &own.to_string_lossy()],
         );
         let works = [&w.path, &other.path, &own].map(|p| leave_work(p));
+        for n in ["1", "2"] {
+            commit(&mine, "pack.txt", n);
+            run(&mine, &["repack", "-q", "-d"]);
+        }
         // Git tidies up by itself after a fetch, when there is enough to tidy.
         for (name, value) in [
             ("gc.autoPackLimit", "1"),
@@ -630,10 +634,6 @@ mod tests {
             ("gc.worktreePruneExpire", "now"),
         ] {
             run(&mine, &["config", name, value]);
-        }
-        for n in ["1", "2"] {
-            commit(&mine, "pack.txt", n);
-            run(&mine, &["repack", "-q", "-d"]);
         }
         commit(&r.server(), "new.txt", "new\n");
         assert_eq!(make(&mine, "work").unwrap(), Some(w.clone()));
