@@ -3147,6 +3147,37 @@ fn a_delivery_does_not_go_on_in_half_a_worktree() {
 }
 
 #[test]
+fn a_session_at_rest_in_half_a_worktree_gets_a_new_one() {
+    let folder = Folder::new();
+    let new = session_in(&folder);
+    let mine = new.folder.clone();
+    git(&mine, &["init", "-q"]);
+    git(&mine, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let hub = hub_in(&folder);
+    let id = create(&hub, new).unwrap();
+    let mut w = Window::on_only(&hub, "x");
+    let since = Instant::now();
+    send(&hub, &id, &start("x", "delivery", "background 4")).unwrap();
+    w.until("idle", |w| w.state == State::Idle);
+    let x = session(&hub, "x");
+    std::fs::remove_file(x.folder.join(".git")).unwrap();
+    let to_terminal = Request::ToTerminal {
+        session: x.id.clone(),
+    };
+    let e = hub.ask(to_terminal).unwrap_err();
+    assert!(e.contains("The next message makes a new one."), "{e}");
+    // The process would have answered the message in the folder that is gone. What it has in the background ends first.
+    w.until("ended", |w| w.state == State::Stopped);
+    let took = since.elapsed();
+    assert!(took > Duration::from_secs(4), "{took:?}");
+    std::fs::remove_dir_all(&x.folder).unwrap();
+    send(&hub, &x.id, "go on").unwrap();
+    w.until_said("You said: go on");
+    assert!(x.folder.join(".git").is_file());
+    quit(&hub);
+}
+
+#[test]
 fn an_orchestrator_is_put_away_and_comes_back() {
     let folder = Folder::new();
     let hub = hub_in(&folder);

@@ -163,7 +163,9 @@ pub fn make(folder: &Path, name: &str) -> Result<Option<Worktree>, String> {
     // Git may call it something else, and there may be an old one from when the repository was in another place.
     let mut before = known(&common)?;
     before.retain(|(_, folder)| folder.file_name().is_some_and(|f| f == name));
-    let is_cut_off = |b: &Path| b.join("locked").exists() && !b.join("index").exists();
+    // Cut off at the very end it has `index`, and the commits of one that was worked in are kept below.
+    let is_cut_off =
+        |b: &Path| b.join("locked").exists() && !b.join("index").exists() || has_gits_lock(b);
     if before.iter().any(|(b, _)| is_cut_off(b)) {
         add.push("-f");
     }
@@ -172,6 +174,11 @@ pub fn make(folder: &Path, name: &str) -> Result<Option<Worktree>, String> {
     }
     git(repo, &add)?;
     Ok(Some(made.with_folder()))
+}
+
+/// Git leaves its own lock when it was cut off from making a worktree, and its child finished. Others are someone's.
+fn has_gits_lock(git_dir: &Path) -> bool {
+    text_in(&git_dir.join("locked")).is_ok_and(|why| why.trim() == "initializing")
 }
 
 /// Whether the folder is there, and neither it nor one above it has a `.git`. Git ends with the same code whatever
@@ -330,8 +337,7 @@ pub fn remove_if_merged(w: &Worktree) -> Result<bool, String> {
         return Ok(false);
     };
     let path = w.path.to_string_lossy();
-    // Git leaves its own lock when it was cut off from making it, and its child finished. Others are someone's.
-    if text_in(&git_dir.join("locked")).is_ok_and(|why| why.trim() == "initializing") {
+    if has_gits_lock(&git_dir) {
         git(&w.repo, &["worktree", "unlock", &path])?;
     }
     // The fetch may have taken a while, and a file that is missing below was deleted by git.
@@ -702,6 +708,18 @@ mod tests {
         assert!(make(&mine, "work").is_err());
         let list = run(&mine, &["worktree", "list", "--porcelain"]);
         assert!(list.contains(&work), "{list}");
+    }
+
+    #[test]
+    fn one_with_gits_own_lock_is_made_again_and_its_commits_are_kept() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        std::fs::write(kept_by_git(&w).join("locked"), "initializing").unwrap();
+        let works = leave_work(&w.path);
+        assert_eq!(make(&mine, "work").unwrap(), Some(w.clone()));
+        assert!(w.path.join("a.txt").is_file());
+        assert!(works.iter().all(|c| is_kept(&mine, c)));
     }
 
     /// The folder goes away while there are commits that no branch has, one of them only in its history.

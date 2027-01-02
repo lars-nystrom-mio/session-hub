@@ -411,7 +411,8 @@ struct Run {
     busy: bool,
     /// Its folder isn't in a repository, so there is no worktree to make.
     plain: bool,
-    /// Its process was started with settings that have changed since, and that a running one can't take.
+    /// Its process was started with settings that have changed since, and that a running one can't take. Or its worktree
+    /// is only half there.
     outdated: bool,
     /// The folders that its process was started with, besides its own.
     began_with: Vec<PathBuf>,
@@ -2559,7 +2560,18 @@ impl Inner {
         if !matches!(self.transcript(at), Ok(Some(_))) {
             return Err("There is no conversation to open yet. Write something first.".into());
         }
-        let ready = self.get_ready(at, true).map_err(|NotStarted(_, e)| e)?;
+        let ready = match self.get_ready(at, true) {
+            Ok(ready) => ready,
+            Err(NotStarted(_, e)) => {
+                // The next message makes a new worktree, but only when it starts a process. So this one ends, as soon as
+                // nothing is lost by it.
+                if is_half(&e) {
+                    let r = &mut self.sessions[at];
+                    r.outdated = r.process.is_some();
+                }
+                return Err(e);
+            }
+        };
         let record = &self.sessions[at].record;
         let run = self.site(at).in_terminal(record, &ready)?;
         let run = serde_json::to_string(&run).map_err(|e| e.to_string())?;
