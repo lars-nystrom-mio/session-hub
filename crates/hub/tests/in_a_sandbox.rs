@@ -1279,12 +1279,46 @@ fn nobody_is_asked_for_permission_there_unless_the_person_wants_it() {
     let_ask(&t, &two, Asks::Never).unwrap();
     assert!(!asks_first(&t, &two));
     assert_eq!(t.asked("start"), starts);
+    // A refused model doesn't undo what was chosen after it.
+    let mut setup = t.record(&two).session.setup;
+    setup.model = "nonsense".into();
+    let (session, for_sessions) = (two.clone(), None);
+    t.ask(Request::Configure {
+        session,
+        setup,
+        for_sessions,
+    })
+    .unwrap();
+    let_ask(&t, &two, Asks::AsChosen).unwrap();
+    wait_for("refused", || {
+        let all = t.items(&two);
+        let mut titles = all.iter().map(|i| &i.title);
+        titles
+            .any(|t| t == "The setting was not changed")
+            .then_some(())
+    });
+    assert_eq!(t.record(&two).session.asks, Asks::AsChosen);
+    assert_ne!(t.record(&two).session.setup.model, "nonsense");
+    // Without a process there is nobody to say what holds.
+    let session = two.clone();
+    t.ask(Request::Stop { session }).unwrap();
+    t.until(&two, State::Stopped);
+    let_ask(&t, &two, Asks::Never).unwrap();
+    assert_eq!(mode(&two), "bypassPermissions");
 
     let_ask(&t, &t.one, Asks::AsChosen).unwrap();
     let three = there(&t, "three", None);
     assert!(asks_first(&t, &three));
     // One that was started so has to start again for it, and goes on with the same conversation.
+    // What runs in the background isn't ended for it, and the person is told.
+    t.turn(&three, "background 2");
     let_ask(&t, &three, Asks::Never).unwrap();
+    assert_ne!(mode(&three), "bypassPermissions");
+    let told = t.items(&three).pop().unwrap();
+    assert!(told.text.contains("still asks"), "{}", told.text);
+    wait_for("ended", || {
+        (mode(&three) == "bypassPermissions").then_some(())
+    });
     assert!(!asks_first(&t, &three));
     assert_eq!(mode(&three), "bypassPermissions");
     assert!(t.turn(&three, "count").starts_with("You have sent"));

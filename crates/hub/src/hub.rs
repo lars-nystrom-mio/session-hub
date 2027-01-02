@@ -383,6 +383,12 @@ impl Drop for Lock {
     }
 }
 
+/// What one setting was. Others may have been chosen after it.
+enum Before {
+    Model(String),
+    Mode(Mode, Asks),
+}
+
 struct Run {
     record: Record,
     /// Says who is calling when the session uses the hub's tools. A new one each time the hub starts.
@@ -400,7 +406,7 @@ struct Run {
     /// Since when the process has had nothing to do.
     quiet_since: Instant,
     /// Settings that Claude Code hasn't agreed to yet: the request's id, and what to go back to if it refuses.
-    unsettled: Vec<(String, (Setup, Asks))>,
+    unsettled: Vec<(String, Before)>,
     /// Its process was started without permission prompts, which only happens in a sandbox.
     never_asks: bool,
     /// Its process has said what it runs with.
@@ -2540,8 +2546,12 @@ impl Inner {
         if !session.runs_in.is_sandbox() {
             return Err("Only a session in a sandbox can do without asking.".into());
         }
-        let setup = session.setup.clone();
+        let (setup, before) = (session.setup.clone(), session.asks);
         self.run_with(at, setup, asks);
+        let r = &self.sessions[at];
+        if asks != before && asks.never() && r.outdated && !r.record.running.is_empty() {
+            self.add(at, vec![Item::new(Kind::Note, HELP, NEVER_LATER)]);
+        }
         Ok(())
     }
 
@@ -2551,29 +2561,37 @@ impl Inner {
         let r = &mut self.sessions[at];
         let session = &mut r.record.session;
         let mode = site.mode(session);
-        let before = (
-            std::mem::replace(&mut session.setup, setup),
-            std::mem::replace(&mut session.asks, asks),
-        );
-        let mut asked = vec![];
-        if session.setup.model != before.0.model {
-            asked.push(json!({"subtype":"set_model","model":session.setup.model}));
-        }
+        let old = std::mem::replace(&mut session.setup, setup);
+        let asked_before = std::mem::replace(&mut session.asks, asks);
         let new = site.mode(session);
+        if r.process.is_none() {
+            // Nobody to ask. The next one starts with it, and nothing else says what holds until then.
+            if let Some(actual) = session.actual.as_mut() {
+                if session.setup.model != old.model {
+                    actual.model = session.setup.model.clone();
+                }
+                if new != mode {
+                    actual.mode = new.into();
+                }
+            }
+            return self.changed(at);
+        }
+        let mut asked = vec![];
+        if session.setup.model != old.model {
+            let request = json!({"subtype":"set_model","model":session.setup.model});
+            asked.push((request, Before::Model(old.model)));
+        }
         if new == NEVER_ASKS && new != mode && !r.never_asks {
             // Claude Code only does this when it was started so. It starts again as soon as it rests.
-            r.outdated = r.process.is_some();
-            if r.process.is_none() || session.state == State::Idle {
-                session.actual = None;
-            }
+            r.outdated = true;
         } else if new != mode {
-            asked.push(json!({"subtype":"set_permission_mode","mode":new}));
+            let request = json!({"subtype":"set_permission_mode","mode":new});
+            asked.push((request, Before::Mode(old.mode, asked_before)));
         }
-        // Without a process there is nobody to ask, and the next one starts with it.
-        for request in asked.into_iter().filter(|_| r.process.is_some()) {
+        for (request, before) in asked {
             let id = Uuid::new_v4().to_string();
             r.write(&json!({"type":"control_request","request_id":id,"request":request}));
-            r.unsettled.push((id, before.clone()));
+            r.unsettled.push((id, before));
         }
         self.changed(at);
     }
@@ -2669,7 +2687,11 @@ impl Inner {
             return;
         }
         // Otherwise the next process would start with what this one refused.
-        (r.record.session.setup, r.record.session.asks) = before;
+        let session = &mut r.record.session;
+        match before {
+            Before::Model(model) => session.setup.model = model,
+            Before::Mode(mode, asks) => (session.setup.mode, session.asks) = (mode, asks),
+        }
         self.changed(at);
         let why = response["error"]
             .as_str()
@@ -3120,9 +3142,16 @@ impl Inner {
     }
 
     fn ended(&mut self, at: usize, why: &str, by_app: bool) {
+        let mode = self.site(at).mode(&self.sessions[at].record.session);
         let r = &mut self.sessions[at];
         r.ends += 1;
         let asked_to = r.process.take().is_some_and(|p| p.was_asked_to_stop());
+        if r.outdated
+            && let Some(actual) = r.record.session.actual.as_mut()
+        {
+            // As the next one starts.
+            actual.mode = mode.into();
+        }
         r.live.clear();
         r.record.session.needs.clear();
         r.record.figures.called_off(&r.record.session);
@@ -4471,6 +4500,9 @@ const REFUSED_NEVER: &str = "Claude Code doesn't start without permission prompt
 
 const ASKS_ANYWAY: &str = "You have chosen that this session never asks for permission, but Claude Code's settings in \
                            the sandbox don't allow that. So it asks.";
+
+const NEVER_LATER: &str = "This session still asks for permission, since something runs in the background or is planned \
+                           for later. When nothing is left of that, it never asks.";
 
 fn from_sandbox(said: &str) -> Vec<Item> {
     match said.trim() {
