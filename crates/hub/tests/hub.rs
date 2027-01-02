@@ -1,7 +1,7 @@
 //! The hub with sessions that are stand-ins for Claude Code.
 mod common;
 
-use common::{Folder, STAND_IN};
+use common::{Folder, LONG, STAND_IN};
 use hub::hub::{Config, Hub, StartError};
 use hub::terminal::InTerminal;
 use hub_core::account::Account;
@@ -181,7 +181,7 @@ impl<'a> Window<'a> {
 
     fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         while self.opening || !done(self) {
-            let u = self.updates.recv_timeout(Duration::from_secs(20));
+            let u = self.updates.recv_timeout(LONG);
             let u =
                 u.unwrap_or_else(|_| panic!("never {what}: {:?} {:#?}", self.state, self.items));
             if !self.concerns(&u) {
@@ -879,7 +879,7 @@ fn a_review_waits_for_the_person_until_the_pull_request_is_merged() {
     let before = window.items.len();
     set(PullState::Open, Some(Review::Approved));
     hub.ask(Request::Look).unwrap();
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + LONG;
     while now(&hub).pull.unwrap().review != Some(Review::Approved) {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(20));
@@ -1170,9 +1170,7 @@ fn setup(model: &str, mode: Mode) -> Setup {
 /// Until a session with this name is as wanted.
 fn until_session(updates: &Receiver<Update>, name: &str, wanted: impl Fn(&Session) -> bool) {
     loop {
-        let u = updates
-            .recv_timeout(Duration::from_secs(20))
-            .expect("never as wanted");
+        let u = updates.recv_timeout(LONG).expect("never as wanted");
         if let Update::Whole { session, .. } | Update::Changed { session } = u
             && session.name == name
             && wanted(&session)
@@ -1275,7 +1273,7 @@ fn a_window_hears_when_it_has_every_session() {
     let hub = hub_in(&folder);
     let first = updates(&hub);
     let next = || loop {
-        match first.recv_timeout(Duration::from_secs(20)).unwrap() {
+        match first.recv_timeout(LONG).unwrap() {
             Update::Whole { .. } => return "session",
             Update::All => return "all",
             _ => {}
@@ -1310,7 +1308,7 @@ fn a_conversation_comes_when_a_window_asks_for_it() {
 
     let hub = hub_in(&folder);
     let updates = updates(&hub);
-    let next = || updates.recv_timeout(Duration::from_secs(20)).unwrap();
+    let next = || updates.recv_timeout(LONG).unwrap();
     let first = std::iter::repeat_with(next).find(|u| matches!(u, Update::Whole { .. }));
     // The list shows this without the conversation.
     assert!(matches!(first, Some(Update::Whole { failed: true, .. })));
@@ -1375,8 +1373,7 @@ fn everything_is_back_after_a_restart() {
 /// The names of the next commands that a window is told.
 fn told_commands(updates: &Receiver<Update>) -> Vec<String> {
     loop {
-        if let Update::Commands { all, .. } = updates.recv_timeout(Duration::from_secs(20)).unwrap()
-        {
+        if let Update::Commands { all, .. } = updates.recv_timeout(LONG).unwrap() {
             return all.into_iter().map(|c| c.name).collect();
         }
     }
@@ -2826,7 +2823,7 @@ fn four_orchestrators_share_one_limit_without_mixing() {
     let (mut most, mut waited) = (0, false);
     let mut heard = std::collections::BTreeSet::new();
     while heard.len() < 8 {
-        let update = all.recv_timeout(Duration::from_secs(20));
+        let update = all.recv_timeout(LONG);
         match update.unwrap_or_else(|_| panic!("only heard {heard:?}")) {
             Update::Whole { session, .. } | Update::Changed { session } => {
                 waited |= session.state == State::Queued && session.parent.is_some();
@@ -3002,7 +2999,7 @@ fn each_delivery_has_a_worktree_until_its_work_is_merged() {
         w.until("stopped", |w| w.state == State::Stopped);
     };
     let gone = |s: &Session| {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + LONG;
         while s.folder.exists() {
             assert!(Instant::now() < end, "{:?} is still there", s.folder);
             std::thread::sleep(Duration::from_millis(20));
@@ -3113,7 +3110,7 @@ fn an_orchestrator_is_renamed() {
 /// The archive once nothing is under way in it.
 fn archived(updates: &Receiver<Update>) -> Vec<Archived> {
     loop {
-        let u = updates.recv_timeout(Duration::from_secs(20)).unwrap();
+        let u = updates.recv_timeout(LONG).unwrap();
         if let Update::Archived { all } = u
             && all.iter().all(|a| !a.busy)
         {
@@ -3152,7 +3149,7 @@ fn an_orchestrator_is_archived_and_brought_back() {
     })
     .unwrap();
     let seen = updates(&hub);
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + LONG;
     // Its sessions may take a moment to end.
     while let Err(e) = archive(&id) {
         assert!(e.contains("still ending") && Instant::now() < end, "{e}");
@@ -3580,7 +3577,7 @@ fn it_shows_what_the_sessions_run_on() {
     let id = create(&hub, session_in(&folder)).unwrap();
     let all = updates(&hub);
     let until = |what: &str, wanted: &dyn Fn(&Account) -> bool| loop {
-        let u = all.recv_timeout(Duration::from_secs(20)).expect(what);
+        let u = all.recv_timeout(LONG).expect(what);
         if let Update::Account { account } = u
             && wanted(&account)
         {
@@ -3991,9 +3988,7 @@ fn settings_are_checked_and_kept() {
     let settings = |hub: &Hub| {
         let told = updates(hub);
         loop {
-            if let Update::Settings { settings, told } =
-                told.recv_timeout(Duration::from_secs(20)).unwrap()
-            {
+            if let Update::Settings { settings, told } = told.recv_timeout(LONG).unwrap() {
                 assert_eq!(told.len(), 3);
                 return settings;
             }

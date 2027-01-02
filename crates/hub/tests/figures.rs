@@ -1,7 +1,7 @@
 //! What sessions were told and how the work went, with sessions that are stand-ins for Claude Code.
 mod common;
 
-use common::{Folder, STAND_IN};
+use common::{Folder, LONG, STAND_IN};
 use hub::figures::summary;
 use hub::hub::{Config, Hub};
 use hub::store::{Record, Store};
@@ -78,7 +78,7 @@ impl Trial {
 
     /// The record of the session with this name, once it is as wanted.
     fn until(&self, name: &str, wanted: impl Fn(&Record) -> bool) -> Record {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + LONG;
         loop {
             let (all, _) = self.store().load();
             let found = all.into_iter().find(|r| r.session.name == name);
@@ -131,7 +131,7 @@ impl Trial {
     fn archive(&self) {
         let (session, away) = (self.id.clone(), true);
         self.hub.ask(Request::PutAway { session, away }).unwrap();
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + LONG;
         loop {
             let session = self.id.clone();
             match self.hub.ask(Request::Archive { session }) {
@@ -148,7 +148,7 @@ impl Trial {
 
     fn summary(&self) -> String {
         let (from, to) = period(&[]).unwrap();
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + LONG;
         loop {
             let all = summary(&self.data(), &from, &to);
             // A hub that runs may be replacing a record just then.
@@ -478,7 +478,7 @@ fn what_an_archived_one_used_today_is_still_known() {
     t.restart();
     let (tell, told) = channel();
     t.hub.subscribe(move |u| tell.send(u.clone()).is_ok());
-    let end = Duration::from_secs(20);
+    let end = LONG;
     let all = loop {
         if let Update::Archived { all } = told.recv_timeout(end).unwrap() {
             break all;
@@ -777,7 +777,7 @@ fn a_turn_that_the_person_ended_is_not_cut_off_later() {
         std::fs::remove_file(transcript.unwrap()).unwrap();
     }
     t.restart();
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + LONG;
     let waiting = loop {
         let (all, _) = t.store().load();
         if let Some(r) = all.into_iter().find(waits) {

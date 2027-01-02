@@ -1,7 +1,7 @@
 //! A window's connection to the hub, with a stand-in for Claude Code behind it.
 mod common;
 
-use common::{Folder, STAND_IN};
+use common::{Folder, LONG, STAND_IN};
 use hub::client::{Client, Event, Timing};
 use hub::hub::Config;
 use hub::server::Server;
@@ -12,8 +12,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
-
-const LONG: Duration = Duration::from_secs(20);
 
 fn start(folder: &Folder) -> Server {
     let config = Config {

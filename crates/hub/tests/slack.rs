@@ -1,7 +1,7 @@
 //! What goes to Slack and comes back, against a stand-in for Slack on this computer.
 mod common;
 
-use common::{Folder, STAND_IN};
+use common::{Folder, LONG, STAND_IN};
 use hub::hub::{Config, Hub};
 use hub::slack::Place;
 use hub_core::session::{Mode, Role, Session, Setup, Update};
@@ -14,7 +14,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 use tungstenite::{Message, WebSocket};
 
-const LONG: Duration = Duration::from_secs(20);
 const ME: &str = "U0ME";
 
 struct StandIn {
