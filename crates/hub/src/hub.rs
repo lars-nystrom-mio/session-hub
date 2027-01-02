@@ -654,6 +654,12 @@ impl Inner {
         r.waiting.clear();
         // No turn began. One that the last hub's end cut off is still there for the next hub to go on with.
         r.record.in_turn = r.cut_off;
+        if !r.cut_off {
+            // Going through the notes has to be asked for again, and the person can't say go before that.
+            let all = r.record.unanswered.len();
+            r.record.unanswered.retain(|m| !is_of_the_moment(&m.text));
+            r.record.session.fresh &= r.record.unanswered.len() == all;
+        }
         self.set_state(at, State::Stopped);
         let mut kept = self.sessions[at].record.unanswered.clone();
         kept.retain(|m| !is_of_the_moment(&m.text));
@@ -903,7 +909,7 @@ impl Inner {
             }
             Request::Afresh { session, go } => {
                 let at = self.find(&session)?;
-                let on_its_way = self.sessions[at].in_turn();
+                let on_its_way = self.sessions[at].record.in_turn;
                 let session = &mut self.sessions[at].record.session;
                 if !go {
                     session.fresh = false;
@@ -1539,6 +1545,8 @@ impl Inner {
             // Nothing is let go of when it can't start.
             self.launch(at)?;
         }
+        // Or Claude would be told to go on with it first.
+        self.sessions[at].drop_cut_off();
         self.let_go(at);
         self.sessions[at].record.session.fresh = true;
         let sent = self.send(at, Kind::Report, TIDY);
@@ -1575,10 +1583,7 @@ impl Inner {
         r.record.begun_there = new.begun_there;
         r.record.known = None;
         r.record.in_turn = false;
-        // Nor is there anything left of a turn that was cut off.
-        r.cut_off = false;
-        r.record.resumed = 0;
-        r.record.figures.turn_over();
+        r.drop_cut_off();
         let to = now() / 1_000_000;
         let session = &mut r.record.session;
         session.earlier.push(Earlier { n, from, to });
@@ -3735,6 +3740,13 @@ impl Run {
     /// A turn is under way, or a message is on its way to Claude.
     fn in_turn(&self) -> bool {
         self.record.in_turn && !self.cut_off
+    }
+
+    /// The person clears the session, so nothing goes on with a turn that was cut off.
+    fn drop_cut_off(&mut self) {
+        self.cut_off = false;
+        self.record.resumed = 0;
+        self.record.figures.turn_over();
     }
 
     /// Started by an orchestrator, or at least not one itself.

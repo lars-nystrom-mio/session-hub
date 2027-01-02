@@ -116,6 +116,13 @@ impl Trial {
         messages_given(&transcript).unwrap().join("\n")
     }
 
+    /// The person has looked at the orchestrator's notes and says go.
+    fn afresh(&self) -> Result<(), String> {
+        let session = self.id.clone();
+        let request = Request::Afresh { session, go: true };
+        self.hub.ask(request).map(drop)
+    }
+
     fn quit(&self) {
         self.hub.ask(Request::Quit).unwrap();
         self.hub.wait();
@@ -276,13 +283,55 @@ fn an_orchestrator_that_was_cut_off_can_be_cleared_when_the_folder_is_back() {
     let session = t.id.clone();
     t.hub.ask(Request::Wake { session }).unwrap();
     t.send(&t.id, "/clear").unwrap();
-    t.until(OWN, |r, items| {
+    let own = t.until(OWN, |r, items| {
         let last = items.last().map(|i| i.kind);
         r.session.can_start_afresh() && !r.in_turn && last == Some(Kind::Assistant)
     });
-    let session = t.id.clone();
-    t.hub.ask(Request::Afresh { session, go: true }).unwrap();
+    // It isn't told to go on with its work first.
+    assert!(!t.items(&own).iter().any(|i| i.text == CUT_OFF));
+    assert_eq!((own.resumed, cut_off(&own)), (0, 0));
+    t.afresh().unwrap();
     let own = t.until(OWN, |r, _| r.session.earlier.len() == 1);
     assert!(own.unanswered.is_empty() && !own.in_turn);
+    t.quit();
+}
+
+#[test]
+fn notes_that_were_not_gone_through_hold_back_the_go() {
+    let mut t = Trial::new();
+    t.send(&t.id, "hello").unwrap();
+    let mut own = t.until_answered(OWN, "hello");
+    t.quit();
+    // The hub was killed while the orchestrator went through them.
+    (own.in_turn, own.session.fresh) = (true, true);
+    t.store().save(&own).unwrap();
+    std::fs::remove_dir_all(t.work()).unwrap();
+    t.hub = hub_in(&t.folder);
+    t.until_failed(OWN, 1);
+    assert!(t.afresh().unwrap_err().contains("its notes"));
+    t.quit();
+}
+
+#[test]
+fn a_clear_that_could_not_start_has_to_be_asked_for_again() {
+    let t = Trial::new();
+    t.send(&t.id, "hello").unwrap();
+    t.until_answered(OWN, "hello");
+    // Its files can't be written the next time.
+    let role = t.store().folder_of(&t.id).join("role.txt");
+    std::fs::remove_file(&role).unwrap();
+    std::fs::create_dir(&role).unwrap();
+    let session = t.id.clone();
+    t.hub.ask(Request::Stop { session }).unwrap();
+    // It waits for the process to end, unless that has been quick. Then it is refused at once.
+    if t.send(&t.id, "/clear").is_ok() {
+        t.until_failed(OWN, 1);
+    }
+    assert!(t.afresh().unwrap_err().contains("its notes"));
+    std::fs::remove_dir(&role).unwrap();
+    t.send(&t.id, "on").unwrap();
+    let own = t.until_answered(OWN, "on");
+    let given = t.given(&own);
+    assert!(!given.contains("afresh"), "{given}");
     t.quit();
 }
