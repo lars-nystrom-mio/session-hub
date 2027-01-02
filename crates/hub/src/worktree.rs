@@ -4,7 +4,7 @@
 //! seconds, so it runs on a thread of its own.
 use crate::command::output_of;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -110,17 +110,17 @@ pub fn make(folder: &Path, name: &str) -> Result<Option<Worktree>, String> {
     }
     let start = newest(repo)?;
     keep_out_of_status(repo, &common)?;
-    // Forget worktrees whose folders are gone, since this one may have had the same.
-    git(repo, &["worktree", "prune"])?;
     let to = made.path.to_string_lossy();
     // No branch: its name is the session's business.
-    let mut add = vec!["worktree", "add", "--detach", &to, &start];
+    // Git still knows one whose folder is gone. Forced, it forgets this one and no others.
+    let mut add = vec!["worktree", "add", "-f", "--detach", &to, &start];
     // Git keeps one locked while it makes it, and refuses to make it again. Without `index` it never finished, so nobody
     // has worked there. Forced twice, git forgets it. It still never writes in a folder that has something in it.
     let before = common.join("worktrees").join(name);
     if before.join("locked").exists() && !before.join("index").exists() {
-        add.extend(["-f", "-f"]);
+        add.push("-f");
     }
+    keep_commits(repo, &before)?;
     git(repo, &add)?;
     Ok(Some(made.with_folder()))
 }
@@ -134,6 +134,41 @@ fn has_no_repository(folder: &Path) -> bool {
     };
     let mut all = folder.ancestors();
     all.all(|f| matches!(f.join(".git").try_exists(), Ok(false)))
+}
+
+/// Git is about to forget a worktree, which `kept` is its own folder for. Give commits that were made there a ref, if no
+/// branch has them, or git deletes them in time.
+fn keep_commits(repo: &Path, kept: &Path) -> Result<(), String> {
+    let read = |file| match std::fs::read(kept.join(file)) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!(
+            "The last worktree's history could not be read: {e}"
+        )),
+    };
+    // Each line of the log begins with where it was before and after.
+    let (head, log) = (read("HEAD")?, read("logs/HEAD")?);
+    let been = log.lines().filter_map(|l| l.split(' ').nth(1));
+    let is_id = |id: &&str| id.len() >= 40 && id.chars().all(|c| c.is_ascii_hexdigit());
+    let ids: HashSet<&str> = been.chain([head.trim()]).filter(is_id).collect();
+    let ids: Vec<&str> = ids.into_iter().collect();
+    // A command on Windows can't be of any length.
+    for some in ids.chunks(500) {
+        let list = ["rev-list", "--ignore-missing", "--parents"];
+        let others = ["--not", "--branches", "--remotes", "--tags"];
+        let lost = git(repo, &[&list[..], some, &others[..]].concat())?;
+        let parents = lost.lines().flat_map(|l| l.split(' ').skip(1));
+        let parents: HashSet<&str> = parents.collect();
+        let all = lost.lines().filter_map(|l| l.split(' ').next());
+        // The others come along with these.
+        for last in all.filter(|c| !parents.contains(c)) {
+            git(
+                repo,
+                &["update-ref", &format!("refs/session-hub/{last}"), last],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Remove a worktree when everything in it is in the default branch. True when it is gone.
@@ -187,7 +222,9 @@ fn newest(repo: &Path) -> Result<String, String> {
         }
         return git(repo, &["rev-parse", "HEAD"]);
     }
-    let fetch = || git(repo, &["fetch", "--quiet", "origin"]);
+    // Otherwise git may tidy up afterwards, and forget the person's worktrees whose folders are gone.
+    let fetch = ["fetch", "--quiet", "--no-auto-maintenance", "origin"];
+    let fetch = || git(repo, &fetch);
     fetch().or_else(|e| {
         // A session or the person may be fetching too, and then the news is here a moment later.
         let taken = e.contains("cannot lock ref");
@@ -511,6 +548,72 @@ mod tests {
         assert!(make(&mine, "work").is_err());
         let list = run(&mine, &["worktree", "list", "--porcelain"]);
         assert!(list.contains(&work), "{list}");
+    }
+
+    /// The folder goes away while there are commits that no branch has, one of them only in its history.
+    fn leave_work(path: &Path) -> [String; 2] {
+        let commits = ["one", "two"].map(|text| {
+            commit(path, "work.txt", &format!("{text} {path:?}"));
+            let made = run(path, &["rev-parse", "HEAD"]);
+            run(path, &["reset", "-q", "--hard", "HEAD~"]);
+            made
+        });
+        run(path, &["reset", "-q", "--hard", &commits[1]]);
+        std::fs::remove_dir_all(path).unwrap();
+        commits
+    }
+
+    /// Whether anything leads to it, also the history of a worktree that git still knows.
+    fn is_kept(mine: &Path, commit: &str) -> bool {
+        let lost = ["fsck", "--unreachable"];
+        !run(mine, &lost).contains(commit)
+    }
+
+    #[test]
+    fn commits_on_no_branch_are_kept_when_a_new_one_is_made() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        let other = make(&mine, "other").unwrap().unwrap();
+        let own = r.0.join("the person's own");
+        run(
+            &mine,
+            &["worktree", "add", "-q", "--detach", &own.to_string_lossy()],
+        );
+        let works = [&w.path, &other.path, &own].map(|p| leave_work(p));
+        // Git tidies up by itself after a fetch, when there is enough to tidy.
+        for (name, value) in [
+            ("gc.autoPackLimit", "1"),
+            ("gc.autoDetach", "false"),
+            ("gc.worktreePruneExpire", "now"),
+        ] {
+            run(&mine, &["config", name, value]);
+        }
+        for n in ["1", "2"] {
+            commit(&mine, "pack.txt", n);
+            run(&mine, &["repack", "-q", "-d"]);
+        }
+        commit(&r.server(), "new.txt", "new\n");
+        assert_eq!(make(&mine, "work").unwrap(), Some(w.clone()));
+        for lost in works.iter().flatten() {
+            assert!(is_kept(&mine, lost), "{lost}");
+        }
+        // It begins from the newest all the same.
+        assert!(w.path.join("new.txt").is_file() && !w.path.join("work.txt").exists());
+        let list = run(&mine, &["worktree", "list"]);
+        assert_eq!(list.lines().count(), 4, "{list}");
+    }
+
+    #[test]
+    fn nothing_is_kept_of_one_without_commits_of_its_own() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        run(&w.path, &["switch", "-q", "-c", "feature"]);
+        commit(&w.path, "a.txt", "two\n");
+        std::fs::remove_dir_all(&w.path).unwrap();
+        make(&mine, "work").unwrap();
+        assert_eq!(run(&mine, &["for-each-ref", "refs/session-hub"]), "");
     }
 
     #[test]
