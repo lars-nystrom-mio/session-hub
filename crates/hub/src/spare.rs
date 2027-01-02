@@ -32,7 +32,7 @@ impl Service {
     pub fn of_sbx() -> Option<Self> {
         Some(Service {
             pipe: r"\\.\pipe\docker_kaname_sandboxd".into(),
-            program: hub_core::claude::find_on_path(&["sbx.exe"])?,
+            program: crate::sandbox::sbx_path()?,
             started_as: " daemon start".into(),
         })
     }

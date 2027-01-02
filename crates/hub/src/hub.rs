@@ -87,8 +87,8 @@ pub struct Config {
     pub idle: Option<Duration>,
     /// How to learn what has become of a pull request.
     pub ask_pull: Asker,
-    /// `None` refuses every session in a sandbox, and no window offers one. The app gives none until the hub checks what
-    /// a sandbox is signed in with (#174), and starts deliveries where the person has chosen (#175).
+    /// `None` refuses every session in a sandbox, and no window offers one. The app gives it when it
+    /// finds `sbx`.
     pub sandboxes: Option<Sandboxes>,
     pub slack: slack::Place,
 }

@@ -99,7 +99,9 @@ impl Site {
             Place::ThisPc | Place::AsInASandbox => None,
             Place::Sandbox(name) => Some(InSandbox {
                 sandbox: match &config.sandboxes {
-                    None => Err("Sessions can't run in a sandbox yet."),
+                    None => Err(
+                        "Docker Sandboxes (sbx) isn't on this computer. The app looks for it when the hub starts.",
+                    ),
                     Some(_) if !Sandbox::is_name(&name) => {
                         Err("The name of its sandbox can't be used.")
                     }

@@ -9,7 +9,7 @@ use crate::launch::{hide_console, without_key};
 use crate::place::{in_sandbox, is_inside, within};
 use crate::process::{Ids, Inside, LONGEST, read_tail};
 use base64::prelude::*;
-use hub_core::claude::ids_given;
+use hub_core::claude::{find_on_path, ids_given};
 use hub_core::sandbox::{Fits, Found, ITS_FILE, free_name};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -31,6 +31,11 @@ const SIGN_IN: &str = include_str!("inside/sign-in.sh");
 /// Ending what is left can take 36 seconds, and a sandbox that has stopped is started first. In the trial that took 3
 /// seconds, Claude Code at most 5, and a transcript of 60 MB less than one.
 pub const PATIENCE: Duration = Duration::from_secs(90);
+/// Docker's program on this PC. Only the app itself looks for it, so that no test reaches the person's own sandboxes.
+pub fn sbx_path() -> Option<PathBuf> {
+    find_on_path(&[if cfg!(windows) { "sbx.exe" } else { "sbx" }])
+}
+
 /// How long `sbx ls` gets.
 const TIME_TO_LIST: Duration = Duration::from_secs(10);
 /// How long `sbx inspect` gets.
