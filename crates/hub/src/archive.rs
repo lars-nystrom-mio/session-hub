@@ -99,52 +99,33 @@ impl Archive {
         (found, unread)
     }
 
-    /// The files with sessions in them that aren't all in their folders.
+    /// The files with sessions in them that may not be in their folders. A file that a hub renames while the folder is
+    /// listed may be missing under both names, so this lists it until it gets the same twice.
     fn holding(&self) -> BTreeSet<PathBuf> {
-        let files = files_in(&self.folder).into_iter();
         let holds = |p: &PathBuf| matches!(ending(p), "zip" | "moving" | "restoring");
-        files.filter(holds).collect()
-    }
-
-    /// What `look` finds in the archive and the sessions' folders while nothing moves between them. A hub that runs may
-    /// rename a file while the folder is listed, which then has it under neither name. It renames one at each step, so
-    /// other names than before mean that `look` has to look again. That is a few times for each archiving, and no more.
-    pub fn while_still<T>(&self, look: impl Fn() -> T) -> T {
-        let mut before = self.holding();
+        let list = || -> BTreeSet<_> { files_in(&self.folder).into_iter().filter(holds).collect() };
+        let mut last = list();
         loop {
-            let found = look();
-            let after = self.holding();
-            if after == before {
-                return found;
+            let now = list();
+            if now == last {
+                return now;
             }
-            before = after;
+            last = now;
         }
     }
 
-    /// The records of every archived session, and how many couldn't be read. It reads all files, so it isn't for the
-    /// hub's own thread. Use `while_still` where a hub may run.
+    /// The records of every archived session, and how many couldn't be read. It reads all files, and again if a hub has
+    /// renamed one meanwhile, so it isn't for the hub's own thread.
     pub fn records(&self) -> (Vec<Record>, usize) {
-        let (mut found, mut unread) = (vec![], 0);
-        for path in self.holding() {
-            let all = open(&path).and_then(|mut zip| Ok((contents(&mut zip)?.sessions, zip)));
-            let Ok((ids, mut zip)) = all else {
-                unread += 1;
-                continue;
-            };
-            for id in ids {
-                let mut bytes = vec![];
-                let file = zip.by_name(&format!("sessions/{id}/session.json"));
-                let read = file.map_err(|e| e.to_string()).and_then(|mut f| {
-                    f.read_to_end(&mut bytes).map_err(in_words)?;
-                    read_from(&bytes, &id)
-                });
-                match read {
-                    Ok(r) => found.push(r),
-                    Err(_) => unread += 1,
-                }
+        let mut files = self.holding();
+        loop {
+            let read = records_in(&files);
+            let now = self.holding();
+            if now == files {
+                return read;
             }
+            files = now;
         }
-        (found, unread)
     }
 
     /// What to call the file for an orchestrator, so that the person knows it when they see it in a folder.
@@ -352,6 +333,30 @@ impl Archive {
         let _ = std::fs::remove_file(done);
         Ok(ids)
     }
+}
+
+fn records_in(files: &BTreeSet<PathBuf>) -> (Vec<Record>, usize) {
+    let (mut found, mut unread) = (vec![], 0);
+    for path in files {
+        let all = open(path).and_then(|mut zip| Ok((contents(&mut zip)?.sessions, zip)));
+        let Ok((ids, mut zip)) = all else {
+            unread += 1;
+            continue;
+        };
+        for id in ids {
+            let mut bytes = vec![];
+            let file = zip.by_name(&format!("sessions/{id}/session.json"));
+            let read = file.map_err(|e| e.to_string()).and_then(|mut f| {
+                f.read_to_end(&mut bytes).map_err(in_words)?;
+                read_from(&bytes, &id)
+            });
+            match read {
+                Ok(r) => found.push(r),
+                Err(_) => unread += 1,
+            }
+        }
+    }
+    (found, unread)
 }
 
 fn files_in(folder: &Path) -> Vec<PathBuf> {
@@ -619,10 +624,13 @@ mod tests {
             r.figures.days = serde_json::from_value(day).unwrap();
             crate::store::replace(&archive.sessions.join(id).join("session.json"), &r).unwrap();
         }
+        // In the way of a file, so that one is undone.
+        std::fs::create_dir_all(archive.folder.join("y.zip/z")).unwrap();
         for n in 0..60 {
             std::thread::scope(|s| {
-                let moved = s.spawn(|| match n % 2 {
-                    0 => archive.pack("x.zip", "x", 1, &ids()).is_ok(),
+                let moved = s.spawn(|| match n % 3 {
+                    0 => archive.pack("y.zip", "y", 1, &ids()).is_ok(),
+                    1 => archive.pack("x.zip", "x", 1, &ids()).is_ok(),
                     _ => archive.unpack("x.zip").is_ok(),
                 });
                 while !moved.is_finished() {

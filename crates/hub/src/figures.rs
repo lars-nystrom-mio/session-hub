@@ -11,11 +11,14 @@ use std::path::Path;
 
 /// For a person to read. `from` and `to` are days, as `period` in core gives them.
 pub fn summary(data: &Path, from: &str, to: &str) -> String {
-    let (archive, store) = (Archive::new(data), Store::new(data));
-    let look = || (archive.records(), store.load());
-    let ((archived, not_archived), (found, problems)) = archive.while_still(look);
-    // One that is just being archived may be in both places.
-    let all = archived.into_iter().chain(found);
+    // A hub that runs may move sessions into the archive or out of it meanwhile. One that is moved after the first look
+    // is in that, and one that was moved before it is in the archive, or back in its folder by the last look.
+    let store = Store::new(data);
+    let (before, _) = store.load();
+    let (archived, not_archived) = Archive::new(data).records();
+    let (found, problems) = store.load();
+    // The newest last, since that is the one that counts.
+    let all = before.into_iter().chain(archived).chain(found);
     let all: BTreeMap<String, Record> = all.map(|r| (r.session.id.clone(), r)).collect();
     let mut text = sum_up(all.values().map(|r| (r.session.role, &r.figures)), from, to);
     let unread = problems.len() + not_archived;
