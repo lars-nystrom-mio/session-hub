@@ -1989,6 +1989,74 @@ fn a_command_that_ends_claude_is_not_tried_again() {
 }
 
 #[test]
+fn a_message_that_always_ends_claude_is_let_go_of() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    let deaths = |w: &Window| {
+        let all = w.items.iter().filter(|i| i.title == "Claude stopped");
+        all.count()
+    };
+    send(&hub, &id, "choke").unwrap();
+    window.until("dead", |w| deaths(w) == 1);
+    assert!(told_of_kept(&window).unwrap().contains("1 message"));
+    send(&hub, &id, "one").unwrap();
+    window.until("dead again", |w| deaths(w) == 2);
+    let told = |i: &Item| i.text.starts_with("Not sent again") && i.text.ends_with("choke");
+    assert!(window.items.iter().any(told));
+    assert!(told_of_kept(&window).unwrap().contains("1 message"));
+    send(&hub, &id, "two").unwrap();
+    until_answered(&mut window, "two");
+    quit(&hub);
+    assert_eq!(given(&folder, &id).join("\n"), "one\ntwo");
+}
+
+#[test]
+fn stopping_a_session_that_was_only_woken_keeps_what_waits() {
+    let folder = Folder::new();
+    let (hub, id) = given_up(&folder, "job");
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
+    let session = id.clone();
+    hub.ask(Request::Wake { session }).unwrap();
+    window.until_said("You said: woke up");
+    stop(&hub, &id);
+    window.until("stopped", |w| w.state == State::Stopped);
+    send(&hub, &id, "hello").unwrap();
+    until_answered(&mut window, "hello");
+    quit(&hub);
+    let given = given(&folder, &id);
+    assert_eq!(given.iter().filter(|g| g.contains("go ahead")).count(), 1);
+}
+
+#[test]
+fn a_clear_that_never_began_is_not_asked_for_later() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    told_with(&hub, &mut window, &id, "hello");
+    stop(&hub, &id);
+    window.until("stopped", |w| w.state == State::Stopped);
+    // It goes out with the request.
+    write_note(&hub, &id, 0, "A change");
+    let broken = folder.0.join("claude/broken");
+    std::fs::write(&broken, "").unwrap();
+    send(&hub, &id, "/clear").unwrap();
+    window.until("dead", |w| {
+        w.state == State::Stopped && w.last().title == "Claude stopped"
+    });
+    assert!(!window.items.iter().any(|i| i.text.contains("never got")));
+    std::fs::remove_file(&broken).unwrap();
+    let (told, _) = told_with(&hub, &mut window, &id, "on");
+    assert!(told[0].contains("A change"));
+    quit(&hub);
+    let given = given(&folder, &id);
+    assert!(!given.iter().any(|g| g.contains("afresh")), "{given:#?}");
+}
+
+#[test]
 fn a_clear_after_a_death_lets_go_of_what_the_person_wrote() {
     for in_a_terminal in [false, true] {
         let folder = Folder::new();
@@ -2825,6 +2893,9 @@ fn a_delivery_without_a_worktree_does_not_start() {
     send(&hub, &id, &start("x", "delivery", "count")).unwrap();
     w.until("failed", |w| w.items.iter().any(|i| i.kind == Kind::Error));
     assert_eq!(w.state, State::Stopped);
+    assert!(told_of_kept(&w).unwrap().contains("1 message"));
+    // Nothing runs, so this drops nothing.
+    stop(&hub, &w.ids[0]);
     parent.until("told", |w| {
         w.items.iter().any(|i| {
             i.text.contains("x could not start") && i.text.ends_with("so don't repeat them.")

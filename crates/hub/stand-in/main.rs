@@ -22,6 +22,7 @@
 //! | `notes` | says what it was given when it was compacted |
 //! | `instructions` | says the instructions that it goes by |
 //! | `withdrawn` | is taken out of the line, and gets no turn. Not seen from Claude Code, which has the word for it |
+//! | `choke` | ends before the message is in the transcript, also as one of several that became one |
 //! | `count` | says how many messages the person has sent in the whole conversation |
 //!
 //! A conversation keeps the instructions that it has at its first request, also when it is resumed with others, until it
@@ -454,7 +455,7 @@ impl Claude {
         }
         next.ids.iter().for_each(|id| self.tell("started", id));
         self.taken = next.ids.clone();
-        if text == "/compact die" {
+        if text == "/compact die" || text.lines().any(|l| l == "choke") {
             eprintln!("the stand-in was told to die");
             std::process::exit(3);
         }

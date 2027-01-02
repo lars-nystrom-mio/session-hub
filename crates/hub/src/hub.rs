@@ -339,8 +339,10 @@ struct Run {
     waiting: Vec<Said>,
     /// The process tells what becomes of each message. Older versions of Claude Code don't.
     follows: bool,
-    /// The id of the message that the process began with last.
-    begun: String,
+    /// The ids of the messages that the process has begun with and not finished a turn with.
+    begun: Vec<String>,
+    /// Those of them that Claude Code ended by itself with the last time, before they were in the transcript.
+    tried: Vec<String>,
     /// A turn has begun and not ended.
     at_work: bool,
     /// The process hasn't been given anything yet, also when it was started only for its commands. Says whether Claude
@@ -621,11 +623,12 @@ impl Inner {
     fn could_not_start(&mut self, at: usize, why: &str) {
         self.sessions[at].urgent = false;
         self.set_state(at, State::Stopped);
-        let title = "The session could not start";
-        self.add(at, vec![Item::new(Kind::Error, title, why)]);
         let mut kept = self.sessions[at].record.unanswered.clone();
         kept.retain(|m| !is_of_the_moment(&m.text));
         self.leave_out_given(at, &mut kept);
+        let error = Item::new(Kind::Error, "The session could not start", why);
+        let items = told_of_kept(kept.len()).into_iter().chain([error]);
+        self.add(at, items.collect());
         self.tell_parent(at, &format!("could not start: {why}"), !kept.is_empty());
     }
 
@@ -1509,6 +1512,7 @@ impl Inner {
         let mut kept = std::mem::take(&mut self.sessions[at].record.unanswered);
         kept.retain(|m| m.text != LOST && !is_of_the_moment(&m.text));
         self.leave_out_given(at, &mut kept);
+        let let_go = leave_out_the_persons(&mut kept);
         let r = &mut self.sessions[at];
         r.record.unanswered = kept;
         let times = items.iter().map(|i| i.at);
@@ -1542,8 +1546,8 @@ impl Inner {
             (Role::Orchestrator, n) => format!("Started afresh with {n} notes from before."),
             _ => "Started afresh. It gets its brief again with the next message.".to_string(),
         };
-        self.add(at, vec![Item::new(Kind::Note, "", said)]);
-        self.let_go(at);
+        let said = Item::new(Kind::Note, "", said);
+        self.add(at, [said].into_iter().chain(let_go).collect());
         Ok(())
     }
 
@@ -2153,15 +2157,22 @@ impl Inner {
 
     fn stop(&mut self, at: usize) {
         let r = &mut self.sessions[at];
+        // What was kept from before still goes along with the next message: all of it when nothing runs or is to start,
+        // and otherwise what the process hasn't been given.
+        let all = r.record.unanswered.len();
+        let kept = match (&r.process, r.untouched) {
+            (None, _) if r.record.session.state == State::Stopped => all,
+            (None, _) if !r.cut_off => all.saturating_sub(r.waiting.len()),
+            (Some(_), Some(_)) => all.saturating_sub(r.waiting.len()),
+            _ => 0,
+        };
         // Said to a session that was still ending, so nobody waits for it.
         r.waiting.clear();
         (r.cut_off, r.urgent) = (false, false);
         if !self.quitting {
-            // The person wants it to end. When the hub ends, the next one goes on. What is kept from before belongs to no
-            // turn, and still goes along with the next message.
-            if std::mem::take(&mut r.record.in_turn) {
-                r.record.unanswered.clear();
-            }
+            // The person wants it to end. When the hub ends, the next one goes on.
+            r.record.in_turn = false;
+            r.record.unanswered.truncate(kept);
             r.record.running.end();
             self.save(at);
         }
@@ -2555,7 +2566,6 @@ impl Inner {
             let kept = self.keep_waiting(at);
             self.save(at);
             // The error comes last, since a conversation that ends with one is shown as failed.
-            let kept = kept.map(|text| Item::new(Kind::Note, "", text));
             let error = Item::new(Kind::Error, "Claude stopped", why);
             self.add(at, kept.into_iter().chain([error]).collect());
             self.had_an_error(at);
@@ -2571,25 +2581,31 @@ impl Inner {
     }
 
     /// Claude Code ended by itself. What it hadn't got to goes along with the next message, and this says so.
-    fn keep_waiting(&mut self, at: usize) -> Option<String> {
+    fn keep_waiting(&mut self, at: usize) -> Vec<Item> {
         let r = &mut self.sessions[at];
         let begun = std::mem::take(&mut r.begun);
         let mut kept = std::mem::take(&mut r.record.unanswered);
+        let tried = std::mem::take(&mut r.tried);
         // Some commands are only in the transcript when they are done. One that ended Claude Code would do it again.
-        kept.retain(|m| m.id != begun || !is_command(&m.text));
+        kept.retain(|m| !begun.contains(&m.id) || !is_command(&m.text));
         kept.retain(|m| !is_of_the_moment(&m.text));
         self.leave_out_given(at, &mut kept);
-        let n = kept.len();
-        self.sessions[at].record.unanswered = kept;
-        match n {
-            0 => None,
-            1 => Some(
-                "Claude never got 1 message. It is kept, and goes along with the next one.".into(),
-            ),
-            n => Some(format!(
-                "Claude never got {n} messages. They are kept, and go along with the next one."
-            )),
-        }
+        // Another message may do so too, and then nothing that comes after it would get through.
+        let twice = |m: &Said| begun.contains(&m.id) && tried.contains(&m.id);
+        let (ends_it, kept): (Vec<_>, Vec<_>) = kept.into_iter().partition(twice);
+        let told = ends_it.iter().map(|m| {
+            let what = match m.text.trim() {
+                "" => "A picture",
+                text => &cut(text, 200),
+            };
+            let why = "Not sent again, since Claude Code has ended twice as it began with it:";
+            Item::new(Kind::Note, "", format!("{why}\n\n{what}"))
+        });
+        let told = told.chain(told_of_kept(kept.len())).collect();
+        let r = &mut self.sessions[at];
+        r.tried = begun;
+        r.record.unanswered = kept;
+        told
     }
 
     /// What a session has under way between turns may have changed.
@@ -3330,6 +3346,7 @@ impl Inner {
         let aborted = how.is_some_and(|h| h.starts_with("aborted"));
         let r = &mut self.sessions[at];
         let began = std::mem::take(&mut r.at_work);
+        r.begun.clear();
         // When the hub ends it cuts turns short, and the next one goes by the transcript.
         if !self.quitting {
             if r.untouched.is_some() {
@@ -3392,7 +3409,7 @@ impl Inner {
             return;
         };
         if state == "started" {
-            r.begun = id.into();
+            r.begun.push(id.into());
         }
         if self.quitting || matches!(state, "queued" | "started") {
             return;
@@ -3424,12 +3441,8 @@ impl Inner {
     /// The person has gone on without what they wrote and Claude never got, so it must not be done later. What comes from
     /// the hub is still news.
     fn let_go(&mut self, at: usize) {
-        let kept = &mut self.sessions[at].record.unanswered;
-        let before = kept.len();
-        kept.retain(|u| u.text.starts_with(MARK));
-        if kept.len() < before {
-            let why = "What you wrote before this and Claude never got isn't sent any more.";
-            self.add(at, vec![Item::new(Kind::Note, "", why)]);
+        if let Some(told) = leave_out_the_persons(&mut self.sessions[at].record.unanswered) {
+            self.add(at, vec![told]);
             self.save(at);
         }
     }
@@ -3501,7 +3514,8 @@ impl Run {
             spent: None,
             waiting: vec![],
             follows: false,
-            begun: String::new(),
+            begun: vec![],
+            tried: vec![],
             at_work: false,
             untouched: None,
             cut_off: false,
@@ -3606,9 +3620,29 @@ fn cut(text: &str, letters: usize) -> String {
     end.map_or(text.into(), |(at, _)| format!("{} …", &text[..at]))
 }
 
-/// Whether a message from the hub is only about what was under way when it was sent.
+/// Whether a message from the hub is only about what was under way when it was sent. It may have news after it.
 fn is_of_the_moment(text: &str) -> bool {
-    text == CUT_OFF || text == TIDY
+    text == CUT_OFF || text.starts_with(TIDY)
+}
+
+/// What the person sees when Claude never got so many messages.
+fn told_of_kept(n: usize) -> Option<Item> {
+    let text = match n {
+        0 => return None,
+        1 => "Claude never got 1 message. It is kept, and goes along with the next one.".into(),
+        n => {
+            format!("Claude never got {n} messages. They are kept, and go along with the next one.")
+        }
+    };
+    Some(Item::new(Kind::Note, "", text))
+}
+
+/// Take what the person wrote out of the messages that are kept, and say so if there was any.
+fn leave_out_the_persons(kept: &mut Vec<Said>) -> Option<Item> {
+    let before = kept.len();
+    kept.retain(|m| m.text.starts_with(MARK));
+    let why = "What you wrote before this and Claude never got isn't sent any more.";
+    (kept.len() < before).then(|| Item::new(Kind::Note, "", why))
 }
 
 /// What an earlier hub didn't keep of a session's last report.
