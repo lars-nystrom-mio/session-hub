@@ -49,7 +49,8 @@ case $(word subscriptionType) in
 *) plan=plan ;;
 esac
 
-# Every file that it can be set in for this folder, and the text of each such setting.
+# Every file that it can be set in for this folder, and the text of each such setting. Of one that is written in a way
+# that isn't known it is only the name, which isn't Docker's either.
 helpers() {
     own=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
     at=$(pwd -P)
@@ -61,7 +62,7 @@ helpers() {
         at=$(dirname "$at")
     done
     for file in "$@"; do
-        [ ! -f "$file" ] || tr '\n' ' ' <"$file" | grep -o '"apiKeyHelper" *: *"[^"]*"'
+        [ ! -f "$file" ] || tr '\t\r\n' '   ' <"$file" | grep -oE '"apiKeyHelper" *(: *"[^"]*")?'
     done
 }
 helper=-

@@ -428,6 +428,22 @@ fn a_session_that_turns_out_to_run_on_a_key_is_ended() {
     // It can go on when the key is gone.
     std::fs::remove_file(&key).unwrap();
     t.turn(&two, "and again");
+    assert_eq!(t.times(&two, "slow and steady"), 1);
+    // What waits while the key comes isn't lost.
+    t.until(&two, State::Idle);
+    t.send(&two, "slow and careful");
+    wait_for("at work", || {
+        (t.times(&two, "slow and careful") == 1).then_some(())
+    });
+    std::fs::write(&key, "").unwrap();
+    t.send(&two, "the first in line");
+    t.send(&two, "the second in line");
+    t.until(&two, State::Stopped);
+    std::fs::remove_file(&key).unwrap();
+    t.turn(&two, "once more");
+    for said in ["the first in line", "the second in line", "once more"] {
+        assert_eq!(t.times(&two, said), 1, "{said}");
+    }
 }
 
 #[test]

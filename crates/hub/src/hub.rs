@@ -460,8 +460,9 @@ struct Run {
     clears: bool,
     /// See `WorksIn::by_proxy`.
     by_proxy: bool,
-    /// Its process is asked to end, since it ran on an API key in its sandbox.
-    on_key: bool,
+    /// Its process is asked to end, since it ran on an API key in its sandbox. With the messages that it wasn't known to be
+    /// done with.
+    on_key: Option<Vec<Said>>,
     /// The conversation that its process was started with.
     started_with: String,
     /// Goes to a terminal as soon as its process has ended.
@@ -2746,9 +2747,11 @@ impl Inner {
         let has_key = session.actual.as_ref().is_some_and(|a| a.key.is_some());
         let runs = r.process.as_ref().is_some_and(|p| !p.is_stopping());
         if session.runs_in.is_sandbox() && has_key && runs {
+            let kept = r.record.unanswered.clone();
             self.note(at, "runs on an API key in its sandbox");
             self.stop(at);
-            self.sessions[at].on_key = true;
+            // The person didn't ask for this end, so nothing is let go of.
+            self.sessions[at].on_key = Some(kept);
         }
     }
 
@@ -3238,12 +3241,20 @@ impl Inner {
                 self.tell_parent(at, "stopped unexpectedly", keeps);
             }
         }
-        if std::mem::take(&mut self.sessions[at].on_key) {
+        if let Some(mut kept) = self.sessions[at].on_key.take() {
+            kept.retain(|m| !is_of_the_moment(&m.text));
+            self.leave_out_given(at, &mut kept);
+            let told = told_of_kept(kept.len(), self.transcript(at).is_ok());
+            // What came while it was ending is the last.
+            let unanswered = &mut self.sessions[at].record.unanswered;
+            unanswered.retain(|m| !kept.contains(m));
+            unanswered.splice(..0, kept);
+            let keeps = !unanswered.is_empty();
             self.had_an_error(at, Failure::SignIn);
             let why = "The session ran on an API key and not on your Claude subscription, so the app ended it. What it \
                        had begun to do may have been charged to the key.";
-            self.add(at, vec![Item::new(Kind::Error, "Claude stopped", why)]);
-            let keeps = !self.sessions[at].record.unanswered.is_empty();
+            let error = Item::new(Kind::Error, "Claude stopped", why);
+            self.add(at, told.into_iter().chain([error]).collect());
             let what = "was ended by the app, since it ran on an API key and not on the person's Claude subscription.";
             self.tell_parent(at, what, keeps);
         }
@@ -4369,7 +4380,7 @@ impl Run {
             uncounted: None,
             clears: false,
             by_proxy: false,
-            on_key: false,
+            on_key: None,
             started_with: String::new(),
             to_terminal: false,
             pull_asked: None,
