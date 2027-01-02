@@ -7,6 +7,7 @@ use hub::hub::{Config, Hub};
 use hub::store::{Record, Store};
 use hub::terminal::InTerminal;
 use hub_core::claude::transcript_in;
+use hub_core::conversation::{Item, Kind};
 use hub_core::figures::{Counts, period, today};
 use hub_core::notes::{About, Note};
 use hub_core::pull::{PullState, Status};
@@ -547,6 +548,47 @@ fn errors_are_counted_by_cause_and_never_in_claude_codes_words() {
     for place in [json!(own.figures).to_string(), log, all] {
         assert!(!place.contains("sentinel"), "{place}");
     }
+}
+
+#[test]
+fn a_conversation_that_cannot_be_resumed_is_one_error() {
+    let mut t = Trial::new();
+    let new = json!({"name":"x","role":"exploration","brief":"job"});
+    t.call("start_session", new);
+    // It waits for its timer, so the next hub starts it without a word.
+    let x = t.until("x", |r| !r.running.is_empty() && turns(1)(r));
+    let x = x.session.id;
+    t.own(|r| !r.in_turn);
+    t.quit();
+    std::fs::write(t.folder.0.join("claude/broken"), "").unwrap();
+    t.restart();
+    let count = |id: &str, wanted: &dyn Fn(&Item) -> bool| {
+        let items = t.store().conversation(id);
+        items.iter().filter(|i| wanted(i)).count()
+    };
+    let told = |i: &Item| i.kind == Kind::Report && i.text.contains("Session x ");
+    // The orchestrator can't be resumed either, so it is only in its conversation that it was told.
+    for n in 1..=2 {
+        let end = Instant::now() + LONG;
+        while count(&x, &|i| i.title == "Claude stopped") < n {
+            assert!(Instant::now() < end, "never ended {n} times");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // The hub does one thing at a time, and is done with the end when it has answered this.
+        let session = x.clone();
+        t.hub.ask(Request::Open { session }).unwrap();
+        let record = t.until("x", |r| r.session.state == State::Stopped);
+        assert_eq!(causes(&record), [format!("resume {n}")]);
+        assert_eq!(count(&t.id, &told), n);
+        if n == 1 {
+            // Also with a message, which is kept.
+            t.send(&x, "again");
+        }
+    }
+    let kept = t.until("x", |_| true).unanswered;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(count(&t.id, &|i| told(i) && i.text.contains("kept")), 1);
+    t.quit();
 }
 
 #[test]

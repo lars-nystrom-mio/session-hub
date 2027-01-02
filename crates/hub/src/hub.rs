@@ -361,7 +361,8 @@ struct Run {
     tried: Vec<String>,
     /// A turn has begun and not ended.
     at_work: bool,
-    /// What Claude Code has said of why the API refused a request in this turn.
+    /// What Claude Code has said of why the API refused a request in this turn. `Resume` from when it has said that it
+    /// can't go on with the conversation until its process ends, which is part of the same error.
     failure: Option<Failure>,
     /// The process hasn't been given anything yet, also when it was started only for its commands. Says whether Claude
     /// has the conversation from before.
@@ -2711,7 +2712,10 @@ impl Inner {
             self.note(at, &format!("ended, {how}"));
         } else {
             self.note(at, &format!("ended by itself, {how}"));
-            self.sessions[at].record.in_turn = false;
+            let r = &mut self.sessions[at];
+            let waited = std::mem::take(&mut r.record.in_turn);
+            // `turn_ended` has counted it, and told its orchestrator unless a message waited.
+            let counted = r.failure.take() == Some(Failure::Resume);
             let (kept, keeps) = self.keep_waiting(at);
             self.save(at);
             // The error comes last, since a conversation that ends with one is shown as failed.
@@ -2722,8 +2726,12 @@ impl Inner {
             } else {
                 Failure::Ended
             };
-            self.had_an_error(at, cause);
-            self.tell_parent(at, "stopped unexpectedly", keeps);
+            if !counted {
+                self.had_an_error(at, cause);
+            }
+            if !counted || waited {
+                self.tell_parent(at, "stopped unexpectedly", keeps);
+            }
         }
         if to_terminal && !self.quitting {
             self.now_in_terminal(at);
@@ -3524,6 +3532,9 @@ impl Inner {
         let r = &mut self.sessions[at];
         let began = std::mem::take(&mut r.at_work);
         let failure = Failure::of_turn(v, r.failure.take(), began);
+        if failure == Failure::Resume {
+            r.failure = Some(failure);
+        }
         r.begun.clear();
         // When the hub ends it cuts turns short, and the next one goes by the transcript.
         if !self.quitting {
