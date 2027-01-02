@@ -92,6 +92,9 @@ impl Site {
             let why = format!("The folder {} is gone.", folder.display());
             return Err(NotStarted(Failure::Folder, why));
         }
+        if let Some(w) = &record.worktree {
+            w.is_whole().map_err(|e| NotStarted(Failure::Worktree, e))?;
+        }
         let claude = self.claude().map(drop);
         claude.map_err(|e| NotStarted(Failure::Program, e))
     }
@@ -177,7 +180,7 @@ impl Site {
     /// Whether a session can work in its worktree as it is. When it isn't known, it isn't, and `make_worktree` finds
     /// out.
     pub fn has_worktree(&self, w: &Worktree) -> bool {
-        w.path.is_dir()
+        w.is_whole().is_ok()
     }
 
     /// Whether it is known that there is nothing left of a worktree to remove.

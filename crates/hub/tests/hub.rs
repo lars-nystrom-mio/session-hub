@@ -3086,6 +3086,41 @@ fn a_delivery_never_starts_in_the_checkout_because_git_failed() {
 }
 
 #[test]
+fn a_delivery_does_not_go_on_in_half_a_worktree() {
+    let folder = Folder::new();
+    let new = session_in(&folder);
+    let mine = new.folder.clone();
+    git(&mine, &["init", "-q"]);
+    git(&mine, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let hub = hub_in(&folder);
+    let id = create(&hub, new).unwrap();
+    let mut w = Window::on_only(&hub, "x");
+    send(&hub, &id, &start("x", "delivery", "hello")).unwrap();
+    w.until("idle", |w| w.state == State::Idle);
+    let x = session(&hub, "x");
+    stop(&hub, &x.id);
+    w.until("stopped", |w| w.state == State::Stopped);
+    // Without this, git in the folder works on the person's checkout.
+    std::fs::remove_file(x.folder.join(".git")).unwrap();
+    std::fs::write(x.folder.join("new.txt"), "work").unwrap();
+    let to_terminal = Request::ToTerminal {
+        session: x.id.clone(),
+    };
+    assert!(hub.ask(to_terminal).is_err());
+    send(&hub, &x.id, "count").unwrap();
+    w.until("failed or started", |w| {
+        w.state == State::Idle || w.items.iter().any(|i| i.kind == Kind::Error)
+    });
+    assert_eq!(w.state, State::Stopped);
+    assert!(x.folder.join("new.txt").is_file());
+    std::fs::remove_dir_all(&x.folder).unwrap();
+    send(&hub, &x.id, "go on").unwrap();
+    w.until_said("You said: go on");
+    assert!(x.folder.join(".git").is_file());
+    quit(&hub);
+}
+
+#[test]
 fn an_orchestrator_is_put_away_and_comes_back() {
     let folder = Folder::new();
     let hub = hub_in(&folder);
