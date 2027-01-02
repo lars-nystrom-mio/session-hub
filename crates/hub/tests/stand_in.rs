@@ -35,8 +35,8 @@ impl Session {
             more_folders: &[],
             model: "sonnet",
             permission_mode: "manual",
-            role_file: &folder.0.join("role.txt"),
-            mcp_file: &folder.0.join("mcp.json"),
+            role_file: Some(&folder.0.join("role.txt")),
+            mcp: folder.0.join("mcp.json").as_os_str(),
         }
         .command();
         c.env("CLAUDE_CONFIG_DIR", folder.0.join("claude"));

@@ -81,6 +81,7 @@ fn run_hub() -> Result<(), Box<dyn Error>> {
         claude: None,
         claude_config: None,
         program: None,
+        sandboxes: None,
         idle: None,
         ask_pull: hub::pulls::ask,
         slack: Default::default(),

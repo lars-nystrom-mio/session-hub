@@ -11,6 +11,7 @@ fn main() {
         claude: None,
         claude_config: None,
         program: None,
+        sandboxes: None,
         idle: None,
         ask_pull: |_| Err("Nobody to ask.".into()),
         slack: Default::default(),

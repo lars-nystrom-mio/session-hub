@@ -177,6 +177,7 @@ fn hub_in(folder: &Folder) -> Hub {
         claude: Some(STAND_IN.into()),
         claude_config: Some(folder.0.join("claude")),
         program: Some(STAND_IN.into()),
+        sandboxes: None,
         idle: None,
         ask_pull: |_| Err("Nobody to ask.".into()),
         slack: Default::default(),

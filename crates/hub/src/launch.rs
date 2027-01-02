@@ -1,5 +1,6 @@
 //! The command line for one Claude Code session that the hub talks to over stdin and stdout.
 use crate::terminal::InTerminal;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use uuid::Uuid;
@@ -23,10 +24,12 @@ pub struct Launch<'a> {
     pub more_folders: &'a [PathBuf],
     pub model: &'a str,
     pub permission_mode: &'a str,
-    /// The role's instructions. In a file, since claude.cmd can't take line breaks in an argument.
-    pub role_file: &'a Path,
-    /// The hub's own tools. In a file, so that the token for them stays off the command line.
-    pub mcp_file: &'a Path,
+    /// The role's instructions. In a file, since claude.cmd can't take line breaks in an argument. `None` in a sandbox,
+    /// where `inside/start.sh` adds it.
+    pub role_file: Option<&'a Path>,
+    /// The hub's own tools. In a file, so that the token for them stays off the command line. In a sandbox there is no
+    /// token, and these are the settings themselves.
+    pub mcp: &'a OsStr,
 }
 
 impl Launch<'_> {
@@ -53,6 +56,12 @@ impl Launch<'_> {
         without_key(&mut c);
         hide_console(&mut c);
         c
+    }
+
+    /// What Claude Code is started with in a sandbox.
+    pub fn inside(&self) -> Vec<String> {
+        let c = self.command();
+        c.get_args().map(|a| a.to_string_lossy().into()).collect()
     }
 
     /// The same conversation, role and tools, for a person at a terminal. `hooks` is a file with settings.
@@ -83,11 +92,11 @@ impl Launch<'_> {
     fn add_common(&self, c: &mut Command) {
         c.args(["--permission-mode", self.permission_mode])
             .args(["--model", self.model])
-            .args(["--allowedTools", "mcp__hub"])
-            .arg("--append-system-prompt-file")
-            .arg(self.role_file)
-            .arg("--mcp-config")
-            .arg(self.mcp_file);
+            .args(["--allowedTools", "mcp__hub"]);
+        if let Some(file) = self.role_file {
+            c.arg("--append-system-prompt-file").arg(file);
+        }
+        c.arg("--mcp-config").arg(self.mcp);
     }
 }
 
@@ -120,8 +129,8 @@ mod tests {
             more_folders: &[],
             model: "sonnet",
             permission_mode: "manual",
-            role_file: Path::new("role.txt"),
-            mcp_file: Path::new("mcp.json"),
+            role_file: Some(Path::new("role.txt")),
+            mcp: OsStr::new("mcp.json"),
         }
     }
 
