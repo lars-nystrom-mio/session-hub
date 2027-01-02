@@ -6,7 +6,7 @@ use crate::archive::Archive;
 use crate::figures::note_hindrance;
 use crate::known::{Known, Telling};
 use crate::log::Log;
-use crate::not_there::{WHAT_IT_HAS, in_plan, not_there};
+use crate::not_there::{WHAT_IT_HAS, in_plan, not_there, which_item};
 use crate::place::{
     NO_TERMINAL, NotSettled, NotStarted, Ready, Settled, Site, Starts, Transcript, are_there,
     is_inside,
@@ -1642,7 +1642,10 @@ impl Inner {
             i.at = now() / 1_000_000;
         }
         let r = &mut self.sessions[at];
-        r.last = items.last().map(|i| i.kind);
+        r.last = items.last().map(|i| match i.is_explained() {
+            true => Kind::Note,
+            false => i.kind,
+        });
         r.live.clear();
         let id = r.record.session.id.clone();
         if let Err(e) = self.store.append(&id, &items) {
@@ -2111,13 +2114,22 @@ impl Inner {
 
     /// What to tell orchestrator `me` of where the person wants the deliveries that its plan has left.
     fn in_sandbox_by_plan(&self, me: usize) -> String {
-        let session = &self.sessions[me].record.session;
-        let items = session.plan.iter().flat_map(|p| &p.items);
-        let left = items.filter(|i| i.start != Start::Skip).map(|i| i.key());
-        let left: Vec<_> = left.filter(|key| !self.is_taken(me, key)).collect();
-        let is_there = |key: &&String| !session.delivers_in(Some(key)).is_this_pc();
-        let there: Vec<_> = left.iter().filter(is_there).cloned().collect();
+        let left = self.to_start(me);
+        let there = left.iter().filter(|(_, there)| *there);
+        let there: Vec<_> = there.map(|(key, _)| key.clone()).collect();
         in_plan(&there, left.len())
+    }
+
+    /// The items in orchestrator `me`'s plan that a delivery is still to start for, and whether the person wants it in
+    /// a sandbox.
+    fn to_start(&self, me: usize) -> Vec<(String, bool)> {
+        let session = &self.sessions[me].record.session;
+        let plan = session.plan.iter().filter(|p| !p.over);
+        let items = plan.flat_map(|p| &p.items);
+        let left = items.filter(|i| i.start != Start::Skip).map(|i| i.key());
+        let left = left.filter(|key| session::is_to_start(self.children(me), key));
+        let there = |key: &str| !session.delivers_in(Some(key)).is_this_pc();
+        left.map(|key| (key.clone(), there(&key))).collect()
     }
 
     /// The sessions that orchestrator `me` has started.
@@ -3404,6 +3416,10 @@ impl Inner {
         let Some(me) = self.with_token(&token) else {
             return drop(reply.send(Err("There is no such session.".into())));
         };
+        if found.is_some() && !self.still_wants(me) {
+            let text = "The call was cut off, so nothing has started.";
+            return drop(reply.send(Err(text.into())));
+        }
         let role = self.sessions[me].record.session.role;
         if role != Role::Orchestrator || call.tool != "start_session" {
             return drop(reply.send(self.tool(me, &call)));
@@ -3422,6 +3438,18 @@ impl Inner {
                 let _ = queue.send(Message::Fits(token, call, found, reply));
             }
         });
+    }
+
+    /// Whether the turn that `me` called a tool in can still be going on after a wait. The person may have ended it.
+    fn still_wants(&self, me: usize) -> bool {
+        let r = &self.sessions[me];
+        let session = r.told();
+        let at_work = match session.state {
+            State::Terminal => true,
+            State::Working | State::Waiting => r.process.is_some(),
+            _ => session.under_way,
+        };
+        at_work && !self.quitting && !r.process.as_ref().is_some_and(Process::is_stopping)
     }
 
     fn start_session(&mut self, me: usize, input: &Value, found: Option<&Found>) -> Answer<Begun> {
@@ -3737,6 +3765,14 @@ impl Inner {
             Role::Delivery => mine.delivers_in(item),
             _ => Where::ThisPc,
         };
+        if role == Role::Delivery && item.is_none() && to.is_this_pc() {
+            // It may be for one of these, and then it must not start here.
+            let there = self.to_start(me).into_iter().filter(|(_, there)| *there);
+            let there: Vec<_> = there.map(|(key, _)| key).collect();
+            if !there.is_empty() {
+                return refuse(Refusal::Item, which_item(name, &there));
+            }
+        }
         let mut setup = mine.for_sessions.unwrap_or(mine.setup);
         if !arg("model").is_empty() {
             setup.model = arg("model").into();
@@ -3853,9 +3889,9 @@ impl Inner {
             .collect();
         let mut plan = json!(mine.plan);
         let items = plan["items"].as_array_mut().into_iter().flatten();
+        let to_start = self.to_start(me);
         for (item, shown) in mine.plan.iter().flat_map(|p| &p.items).zip(items) {
-            let key = item.key();
-            if !mine.delivers_in(Some(&key)).is_this_pc() && !self.is_taken(me, &key) {
+            if to_start.contains(&(item.key(), true)) {
                 shown["runs_in"] = json!("sandbox");
             }
         }

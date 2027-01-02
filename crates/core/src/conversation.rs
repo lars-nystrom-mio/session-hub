@@ -67,6 +67,11 @@ impl Item {
         self.kind == Kind::Error && self.title.ends_with(NOT_STARTED)
     }
 
+    /// Whether the session that it is in has failed. One that is explained is about another session.
+    pub fn is_failure(&self) -> bool {
+        self.kind == Kind::Error && !self.is_explained()
+    }
+
     pub fn new(kind: Kind, title: &str, text: impl Into<String>) -> Self {
         Item {
             kind,

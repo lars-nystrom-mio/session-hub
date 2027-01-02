@@ -71,19 +71,36 @@ pub fn not_there(name: &str, folder: &Path, fits: Option<&Fits>) -> (String, Ite
     (told, Item::new(Kind::Error, &title, shown))
 }
 
+/// When it isn't said which item delivery `name` is for, and the person wants these in the sandbox.
+pub fn which_item(name: &str, there: &[String]) -> String {
+    format!(
+        "The person has chosen the repository's sandbox for {}. Say with item which one {name} is for. If it is for \
+         something else, add that to the plan first.",
+        and(there)
+    )
+}
+
 /// To add to the answer about a plan, when the person wants `there` of the `all` deliveries that it has left in the
 /// sandbox.
 pub fn in_plan(there: &[String], all: usize) -> String {
-    let (which, run) = match there {
-        [] => return String::new(),
-        [one] => (one.clone(), "runs"),
-        more if more.len() == all => ("these deliveries".into(), "run"),
-        [rest @ .., last] => (format!("{} and {last}", rest.join(", ")), "run"),
+    let (which, run) = match there.len() {
+        0 => return String::new(),
+        1 => (and(there), "runs"),
+        n if n == all => ("these deliveries".into(), "run"),
+        _ => (and(there), "run"),
     };
     format!(
         " The person has chosen that {which} {run} in the repository's sandbox, and only they can change that. A \
          delivery there has {WHAT_IT_HAS} Put what it needs in its brief."
     )
+}
+
+/// `a`, `a and b`, or `a, b and c`.
+fn and(all: &[String]) -> String {
+    match all.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => all.concat(),
+    }
 }
 
 #[cfg(test)]

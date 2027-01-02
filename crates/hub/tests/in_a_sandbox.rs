@@ -1080,6 +1080,19 @@ fn a_plan_tells_what_runs_in_the_sandbox() {
     assert_eq!(listed.matches("\"runs_in\": \"sandbox\"").count(), 1);
     t.until(&t.one, State::Idle);
 
+    // One for it must not slip through because the item isn't said.
+    let said = begin(&t, "pay", "delivery");
+    assert!(
+        said.contains("sandbox for shop#2. Say with item which one pay is for."),
+        "{said}"
+    );
+    assert!(named(&t, "pay").is_none());
+    // An exploration has looked at it, which changes nothing.
+    let new = json!({"name":"look","role":"exploration","brief":"hello","item":"shop#2"});
+    t.turn(&t.one, &format!("call start_session {new}"));
+    t.until(&t.one, State::Idle);
+    assert!(set().contains(one));
+
     assert!(!begin(&t, "1-pay", "delivery").contains("sandbox"));
     assert!(begin(&t, "2-pay", "delivery").contains("Started 2-pay in the repository's sandbox"));
     // Nothing is left to choose for.
@@ -1123,4 +1136,21 @@ fn a_delivery_for_the_sandbox_never_starts_here_instead() {
     choose(&t, None, Where::ThisPc);
     assert!(begin(&t, "two", "delivery").contains("Started two."));
     assert_eq!(t.made.calls().len(), 0);
+}
+
+#[test]
+fn nothing_starts_when_the_orchestrator_was_stopped_meanwhile() {
+    let t = by_choice();
+    choose(&t, None, Where::Sandbox);
+    t.made.does("slow-ls");
+    let new = json!({"name":"two","role":"delivery","brief":"hello"});
+    t.send(&t.one, &format!("call start_session {new}"));
+    t.until(&t.one, State::Working);
+    std::thread::sleep(Duration::from_millis(700));
+    t.stop(&t.one);
+    t.until(&t.one, State::Stopped);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(named(&t, "two").is_none());
+    t.made.does("");
+    assert!(begin(&t, "two", "delivery").contains("Started two in the repository's sandbox"));
 }
