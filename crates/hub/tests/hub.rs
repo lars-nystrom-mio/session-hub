@@ -2013,6 +2013,95 @@ fn a_message_that_always_ends_claude_is_let_go_of() {
 }
 
 #[test]
+fn an_orchestrator_is_not_told_that_what_was_let_go_of_is_kept() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut parent = Window::on_only(&hub, "Beställningar");
+    let mut window = Window::on_only(&hub, "x");
+    let deaths = |w: &Window| {
+        let all = w.items.iter().filter(|i| i.title == "Claude stopped");
+        all.count()
+    };
+    let told = |w: &Window| {
+        let all = w.items.iter().filter(|i| i.kind == Kind::Report);
+        let all = all.filter(|i| i.text.contains("x stopped unexpectedly"));
+        let all = all.map(|i| i.text.ends_with("so don't repeat them."));
+        all.collect::<Vec<_>>()
+    };
+    let write = |text: &str| {
+        let message = json!({"name":"x","text":text});
+        send(&hub, &id, &call("message_session", message)).unwrap();
+    };
+    send(&hub, &id, &start("x", "exploration", "hello")).unwrap();
+    window.until("begun", |w| {
+        w.state == State::Idle && w.last().text.starts_with("You said")
+    });
+    write("choke");
+    window.until("dead", |w| deaths(w) == 1);
+    parent.until("told", |w| told(w) == [true]);
+    write("one");
+    window.until("dead again", |w| deaths(w) == 2);
+    parent.until("told again", |w| told(w) == [true, false]);
+
+    // A brief isn't let go of, since it is given again in any case.
+    send(&hub, &id, &start("y", "exploration", "choke")).unwrap();
+    let mut window = Window::on_only(&hub, "y");
+    window.until("dead", |w| deaths(w) == 1);
+    let y = session(&hub, "y").id;
+    for n in 2..=3 {
+        send(&hub, &y, &format!("go on {n}")).unwrap();
+        window.until("dead again", |w| deaths(w) == n);
+        let kept = told_of_kept(&window).unwrap();
+        assert!(kept.contains(&format!("{n} messages")), "{kept}");
+    }
+    let let_go = |i: &Item| i.text.starts_with("Not sent again");
+    assert!(!window.items.iter().any(let_go));
+    quit(&hub);
+}
+
+#[test]
+fn what_could_not_start_is_kept_when_the_next_is_stopped() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on_only(&hub, "x");
+    send(&hub, &id, &start("x", "exploration", "hello")).unwrap();
+    until_answered(&mut window, "hello");
+    let x = session(&hub, "x").id;
+    stop(&hub, &x);
+    window.until("stopped", |w| w.state == State::Stopped);
+    let write = |text: &str| {
+        let message = json!({"name":"x","text":text});
+        send(&hub, &id, &call("message_session", message)).unwrap();
+    };
+    // Its files can't be written.
+    let role = folder.0.join(format!("data/sessions/{x}/role.txt"));
+    std::fs::remove_file(&role).unwrap();
+    std::fs::create_dir(&role).unwrap();
+    write("first");
+    window.until("failed", |w| {
+        w.state == State::Stopped && w.last().title == "The session could not start"
+    });
+    std::fs::remove_dir(&role).unwrap();
+    // Another has the only place.
+    limit(&hub, 1);
+    send(&hub, &id, &start("y", "exploration", "permission")).unwrap();
+    let mut other = Window::on_only(&hub, "y");
+    other.until("asked", |w| w.needs.len() == 1);
+    write("second");
+    window.until("queued", |w| w.state == State::Queued);
+    stop(&hub, &x);
+    window.until("stopped", |w| w.state == State::Stopped);
+    send(&hub, &x, "third").unwrap();
+    until_answered(&mut window, "third");
+    quit(&hub);
+    let given = given(&folder, &x).join("\n");
+    assert_eq!(given.matches("first").count(), 1, "{given}");
+    assert_eq!(given.matches("second").count(), 0, "{given}");
+}
+
+#[test]
 fn stopping_a_session_that_was_only_woken_keeps_what_waits() {
     let folder = Folder::new();
     let (hub, id) = given_up(&folder, "job");
