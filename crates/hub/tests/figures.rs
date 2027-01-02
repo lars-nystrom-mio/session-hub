@@ -528,7 +528,7 @@ fn causes(r: &Record) -> Vec<String> {
 #[test]
 fn errors_are_counted_by_cause_and_never_in_claude_codes_words() {
     let t = Trial::new();
-    for (n, text) in ["fail", "fail rate_limit", "fail sentinel", "die"]
+    for (n, text) in ["fail", "fail rate_limit", "fail sentinel", "die", "deaf"]
         .into_iter()
         .enumerate()
     {
@@ -538,12 +538,12 @@ fn errors_are_counted_by_cause_and_never_in_claude_codes_words() {
     let own = t.own(|_| true);
     assert_eq!(
         causes(&own),
-        ["ended 1", "limit 1", "request 1", "unknown 1"]
+        ["ended 1", "killed 1", "limit 1", "request 1", "unknown 1"]
     );
     t.quit();
     let log = std::fs::read_to_string(t.data().join("hub.log")).unwrap();
     let all = t.summary();
-    assert!(all.contains("  Errors: 4 (ended 1, limit 1, request 1, unknown 1)\n"));
+    assert!(all.contains("  Errors: 5 (ended 1, killed 1, limit 1, request 1, unknown 1)\n"));
     for place in [json!(own.figures).to_string(), log, all] {
         assert!(!place.contains("sentinel"), "{place}");
     }
@@ -728,6 +728,69 @@ fn a_delivery_that_is_ended_before_it_is_done_was_stopped() {
     t.archive();
     t.quit();
     assert_eq!(t.summary(), all);
+}
+
+#[test]
+fn nothing_waits_for_what_was_done_before_the_plan() {
+    let t = Trial::new();
+    let report = json!({"kind":"DONE","summary":"ok","details":""});
+    let new = json!({"name":"1","role":"delivery","brief":format!("call report {report}")});
+    t.call("start_session", new);
+    t.until("1", |r| !r.reports.is_empty() && !r.in_turn);
+    t.own(|r| !r.in_turn);
+    let item = |id: &str, after: Value| json!({"repo":"a","id":id,"title":"b","start":"now","after":after});
+    t.call(
+        "plan",
+        json!({"items":[item("1", json!([])), item("2", json!(["1"]))]}),
+    );
+    let own = t.own(|r| r.session.plan.is_some() && !r.in_turn);
+    assert_eq!((own.item_waits.len(), sum(&own, |c| c.items.n)), (0, 0));
+    t.quit();
+}
+
+#[test]
+fn a_turn_that_the_person_ended_is_not_cut_off_later() {
+    let mut t = Trial::new();
+    let settings = Settings {
+        sessions: 1,
+        ..Settings::default()
+    };
+    t.hub.ask(Request::Settings { settings }).unwrap();
+    let waits = |r: &Record| json!(r.figures)["place"].is_u64();
+    let asks = |r: &Record| !r.session.needs.is_empty();
+    let start = |name: &str| {
+        let new = json!({"name":name,"role":"exploration","brief":"permission"});
+        t.call("start_session", new);
+    };
+    start("1");
+    let one = t.until("1", asks);
+    assert_eq!(json!(one.figures)["at_work"], true);
+    start("2");
+    let two = t.until("2", waits);
+    // The person starts the second too, so both are in a turn when the hub ends.
+    t.send(&two.session.id, "permission");
+    t.until("2", asks);
+    t.quit();
+    // Without a transcript they begin again with their brief, so the one that gets the only place keeps it.
+    for r in [&one, &two] {
+        let transcript = transcript_in(&t.folder.0.join("claude/projects"), &r.session.id);
+        std::fs::remove_file(transcript.unwrap()).unwrap();
+    }
+    t.restart();
+    let end = Instant::now() + Duration::from_secs(20);
+    let waiting = loop {
+        let (all, _) = t.store().load();
+        if let Some(r) = all.into_iter().find(waits) {
+            break r;
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let (session, name) = (waiting.session.id.clone(), waiting.session.name.clone());
+    t.hub.ask(Request::Stop { session }).unwrap();
+    let ended = t.until(&name, |r| !waits(r));
+    assert!(json!(ended.figures)["at_work"].is_null());
+    t.quit();
 }
 
 #[test]

@@ -26,6 +26,8 @@ pub enum Failure {
     Resume,
     /// Claude Code ended by itself.
     Ended,
+    /// The app ended Claude Code, which was stuck or wrote more than the app takes.
+    Killed,
     /// The hub ended too many times in the middle of the turn.
     Restarts,
     /// The session's folder is gone.
@@ -53,6 +55,7 @@ impl Failure {
             Failure::Request => "request",
             Failure::Resume => "resume",
             Failure::Ended => "ended",
+            Failure::Killed => "killed",
             Failure::Restarts => "restarts",
             Failure::Folder => "folder",
             Failure::Program => "program",

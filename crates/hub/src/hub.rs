@@ -800,7 +800,7 @@ impl Inner {
                 {
                     match output {
                         Output::Line(v) => self.line(at, &v),
-                        Output::Ended { why } => self.ended(at, &why),
+                        Output::Ended { why, by_app } => self.ended(at, &why, by_app),
                     }
                 }
             }
@@ -1751,8 +1751,9 @@ impl Inner {
             let record = &mut self.sessions[me].record;
             (record.gate_from, record.gate_later) = (own, later);
         }
-        self.changed(me);
+        // First, so that nothing seems to wait for an item whose delivery isn't known yet.
         self.follow_plan(me);
+        self.changed(me);
         Ok(if waits {
             "The person sees the plan. Deliveries can't start before their go, so end your turn. Their answer \
              arrives as a message."
@@ -1858,6 +1859,7 @@ impl Inner {
             return;
         };
         let id = self.sessions[me].record.session.id.clone();
+        let mut found = vec![];
         // The newest first, as the window has it when there have been several.
         for at in (0..self.sessions.len()).rev() {
             let s = &self.sessions[at].record.session;
@@ -1868,9 +1870,10 @@ impl Inner {
             let key = plan.named(&s.name).map(|i| i.key());
             if let Some(key) = key.filter(|k| !self.is_taken(me, k)) {
                 self.sessions[at].record.session.item = Some(key);
-                self.changed(at);
+                found.push(at);
             }
         }
+        found.into_iter().for_each(|at| self.changed(at));
     }
 
     /// Session `at` has changed. See which items in its orchestrator's plan, or its own, wait for earlier ones, and count
@@ -1888,13 +1891,13 @@ impl Inner {
         }
         // One that says that it is done, while the hub asks if its pull request is merged.
         let id = Some(&record.session.id);
-        let asks = |key: &String| {
+        let asks = |key: &str| {
             self.sessions.iter().any(|r| {
                 let s = &r.record.session;
                 let pull = s.pull.as_ref().filter(|p| p.state.is_none());
                 let answered = r.pull_asked.is_some_and(|(_, failed)| failed);
                 s.parent.as_ref() == id
-                    && s.item.as_ref() == Some(key)
+                    && s.item.as_deref() == Some(key)
                     && pull.is_some()
                     && !answered
             })
@@ -1907,10 +1910,12 @@ impl Inner {
             let key = item.key();
             let plan = plan.expect("it has the item");
             let left = !plan.waits_for(item, |k| self.is_finished(me, k)).is_empty();
+            let sure = |k: &str| self.is_finished(me, k) && !asks(k);
+            let sure = plan.waits_for(item, sure).is_empty();
             let mut children = self.children(me);
             let built = children.any(|s| s.role == Role::Delivery && s.item.as_ref() == Some(&key));
             match record.item_waits.get(&key) {
-                Some(since) if !left && !item.after.iter().any(asks) => over.push(since.clone()),
+                Some(since) if sure => over.push(since.clone()),
                 Some(since) if !built => drop(waits.insert(key, since.clone())),
                 // Until the go, it waits for that.
                 None if left && !built && plan.gate.is_none() => {
@@ -2093,6 +2098,7 @@ impl Inner {
                     self.save(at);
                     self.note(at, "is back from the archive");
                     self.follow_plan(at);
+                    self.follow_items(at);
                 }
             }
             Err(e) => {
@@ -2279,6 +2285,7 @@ impl Inner {
             r.record.figures.needs_no_place();
             // The person wants it to end. When the hub ends, the next one goes on.
             r.record.in_turn = false;
+            r.record.figures.turn_over();
             r.record.unanswered.truncate(kept);
             r.record.running.end();
             // In a terminal it goes on.
@@ -2659,7 +2666,7 @@ impl Inner {
         Ok(())
     }
 
-    fn ended(&mut self, at: usize, why: &str) {
+    fn ended(&mut self, at: usize, why: &str, by_app: bool) {
         let r = &mut self.sessions[at];
         let asked_to = r.process.take().is_some_and(|p| p.is_stopping());
         r.live.clear();
@@ -2695,7 +2702,12 @@ impl Inner {
             // The error comes last, since a conversation that ends with one is shown as failed.
             let error = Item::new(Kind::Error, "Claude stopped", why);
             self.add(at, kept.into_iter().chain([error]).collect());
-            self.had_an_error(at, Failure::Ended);
+            let cause = if by_app {
+                Failure::Killed
+            } else {
+                Failure::Ended
+            };
+            self.had_an_error(at, cause);
             self.tell_parent(at, "stopped unexpectedly", keeps);
         }
         if to_terminal && !self.quitting {
@@ -2801,8 +2813,10 @@ impl Inner {
                 }
             }
             "assistant" | "user" => {
-                let r = &mut self.sessions[at];
-                r.failure = Failure::in_line(v).or(r.failure);
+                // What Claude says after an error shows that it went on.
+                if v["type"] == "assistant" && v["parent_tool_use_id"].is_null() {
+                    self.sessions[at].failure = Failure::in_line(v);
+                }
                 let mut items = items_of(v);
                 // The hub adds the person's messages itself. This is a skill's text and the like.
                 items.retain(|i| i.kind != Kind::User);
