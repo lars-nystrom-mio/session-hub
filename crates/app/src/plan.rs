@@ -13,6 +13,7 @@ pub struct Worker {
     /// Its state in a few words.
     pub about: String,
     pub pull: PullRow,
+    pub sandbox: bool,
 }
 
 /// A session's pull request. Empty when it has none.
@@ -59,6 +60,10 @@ pub struct Row {
     /// Empty when no session works on it.
     pub session: String,
     pub pull: PullRow,
+    /// It runs in a sandbox, or is to.
+    pub sandbox: bool,
+    /// The person can choose where it runs.
+    pub places: bool,
     pub rail: Vec<RailPart>,
 }
 
@@ -89,6 +94,7 @@ pub fn rows(
                 light: w.light,
                 session: w.id.clone(),
                 pull: w.pull.clone(),
+                sandbox: w.sandbox,
                 skipped: false,
                 ..row
             };
@@ -204,6 +210,8 @@ pub fn model(rows: &[Row]) -> ModelRc<PlanRow> {
         skipped: r.skipped,
         waits: r.waits,
         key: r.key.as_str().into(),
+        sandbox: r.sandbox,
+        places: r.places,
         session: r.session.as_str().into(),
         pull: r.pull.view(),
         rail: ModelRc::new(VecModel::from(r.rail.clone())),
@@ -229,6 +237,7 @@ mod tests {
             light: Light::Done,
             about: "Done: ok".into(),
             pull: PullRow::default(),
+            sandbox: false,
         })
     }
 

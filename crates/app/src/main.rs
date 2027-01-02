@@ -28,6 +28,7 @@ mod pictures;
 mod plan;
 mod rows;
 mod samples;
+mod sandboxes;
 mod settings;
 mod steps;
 mod window;
@@ -200,6 +201,14 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
             }
             done(Ok(None));
         }
+        Request::Sandboxes { folders } => {
+            let all: Vec<_> = folders.into_iter().map(samples::sandbox_of).collect();
+            done(
+                serde_json::to_string(&all)
+                    .map(Some)
+                    .map_err(|e| e.to_string()),
+            );
+        }
         _ => done(Err("There is no hub behind the samples.".into())),
     };
     Window::open(&app, Box::new(hub), None);
@@ -239,13 +248,15 @@ fn show_samples(name: Option<String>, picture: Option<String>) -> Result<(), Box
             event(Event::Update(conversation(id, s.items)));
         }
         event(Event::Update(Update::All));
+        // At an item in the plan, which has its buttons only under the pointer.
+        let pointed = (state.as_deref() == Some("sandbox-item")).then_some((340.0, 350.0));
         with(|w| match state {
             Some(state) => w.show_layout(&state),
             None => w.choose(&name),
         });
         // Not before, or a busy PC may have the empty window settle first.
         if let Some(file) = picture {
-            picture::take(&shown.unwrap(), file.into());
+            picture::take(&shown.unwrap(), file.into(), pointed);
         }
     })?;
     Ok(app.run()?)

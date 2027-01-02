@@ -1,6 +1,7 @@
 // Starting an orchestrator, and what a session runs with.
 import { ScrollView } from "std-widgets.slint";
-import { Look, Button, Field } from "look.slint";
+import { Look, Act, Button, Cube, Field } from "look.slint";
+import { CopyButton } from "conversation.slint";
 import { Pictures, Pasting } from "pictures.slint";
 
 // Claude Code's own words. `window.rs` turns them into the hub's.
@@ -77,6 +78,87 @@ export component SetupPicker inherits VerticalLayout {
     }
 }
 
+// What is known of the sandbox of one of the repositories. `window.rs` has the words.
+export struct PlaceLine {
+    text: string,
+    // Deliveries can start there.
+    good: bool,
+    // What to run to make one.
+    command: string,
+}
+export struct PlaceView {
+    lines: [PlaceLine],
+    // What else there is to say.
+    more: string,
+    // There is something to look for again.
+    again: bool,
+}
+
+component PlacePicker inherits VerticalLayout {
+    in property <bool> sandbox;
+    in property <PlaceView> found;
+    callback chosen(sandbox: bool);
+    callback again();
+    spacing: 8px;
+    HorizontalLayout {
+        alignment: start;
+        spacing: 6px;
+        Pill { text: "This computer"; chosen: !root.sandbox; clicked => { root.chosen(false); } }
+        Pill { text: "The repository's sandbox"; chosen: root.sandbox; clicked => { root.chosen(true); } }
+    }
+    Label {
+        text: root.sandbox ? "Each in a worktree in the sandbox's own clone. Explorations still run on this computer." : "Each in a git worktree beside your checkout.";
+    }
+    if root.sandbox: VerticalLayout {
+        spacing: 8px;
+        for l in found.lines: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 7.7px;
+                VerticalLayout { alignment: center; Cube { stroke: l.good ? Look.dim : Look.warn; } }
+                Label { text: l.text; color: l.good ? Look.text : Look.warn; horizontal-stretch: 1; min-width: 0px; }
+            }
+            if l.command != "": Rectangle {
+                background: Look.card;
+                border-radius: 6.6px;
+                HorizontalLayout {
+                    padding: 7px;
+                    padding-left: 11px;
+                    spacing: 8.8px;
+                    Text {
+                        text: l.command;
+                        color: Look.text;
+                        font-family: Look.mono;
+                        font-size: Look.small;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        CopyButton {
+                            icon: true;
+                            behind: Look.card;
+                            copy => {
+                                clipboard.text = l.command;
+                                clipboard.select-all();
+                                clipboard.copy();
+                            }
+                        }
+                    }
+                }
+                clipboard := TextInput { visible: false; width: 0px; height: 0px; }
+            }
+        }
+        if found.more != "": Label { text: found.more; }
+        if found.again: HorizontalLayout {
+            alignment: start;
+            Act { text: "Look again"; clicked => { root.again(); } }
+        }
+    }
+}
+
 component FolderPicker inherits HorizontalLayout {
     in-out property <string> folder;
     in property <bool> can-browse;
@@ -98,6 +180,12 @@ export component NewOrchestrator inherits Rectangle {
     in-out property <string> task;
     in-out property <Setup> own;
     in-out property <Setup> for-sessions;
+    // Whether there is a choice of where its deliveries run.
+    in property <bool> can-place;
+    in property <bool> sandbox;
+    in property <PlaceView> place;
+    callback choose-place(sandbox: bool);
+    callback look-for-place(again: bool);
     in property <[string]> recent;
     in property <bool> can-browse;
     in property <bool> can-cancel;
@@ -106,6 +194,9 @@ export component NewOrchestrator inherits Rectangle {
     callback browse();
     callback begin();
     callback cancel();
+    // Not for each letter.
+    changed folder => { if (root.sandbox) { written.restart(); } }
+    written := Timer { interval: 0.6s; running: false; triggered => { self.running = false; root.look-for-place(false); } }
 
     scroll := ScrollView {
         width: 100%;
@@ -164,6 +255,14 @@ export component NewOrchestrator inherits Rectangle {
             Heading { text: "The sessions it starts"; }
             Label { text: "It can give them another model and a stricter mode, but not a freer one."; }
             SetupPicker { setup: root.for-sessions; changed(s) => { root.for-sessions = s; } }
+            if root.can-place: Rectangle { height: 8px; }
+            if root.can-place: Heading { text: "Where its deliveries run"; }
+            if root.can-place: PlacePicker {
+                sandbox: root.sandbox;
+                found: root.place;
+                chosen(sandbox) => { root.choose-place(sandbox); }
+                again => { root.look-for-place(true); }
+            }
             if root.problem != "": Text { text: root.problem; color: Look.bad; font-size: Look.size; wrap: word-wrap; }
             Rectangle { height: 8px; }
             HorizontalLayout {
@@ -195,6 +294,14 @@ export component Settings inherits Rectangle {
     callback remove-repo(int);
     in property <bool> can-open;
     callback to-terminal();
+    // The session that is shown runs in a sandbox.
+    in property <bool> in-sandbox;
+    // Whether there is a choice of where an orchestrator's deliveries run.
+    in property <bool> can-place;
+    in property <bool> sandbox;
+    in property <PlaceView> place;
+    callback choose-place(sandbox: bool);
+    callback look-for-place(again: bool);
     background: Look.side;
     vertical-stretch: 0;
 
@@ -216,7 +323,9 @@ export component Settings inherits Rectangle {
             Rectangle { height: 8px; }
             HorizontalLayout {
                 alignment: start;
-                Button { text: "Open in a terminal"; enabled: root.can-open; clicked => { root.to-terminal(); } }
+                spacing: 12px;
+                Button { text: "Open in a terminal"; enabled: root.can-open && !root.in-sandbox; clicked => { root.to-terminal(); } }
+                if root.in-sandbox: Label { text: "Not for a session in a sandbox yet."; vertical-alignment: center; }
             }
         }
         if root.orchestrator: VerticalLayout {
@@ -247,6 +356,14 @@ export component Settings inherits Rectangle {
                     accepted => { root.add-repo(); }
                 }
                 Button { text: "Add"; enabled: root.new-repo != ""; clicked => { root.add-repo(); } }
+            }
+            if root.can-place: Rectangle { height: 8px; }
+            if root.can-place: Heading { text: "Where its deliveries run from now on"; }
+            if root.can-place: PlacePicker {
+                sandbox: root.sandbox;
+                found: root.place;
+                chosen(sandbox) => { root.choose-place(sandbox); }
+                again => { root.look-for-place(true); }
             }
         }
     }

@@ -1,7 +1,7 @@
-import { Look, Button, PanelButton, Field } from "look.slint";
+import { Look, Button, Cube, PanelButton, Field } from "look.slint";
 import { Conversation, RowView, RowKind, Tone, Cell, TableRow, Line, Piece, Went } from "conversation.slint";
 import { NeedCard, NeedsPage, NeedView, Question, Choice } from "needs.slint";
-import { NewOrchestrator, Settings, Setup } from "setup.slint";
+import { NewOrchestrator, Settings, Setup, PlaceLine, PlaceView } from "setup.slint";
 import { MemoryPage, FreshCard, NoteGroup, NoteView, EarlierView, HitView } from "memory.slint";
 import { SettingsPage, SettingsView, Amount, Paragraph } from "settings.slint";
 import { PlanPanel, PlanRow, RailPart } from "plan.slint";
@@ -10,7 +10,7 @@ import { CommandMenu, Hit } from "menu.slint";
 import { Pictures, Pasting } from "pictures.slint";
 import { InterruptDialog } from "interrupt.slint";
 import { SessionList, SessionRow, Light, Lights, PullView, RowHeight } from "list.slint";
-export { Look, Pasting, RowView, RowKind, Tone, Cell, TableRow, Line, Piece, SessionRow, Light, PullView, NeedView, Question, Choice, Setup, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView, HitView }
+export { Look, Pasting, RowView, RowKind, Tone, Cell, TableRow, Line, Piece, SessionRow, Light, PullView, NeedView, Question, Choice, Setup, PlaceLine, PlaceView, Hit, PlanRow, RailPart, StepView, StepLight, SettingsView, Amount, Paragraph, NoteGroup, NoteView, EarlierView, HitView }
 export { RowHeight }
 export { Slots } from "modules.slint";
 
@@ -46,6 +46,12 @@ export component App inherits Window {
     in-out property <string> new-task;
     in-out property <Setup> new-own;
     in-out property <Setup> new-for-sessions;
+    // Where the deliveries of the new one run, and what is known of the sandbox there.
+    in property <bool> new-can-place;
+    in property <bool> new-sandbox;
+    in property <PlaceView> new-place;
+    callback choose-new-place(sandbox: bool);
+    callback look-for-new-place(again: bool);
     in property <[string]> recent-folders;
     in property <bool> can-browse;
     in property <bool> starting;
@@ -128,6 +134,15 @@ export component App inherits Window {
     in property <Setup> for-sessions;
     in property <[string]> repos;
     in-out property <string> new-repo;
+    // The sandbox that the session runs in, by name. Empty on this computer.
+    in property <string> in-sandbox;
+    // The same for an orchestrator's deliveries as for a new one's above.
+    in property <bool> can-place;
+    in property <bool> sandbox;
+    in property <PlaceView> place;
+    callback choose-place(sandbox: bool);
+    callback look-for-place(again: bool);
+    changed settings-open => { if (root.settings-open) { root.look-for-place(false); } }
     callback configure(own: Setup, for-sessions: Setup);
     callback add-repo();
     callback remove-repo(int);
@@ -207,6 +222,7 @@ export component App inherits Window {
     in property <[PlanRow]> plan-others;
     in property <string> plan-others-are;
     callback start-early(item: string);
+    callback place-item(item: string, sandbox: bool);
     in property <NeedView> go;
 
     // The message box.
@@ -313,6 +329,11 @@ export component App inherits Window {
                     task <=> root.new-task;
                     own <=> root.new-own;
                     for-sessions <=> root.new-for-sessions;
+                    can-place: root.new-can-place;
+                    sandbox: root.new-sandbox;
+                    place: root.new-place;
+                    choose-place(sandbox) => { root.choose-new-place(sandbox); }
+                    look-for-place(again) => { root.look-for-new-place(again); }
                     recent: root.recent-folders;
                     can-browse: root.can-browse;
                     can-cancel: root.sessions.length > 0;
@@ -398,6 +419,12 @@ export component App inherits Window {
                                         accessible-action-default => { root.show-parent(); }
                                         TouchArea { mouse-cursor: pointer; clicked => { root.show-parent(); } }
                                     }
+                                    if root.in-sandbox != "": HorizontalLayout {
+                                        spacing: 5.5px;
+                                        horizontal-stretch: 0;
+                                        VerticalLayout { alignment: center; Cube { } }
+                                        Text { text: "In the sandbox " + root.in-sandbox; color: Look.dim; font-size: Look.small; }
+                                    }
                                     Text { text: root.about; color: Look.dim; font-size: Look.small; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
                                 }
                             }
@@ -443,6 +470,12 @@ export component App inherits Window {
                         to-terminal => { root.to-terminal(); }
                         own: root.own;
                         for-sessions: root.for-sessions;
+                        in-sandbox: root.in-sandbox != "";
+                        can-place: root.can-place;
+                        sandbox: root.sandbox;
+                        place: root.place;
+                        choose-place(sandbox) => { root.choose-place(sandbox); }
+                        look-for-place(again) => { root.look-for-place(again); }
                         repos: root.repos;
                         new-repo <=> root.new-repo;
                         can-browse: root.can-browse;
@@ -658,6 +691,7 @@ export component App inherits Window {
                             go: root.go;
                             open(id) => { root.choose(id); input.focus(); }
                             early(item) => { root.start-early(item); }
+                            place(item, sandbox) => { root.place-item(item, sandbox); }
                             link(url) => { root.link(url); }
                             submit(id) => { root.submit(id); }
                             write(id, q, text) => { root.write(id, q, text); }

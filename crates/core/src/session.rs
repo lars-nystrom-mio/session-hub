@@ -6,12 +6,14 @@ use crate::notes::Note;
 use crate::plan::Plan;
 use crate::pull::{Pull, PullState};
 use crate::question::Question;
+use crate::sandbox::Where;
 use crate::settings::{Settings, Told};
 use crate::slack::Going;
 use crate::steps::Step;
 use crate::used::Used;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +133,13 @@ pub struct Session {
     /// For the sessions that an orchestrator starts: what they get, and the freest mode it may give them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_sessions: Option<Setup>,
+    /// Where the deliveries of an orchestrator run.
+    #[serde(default, skip_serializing_if = "Where::is_this_pc")]
+    pub deliveries_in: Where,
+    /// Where the person has said that single items run instead, by their keys. It isn't in the plan, which the
+    /// orchestrator writes anew each time and may leave an item out of for a while.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub items_in: BTreeMap<String, Where>,
     /// Not known before the first turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual: Option<Actual>,
@@ -182,6 +191,21 @@ impl Session {
     /// The orchestrator has gone through its notes, and the person can start afresh.
     pub fn can_start_afresh(&self) -> bool {
         self.fresh && matches!(self.state, State::Idle | State::Stopped)
+    }
+
+    /// Where an orchestrator's delivery for this item runs, or one for no item.
+    pub fn delivers_in(&self, item: Option<&str>) -> Where {
+        let own = item.and_then(|key| self.items_in.get(key));
+        own.copied().unwrap_or(self.deliveries_in)
+    }
+
+    /// Choose where an orchestrator's deliveries run, or the one for this item.
+    pub fn deliver_in(&mut self, item: Option<&str>, to: Where) {
+        match item {
+            None => self.deliveries_in = to,
+            Some(key) if to == self.deliveries_in => drop(self.items_in.remove(key)),
+            Some(key) => drop(self.items_in.insert(key.into(), to)),
+        }
     }
 }
 
@@ -323,6 +347,8 @@ pub enum Update {
     Settings { settings: Settings, told: Vec<Told> },
     /// How it goes with messages to Slack.
     Slack { going: Going },
+    /// Docker Sandboxes is on the PC, so deliveries can run in one. Not told when it isn't.
+    Sandboxes,
     /// What can be written after a `/`. Not told before the session has had a process.
     Commands { id: String, all: Vec<Command> },
     /// The hub was asked to end. Windows close too, or they would start another.

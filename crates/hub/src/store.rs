@@ -7,7 +7,7 @@ use crate::worktree::Worktree;
 use hub_core::commands::Command;
 use hub_core::conversation::{Item, Kind, is_claude_codes};
 use hub_core::figures::{Figures, Since};
-use hub_core::session::{Place, Session};
+use hub_core::session::Session;
 use hub_core::settings::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -92,8 +92,10 @@ pub const VERSION: u32 = 1;
 /// start the session on this PC.
 pub const IN_A_SANDBOX: u32 = 2;
 
-pub fn version_for(place: &Place) -> u32 {
-    match place.is_sandbox() {
+/// The same goes for an orchestrator whose deliveries are to run in one, or some of them.
+pub fn version_for(s: &Session) -> u32 {
+    let chosen = std::iter::once(&s.deliveries_in).chain(s.items_in.values());
+    match s.runs_in.is_sandbox() || chosen.into_iter().any(|w| !w.is_this_pc()) {
         true => IN_A_SANDBOX,
         false => VERSION,
     }
@@ -383,7 +385,7 @@ pub fn read_from(bytes: &[u8], id: &str) -> Result<Record, String> {
         _ => return Err("it has no version that this hub knows".into()),
     }
     let record: Record = serde_json::from_value(v).map_err(|_| "a field is missing or wrong")?;
-    if record.version != version_for(&record.session.runs_in) {
+    if record.version != version_for(&record.session) {
         return Err("its version doesn't go with where it runs".into());
     }
     // The id also names the folder, and goes on Claude Code's command line.
@@ -418,7 +420,8 @@ fn read_end(path: &Path, length: u64) -> io::Result<(Vec<Item>, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_core::session::{Mode, Role, Setup, State};
+    use hub_core::sandbox::Where;
+    use hub_core::session::{Mode, Place, Role, Setup, State};
     use uuid::Uuid;
 
     fn store() -> Store {
@@ -442,6 +445,8 @@ mod tests {
                     mode: Mode::Auto,
                 },
                 for_sessions: None,
+                deliveries_in: Default::default(),
+                items_in: Default::default(),
                 actual: None,
                 state: State::Working,
                 under_way: false,
@@ -620,6 +625,25 @@ mod tests {
         let mut here = whole;
         here.as_object_mut().unwrap().remove("runs_in");
         assert!(read(&here).is_err());
+    }
+
+    #[test]
+    fn a_choice_of_a_sandbox_has_that_version_too() {
+        let mut one = record(1);
+        for (item, to, version) in [
+            (Some("shop#1"), Where::Sandbox, IN_A_SANDBOX),
+            (Some("shop#1"), Where::ThisPc, VERSION),
+            (None, Where::Sandbox, IN_A_SANDBOX),
+            (Some("shop#2"), Where::ThisPc, IN_A_SANDBOX),
+            (None, Where::ThisPc, VERSION),
+        ] {
+            one.session.deliver_in(item, to);
+            assert_eq!(one.session.delivers_in(item), to);
+            one.version = version_for(&one.session);
+            assert_eq!(one.version, version, "{item:?} {to:?}");
+            let bytes = serde_json::to_vec(&one).unwrap();
+            assert_eq!(read_from(&bytes, &one.session.id).as_ref(), Ok(&one));
+        }
     }
 
     #[test]

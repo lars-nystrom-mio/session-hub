@@ -1,7 +1,7 @@
 // What an orchestrator remembers from one conversation to the next, and its earlier conversations. Rust makes what is
 // shown (memory.rs).
 import { ScrollView } from "std-widgets.slint";
-import { Look, Button, Field } from "look.slint";
+import { Look, Act, Button, Field } from "look.slint";
 import { Heading, Label } from "setup.slint";
 
 export struct NoteView { n: int, text: string, when: string }
@@ -9,15 +9,6 @@ export struct NoteGroup { title: string, about: string, notes: [NoteView] }
 export struct EarlierView { n: int, when: string }
 // Something that a search found: in which conversation, and where in it.
 export struct HitView { n: int, item: int, when: string, who: string, text: string }
-
-component Act inherits Text {
-    callback clicked();
-    color: touch.has-hover ? Look.text : Look.accent;
-    font-size: Look.small;
-    accessible-role: button;
-    accessible-action-default => { root.clicked(); }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-}
 
 // Asks whether to start afresh, once the orchestrator has gone through its notes.
 export component FreshCard inherits Rectangle {

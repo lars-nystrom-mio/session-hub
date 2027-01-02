@@ -211,6 +211,8 @@ mod tests {
                     mode: Mode::Manual,
                 },
                 for_sessions: None,
+                deliveries_in: Default::default(),
+                items_in: Default::default(),
                 actual: None,
                 state: State::Idle,
                 under_way: false,

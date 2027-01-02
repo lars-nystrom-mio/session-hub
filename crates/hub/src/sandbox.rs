@@ -10,6 +10,7 @@ use crate::place::{in_sandbox, is_inside, within};
 use crate::process::{Ids, Inside, LONGEST, read_tail};
 use base64::prelude::*;
 use hub_core::claude::ids_given;
+use hub_core::sandbox::{Fits, Found};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -269,11 +270,8 @@ impl Sandbox {
 
     /// What sbx says of it, or `None` when there is no such sandbox. Starts nothing.
     fn listed(&self) -> Result<Option<Value>, Trouble> {
-        let mut c = Command::new(&self.sbx);
-        c.args(["ls", "--json"]);
-        without_key(&mut c);
-        let all = output_of(c, "sbx ls", TIME_TO_LIST).map_err(|e| trouble(Why::NotRun, e))?;
-        listed_in(&all, &self.name).map_err(|e| trouble(Why::NotRun, e))
+        let all = list(&self.sbx).map_err(|e| trouble(Why::NotRun, e))?;
+        Ok(all.into_iter().find(|s| s["name"] == *self.name))
     }
 
     /// Run a script there, for this conversation.
@@ -293,6 +291,50 @@ impl Sandbox {
         hide_console(&mut c);
         c
     }
+}
+
+/// The sandbox that deliveries in each of these folders can run in, as sbx on this PC says. Starts none. Takes time.
+pub fn that_fit(sbx: &Path, folders: Vec<PathBuf>) -> Vec<Found> {
+    let all = list(sbx);
+    let one = |folder: PathBuf| Found {
+        fits: all.as_ref().map_or(Fits::Unknown, |a| fits(a, &folder)),
+        folder,
+    };
+    folders.into_iter().map(one).collect()
+}
+
+fn fits(all: &[Value], folder: &Path) -> Fits {
+    let named = |has: &dyn Fn(&Value) -> bool| -> Vec<String> {
+        let all = all.iter().filter(|s| has(&s["mounts"]));
+        let names = all.filter_map(|s| s["name"].as_str());
+        let names = names.filter(|n| Sandbox::is_name(n));
+        names.map(Into::into).collect()
+    };
+    let mut clones = named(&|mounts| clone_in(mounts, folder).is_some());
+    match clones.len() {
+        1 => return Fits::One(clones.remove(0)),
+        0 => {}
+        _ => return Fits::Several(clones),
+    }
+    // One that can write in the folder itself.
+    let writes = |mount: &Value| {
+        let (here, _, only_read) = mount_in(mount)?;
+        (!only_read && is_inside(folder, &here)).then_some(())
+    };
+    let works_there = |mounts: &Value| {
+        let mut mounts = mounts.as_array().into_iter().flatten();
+        mounts.any(|m| writes(m).is_some())
+    };
+    let first = named(&works_there).into_iter().next();
+    first.map_or(Fits::Nothing, Fits::NoClone)
+}
+
+/// Every sandbox, as sbx on this PC says. Starts none. Takes time.
+fn list(sbx: &Path) -> Result<Vec<Value>, String> {
+    let mut c = Command::new(sbx);
+    c.args(["ls", "--json"]);
+    without_key(&mut c);
+    list_in(&output_of(c, "sbx ls", TIME_TO_LIST)?)
 }
 
 /// Its exit code, or `None` when it had to be killed.
@@ -320,22 +362,23 @@ fn turn_in(name: &str) -> Arc<Mutex<()>> {
     all.entry(name.into()).or_default().clone()
 }
 
-/// From what sbx says is mounted in a sandbox: `<folder on this PC>:<folder in the sandbox>`, and `:ro` when it can only
-/// be read there. `None` unless it is certain that the folder is in a repository that the sandbox has a clone of, and
-/// that nothing there can write in the person's checkout.
+/// What sbx says of a mount: `<folder on this PC>:<folder in the sandbox>`, and `:ro` when it can only be read there.
+fn mount_in(m: &Value) -> Option<(PathBuf, String, bool)> {
+    let m = m.as_str()?;
+    let (m, only_read) = m.strip_suffix(":ro").map_or((m, false), |m| (m, true));
+    let (here, there) = m.rsplit_once(":/")?;
+    // Something after it that isn't known would hide what it is.
+    if there.contains(':') {
+        return None;
+    }
+    let there = format!("/{}", there.trim_end_matches('/'));
+    Some((PathBuf::from(here), there, only_read))
+}
+
+/// From what sbx says is mounted in a sandbox. `None` unless it is certain that the folder is in a repository that the
+/// sandbox has a clone of, and that nothing there can write in the person's checkout.
 fn clone_in(mounts: &Value, folder: &Path) -> Option<Cloned> {
-    let read = |m: &Value| {
-        let m = m.as_str()?;
-        let (m, only_read) = m.strip_suffix(":ro").map_or((m, false), |m| (m, true));
-        let (here, there) = m.rsplit_once(":/")?;
-        // Something after it that isn't known would hide what it is.
-        if there.contains(':') {
-            return None;
-        }
-        let there = format!("/{}", there.trim_end_matches('/'));
-        Some((PathBuf::from(here), there, only_read))
-    };
-    let all: Option<Vec<_>> = mounts.as_array()?.iter().map(read).collect();
+    let all: Option<Vec<_>> = mounts.as_array()?.iter().map(mount_in).collect();
     let all = all?;
     let mut sources = all.iter().filter(|(_, there, _)| there == SOURCE);
     let (repo, _, only_read) = sources.next()?;
@@ -430,14 +473,13 @@ fn take_answer(mut from: impl BufRead, to: &Path) -> Result<Option<Settled>, Why
 }
 
 /// From what `sbx ls --json` writes: a list, or an object with one in it.
-fn listed_in(all: &str, name: &str) -> Result<Option<Value>, String> {
+fn list_in(all: &str) -> Result<Vec<Value>, String> {
     let all: Value = serde_json::from_str(all).map_err(|_| "sbx ls gave no JSON")?;
     let list = match &all {
         Value::Object(o) => o.values().find_map(Value::as_array),
         v => v.as_array(),
     };
-    let list = list.ok_or("sbx ls gave no list")?;
-    Ok(list.iter().find(|s| s["name"] == name).cloned())
+    Ok(list.ok_or("sbx ls gave no list")?.clone())
 }
 
 #[cfg(test)]
@@ -475,15 +517,42 @@ mod tests {
     }
 
     #[test]
-    fn a_sandbox_is_found_by_its_whole_name() {
+    fn the_list_may_be_in_an_object() {
         let list = r#"[{"name":"one-two","status":"running"},{"name":"one","status":"stopped"}]"#;
         for all in [list, &format!("{{\"sandboxes\":{list}}}")] {
-            let one = listed_in(all, "one").unwrap().unwrap();
-            assert_eq!(one["status"], "stopped");
-            assert_eq!(listed_in(all, "two"), Ok(None));
+            assert_eq!(list_in(all).unwrap()[1]["status"], "stopped");
         }
-        assert!(listed_in("No sandboxes", "one").is_err());
-        assert!(listed_in("{}", "one").is_err());
+        assert!(list_in("No sandboxes").is_err());
+        assert!(list_in("{}").is_err());
+    }
+
+    #[test]
+    fn the_sandbox_that_fits_a_repository() {
+        let all = std::env::temp_dir().join(format!("fits-{}", Uuid::new_v4()));
+        let (repo, other) = (all.join("repo"), all.join("other"));
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        let sandbox = |name: &str, here: &Path, there: &str| serde_json::json!({"name":name,"mounts":[format!("{}:{there}", here.display())]});
+        let clone = |name: &str, of: &Path| sandbox(name, of, "/run/sandbox/source:ro");
+        let works = sandbox("works", &repo, "/c/repo");
+        let reads = sandbox("reads", &repo, "/c/repo:ro");
+        let odd = clone("-u", &repo);
+        for (there, fit) in [
+            (vec![], Fits::Nothing),
+            (vec![clone("o", &other), reads, odd], Fits::Nothing),
+            (vec![works.clone()], Fits::NoClone("works".into())),
+            (
+                vec![works.clone(), clone("a", &repo)],
+                Fits::One("a".into()),
+            ),
+            (
+                vec![clone("a", &repo), works, clone("b", &repo)],
+                Fits::Several(vec!["a".into(), "b".into()]),
+            ),
+        ] {
+            assert_eq!(fits(&there, &repo), fit);
+        }
+        std::fs::remove_dir_all(all).unwrap();
     }
 
     #[test]

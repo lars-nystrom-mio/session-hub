@@ -110,6 +110,7 @@ fn session_in(folder: &Folder) -> NewSession {
             mode: Mode::Manual,
         },
         for_sessions: None,
+        deliveries_in: Default::default(),
         brief: String::new(),
     }
 }
@@ -171,6 +172,7 @@ impl<'a> Window<'a> {
             | Update::Account { .. }
             | Update::Settings { .. }
             | Update::Slack { .. }
+            | Update::Sandboxes
             | Update::Ending => false,
             Update::Conversation { id, .. }
             | Update::Items { id, .. }
@@ -218,6 +220,7 @@ impl<'a> Window<'a> {
                 | Update::Removed { .. }
                 | Update::Archived { .. }
                 | Update::Slack { .. }
+                | Update::Sandboxes
                 | Update::Ending => {}
             }
         }
@@ -2854,6 +2857,7 @@ fn four_orchestrators_share_one_limit_without_mixing() {
             | Update::Archived { .. }
             | Update::Settings { .. }
             | Update::Slack { .. }
+            | Update::Sandboxes
             | Update::Ending => {}
         }
     }

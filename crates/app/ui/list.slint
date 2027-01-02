@@ -1,6 +1,6 @@
 // The orchestrators on the left, each with its sessions under it.
 import { ListView } from "std-widgets.slint";
-import { Look, Button, Chevron, Field } from "look.slint";
+import { Look, Button, Chevron, Cube, Field } from "look.slint";
 import { Slots } from "modules.slint";
 import { Mark, Side } from "@modules/slots.slint";
 // The same file, or an empty one when it has none. build.rs chooses, and checks that they take no input.
@@ -29,6 +29,8 @@ export struct SessionRow {
     busy: bool,
     can-fold: bool,
     folded: bool,
+    // It runs in a sandbox.
+    sandbox: bool,
 }
 
 export global Lights {
@@ -95,7 +97,7 @@ component Row inherits Rectangle {
     property <bool> has-menu: !s.child && !s.heading && !s.busy && !root.renaming;
     height: root.renaming && !s.child ? 11px + edit.preferred-height : RowHeight.of(s);
     accessible-role: button;
-    accessible-label: s.name + ", " + s.about;
+    accessible-label: s.name + ", " + s.about + (s.sandbox ? ", in a sandbox" : "");
     accessible-action-default => { if (s.heading) { root.fold(); } else if (!s.archived) { root.choose(); } }
 
     if !s.child && s.can-fold: Rectangle {
@@ -159,7 +161,7 @@ component Row inherits Rectangle {
         }
         if !root.renaming: VerticalLayout {
             x: s.child ? 58px : 9px;
-            width: parent.width - self.x - (root.has-menu ? 37px : 9px);
+            width: parent.width - self.x - (root.has-menu ? 37px : s.sandbox ? 33px : 9px);
             alignment: center;
             spacing: 2px;
             Text {
@@ -177,6 +179,7 @@ component Row inherits Rectangle {
                 overflow: elide;
             }
         }
+        if s.sandbox: Cube { x: parent.width - self.width - 11px; y: 10px; }
         if root.has-menu: menu := ContextMenuArea {
             Menu {
                 if s.archived: MenuItem {

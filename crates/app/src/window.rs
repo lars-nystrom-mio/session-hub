@@ -10,10 +10,11 @@ use crate::pictures;
 use crate::plan::{self, PullRow, Row, Worker};
 use crate::rows::Conversation;
 use crate::samples;
+use crate::sandboxes;
 use crate::steps::{self, Shown};
 use crate::{
-    App, Light, NeedView, Pasting, SessionRow, SettingsView, Setup as SetupView, Slots, clock,
-    link, needs, settings, words,
+    App, Light, NeedView, Pasting, PlaceView, SessionRow, SettingsView, Setup as SetupView, Slots,
+    clock, link, needs, settings, words,
 };
 use hub::client::Event;
 use hub::terminal::InTerminal;
@@ -23,8 +24,11 @@ use hub_core::conversation::{Item, Kind};
 use hub_core::figures::today;
 use hub_core::notes::Note;
 use hub_core::pull::Pull;
+use hub_core::sandbox::{Fits, Found as SandboxFound, Where};
 use hub_core::search::Found;
-use hub_core::session::{Archived, Mode, Need, Role, Session, Setup, State, Update, is_finished};
+use hub_core::session::{
+    Archived, Mode, Need, Place, Role, Session, Setup, State, Update, is_finished,
+};
 use hub_core::settings::{ForNew, Settings, Told};
 use hub_core::slack::{Going, How, Keys, NEW_APP};
 use hub_core::steps::{now, progress};
@@ -111,6 +115,10 @@ pub struct Window {
     plan: (Vec<Row>, Vec<Row>),
     /// How much of a session's list of steps is shown, where the person has chosen.
     steps: HashMap<String, Shown>,
+    /// Docker Sandboxes is on the PC.
+    has_sbx: bool,
+    /// The sandbox of each folder that was asked about. `None` while it is being looked for.
+    sandboxes: HashMap<PathBuf, Option<Fits>>,
     /// An earlier conversation of the session that is shown, in place of the current one.
     earlier: Option<Rc<Conversation>>,
     kept: Kept,
@@ -187,6 +195,8 @@ impl Window {
             to_open: None,
             plan: Default::default(),
             steps: HashMap::new(),
+            has_sbx: false,
+            sandboxes: HashMap::new(),
             earlier: None,
             kept,
             file,
@@ -207,6 +217,27 @@ impl Window {
                 let item = item.into();
                 w.request(Request::Early { session, item }, Window::done);
             })
+        });
+        app.on_place_item(|item, sandbox| with(|w| w.place(Some(item.into()), sandbox)));
+        app.on_choose_place(|sandbox| with(|w| w.place(None, sandbox)));
+        app.on_look_for_place(|again| {
+            with(|w| {
+                let repos = w.repos_in_sandbox();
+                w.look_for(repos, again);
+            });
+        });
+        app.on_choose_new_place(|sandbox| {
+            with(|w| {
+                w.app.unwrap().set_new_sandbox(sandbox);
+                let repo = w.new_repo();
+                w.look_for(repo, false);
+            });
+        });
+        app.on_look_for_new_place(|again| {
+            with(|w| {
+                let repo = w.new_repo();
+                w.look_for(repo, again);
+            });
         });
         app.on_go_to(|name| {
             with(|w| {
@@ -399,6 +430,9 @@ impl Window {
                 // What is shown stays until the hub has sent it again.
                 self.entries.clear();
                 self.archived.clear();
+                // It tells if it has any.
+                self.has_sbx = false;
+                self.sandboxes.clear();
                 self.untold.connected();
                 self.show_list();
                 // It takes the hub no time to send them all, and an older one doesn't say when it has.
@@ -515,6 +549,11 @@ impl Window {
             Update::Slack { going } => {
                 self.slack = going;
                 self.show_settings();
+            }
+            Update::Sandboxes => {
+                self.has_sbx = true;
+                self.show_places();
+                self.show_plan();
             }
             Update::Commands { id, all } => {
                 self.menu.learn(id, all);
@@ -680,8 +719,8 @@ impl Window {
         let app = self.app.unwrap();
         self.fold("Framework upgrade");
         self.choose(match state {
-            "plan-waits" => "Checkout bug batch",
-            "session" | "interrupt" => "97",
+            "plan-waits" | "sandbox" => "Checkout bug batch",
+            "session" | "interrupt" | "sandbox-session" => "97",
             "names" => "Framework upgrade",
             _ => "Remote runs cleanup",
         });
@@ -723,6 +762,29 @@ impl Window {
                 self.show_session();
                 app.set_memory_open(state == "memory");
             }
+            "sandbox" | "sandbox-item" | "sandbox-session" => {
+                let there = match state {
+                    "sandbox" => "Checkout bug batch",
+                    "sandbox-item" => "99",
+                    _ => "97",
+                };
+                let at = self.find(there).unwrap();
+                let s = &mut self.entries[at].session;
+                match state {
+                    "sandbox" => {
+                        s.repos.push("C:\\Workspace\\stock".into());
+                        s.deliver_in(None, Where::Sandbox);
+                    }
+                    _ => s.runs_in = Place::Sandbox("session-board".into()),
+                }
+                let at = self.find("Remote runs cleanup").unwrap();
+                let s = &mut self.entries[at].session;
+                s.deliver_in(Some("session-board#101"), Where::Sandbox);
+                self.update(Update::Sandboxes);
+                self.show_list();
+                app.set_settings_open(state != "sandbox-item");
+                self.show_session();
+            }
             "interrupt" => self.ask_to_interrupt(),
             // The last one first, since opening moves what is below.
             "fold-open" => {
@@ -751,6 +813,10 @@ impl Window {
         app.set_can_open(matches!(s.state, State::Idle | State::Stopped));
         app.set_pull(PullRow::of(s.pull.as_ref()).view());
         app.set_runs_with(runs_with(s).into());
+        app.set_in_sandbox(match &s.runs_in {
+            Place::Sandbox(name) => name.as_str().into(),
+            _ => "".into(),
+        });
         app.set_orchestrator(s.role == Role::Orchestrator);
         app.set_own(setup_view(&s.setup));
         app.set_for_sessions(setup_view(s.for_sessions.as_ref().unwrap_or(&s.setup)));
@@ -765,6 +831,103 @@ impl Window {
         self.show_steps();
         self.show_need();
         self.show_plan();
+        self.show_places();
+        // A repository may be new, or another orchestrator is shown with its panel.
+        if app.get_settings_open() {
+            let mut repos = self.repos_in_sandbox();
+            repos.retain(|r| !self.sandboxes.contains_key(r));
+            self.look_for(repos, false);
+        }
+    }
+
+    /// Where deliveries run, in the panel of the orchestrator that is shown and in the form for a new one.
+    fn show_places(&self) {
+        let app = self.app.unwrap();
+        let fits = |folder: &Path| self.sandboxes.get(folder).cloned().flatten();
+        let view = |repos: &[PathBuf]| sandboxes::view(repos, fits, self.has_sbx);
+        app.set_new_can_place(self.has_sbx);
+        app.set_new_place(match self.new_repo() {
+            repo if repo.is_empty() => PlaceView::default(),
+            repo => view(&repo),
+        });
+        if let Some(at) = self.find(&self.selected) {
+            let s = &self.entries[at].session;
+            let sandbox = !s.deliveries_in.is_this_pc();
+            app.set_can_place(self.has_sbx || sandbox);
+            app.set_sandbox(sandbox);
+            app.set_place(match sandbox {
+                true => view(&all_repos(s)),
+                false => PlaceView::default(),
+            });
+        }
+    }
+
+    /// Where the person wants a new orchestrator's deliveries to have their sandbox.
+    fn new_repo(&self) -> Vec<PathBuf> {
+        let app = self.app.unwrap();
+        let folder = folder_in(&app.get_new_folder());
+        let wanted = app.get_new_sandbox() && folder.is_absolute();
+        wanted.then_some(folder).into_iter().collect()
+    }
+
+    /// Those of the orchestrator that is shown, when its deliveries run in their sandboxes.
+    fn repos_in_sandbox(&self) -> Vec<PathBuf> {
+        let at = self.find(&self.selected);
+        let shown = at.map(|at| &self.entries[at].session);
+        let shown = shown.filter(|s| !s.deliveries_in.is_this_pc());
+        shown.map(all_repos).unwrap_or_default()
+    }
+
+    /// Ask the hub for the sandboxes of these. What was found last is shown meanwhile, unless they look `again`.
+    fn look_for(&mut self, mut folders: Vec<PathBuf>, again: bool) {
+        // An answer for these is on its way.
+        folders.retain(|f| self.sandboxes.get(f) != Some(&None));
+        if self.has_sbx && !folders.is_empty() {
+            for f in &folders {
+                let found = self.sandboxes.entry(f.clone()).or_default();
+                if again {
+                    *found = None;
+                }
+            }
+            let request = Request::Sandboxes {
+                folders: folders.clone(),
+            };
+            self.request(request, move |w, outcome| {
+                let found = outcome.ok().flatten();
+                let found = found.and_then(|f| serde_json::from_str(&f).ok());
+                let found: Vec<SandboxFound> = found.unwrap_or_default();
+                for folder in folders {
+                    let fits = found.iter().find(|f| f.folder == folder);
+                    let fits = fits.map_or(Fits::Unknown, |f| f.fits.clone());
+                    w.sandboxes.insert(folder, Some(fits));
+                }
+                w.show_places();
+            });
+        }
+        self.show_places();
+    }
+
+    /// The person chooses where the deliveries run, or the one for this item.
+    fn place(&mut self, item: Option<String>, sandbox: bool) {
+        let session = self.selected.clone();
+        let for_all = item.is_none();
+        let place = match sandbox {
+            true => Where::Sandbox,
+            false => Where::ThisPc,
+        };
+        let request = Request::Place {
+            session,
+            item,
+            place,
+        };
+        self.request(request, move |w, outcome| {
+            let went_well = outcome.is_ok();
+            w.done(outcome);
+            if went_well && for_all {
+                let repos = w.repos_in_sandbox();
+                w.look_for(repos, false);
+            }
+        });
     }
 
     fn write_note(&self, n: i32, about: &str, text: &str) {
@@ -1024,7 +1187,7 @@ impl Window {
 
     fn start(&mut self) {
         let app = self.app.unwrap();
-        let folder = PathBuf::from(app.get_new_folder().trim().trim_matches('"'));
+        let folder = folder_in(&app.get_new_folder());
         if !folder.is_absolute() {
             app.set_new_problem("Give the folder's full path.".into());
             return;
@@ -1041,6 +1204,10 @@ impl Window {
             folder,
             setup: setup(&app.get_new_own()),
             for_sessions: Some(setup(&app.get_new_for_sessions())),
+            deliveries_in: match self.has_sbx && app.get_new_sandbox() {
+                true => Where::Sandbox,
+                false => Where::ThisPc,
+            },
             brief: String::new(),
         };
         app.set_new_problem("".into());
@@ -1058,6 +1225,7 @@ impl Window {
             app.set_new_name("".into());
             app.set_new_task("".into());
             app.set_new_own(SetupView::default());
+            app.set_new_sandbox(false);
             // The hub tells of a new session before it answers.
             w.choose(&id);
             if let Some(pasted) = w.kept.pictures.remove(NEW) {
@@ -1087,7 +1255,7 @@ impl Window {
 
     fn add_repo(&mut self) {
         let app = self.app.unwrap();
-        let folder = PathBuf::from(app.get_new_repo().trim().trim_matches('"'));
+        let folder = folder_in(&app.get_new_repo());
         let Some(at) = self.find(&self.selected) else {
             return;
         };
@@ -1192,6 +1360,7 @@ impl Window {
             light: light(e),
             about: result_in_words(e),
             pull: PullRow::of(e.session.pull.as_ref()),
+            sandbox: e.session.runs_in.is_sandbox(),
         };
         let works_on = |key: &str| {
             // The newest, if there have been several.
@@ -1204,7 +1373,14 @@ impl Window {
             is_finished(all, key)
         };
         let of_plan = session.plan.as_ref();
-        let items = of_plan.map_or(vec![], |p| plan::rows(p, works_on, finished));
+        let mut items = of_plan.map_or(vec![], |p| plan::rows(p, works_on, finished));
+        let over = of_plan.is_some_and(|p| p.over);
+        for r in &mut items {
+            if r.session.is_empty() && !r.skipped && !over {
+                r.sandbox = !session.delivers_in(Some(&r.key)).is_this_pc();
+                r.places = self.has_sbx || r.sandbox;
+            }
+        }
         let in_plan = |e: &&Entry| {
             let item = e.session.item.as_deref();
             item.is_some_and(|i| of_plan.is_some_and(|p| p.item(i).is_some()))
@@ -1218,6 +1394,7 @@ impl Window {
             light: light(e),
             session: e.session.id.clone(),
             pull: PullRow::of(e.session.pull.as_ref()),
+            sandbox: e.session.runs_in.is_sandbox(),
             ..Row::default()
         });
         let new = (items, others.collect());
@@ -1863,6 +2040,17 @@ fn browse(adding: bool) {
     let _ = adding;
 }
 
+/// The last part of a path, also of a made-up one from Windows.
+pub fn name_of(folder: &Path) -> String {
+    let path = folder.to_string_lossy();
+    path.rsplit(['/', '\\']).next().unwrap_or("").into()
+}
+
+/// As the person wrote or pasted it.
+fn folder_in(text: &str) -> PathBuf {
+    text.trim().trim_matches('"').into()
+}
+
 fn path_text(path: &Path) -> SharedString {
     path.to_string_lossy().as_ref().into()
 }
@@ -2172,6 +2360,7 @@ fn row(e: &Entry) -> SessionRow {
         name: e.session.name.as_str().into(),
         about: state_in_words(e).into(),
         light: light(e),
+        sandbox: e.session.runs_in.is_sandbox(),
         ..Default::default()
     }
 }
@@ -2355,12 +2544,12 @@ fn state_in_words(e: &Entry) -> String {
 
 /// What stands under a session's name: the repositories, or what kind of session it is.
 fn about(s: &Session) -> String {
-    let name = |f: &PathBuf| {
-        let path = f.to_string_lossy().into_owned();
-        path.rsplit(['/', '\\']).next().unwrap_or("").to_string()
-    };
     match s.role {
-        Role::Orchestrator => all_repos(s).iter().map(name).collect::<Vec<_>>().join(", "),
+        Role::Orchestrator => all_repos(s)
+            .iter()
+            .map(|f| name_of(f))
+            .collect::<Vec<_>>()
+            .join(", "),
         Role::Delivery => "Delivery".into(),
         Role::Exploration => "Exploration".into(),
     }
