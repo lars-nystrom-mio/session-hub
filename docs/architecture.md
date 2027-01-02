@@ -103,8 +103,9 @@ A delivery's figures also say how it went as a whole (`delivery.rs` in core): ho
 
 - `merged` when it hears that the pull request is merged, which can be a while after it was. That is final.
 - `done` at `DONE` with no pull request, or with one that nothing is known of, as in a plan. It stands when the session is woken for something more. Only a pull request that is then open, closed or merged changes it.
-- `parked`, and `closed` for a pull request that was closed without being merged, until the session reports something else.
-- `stopped` when the person ends the session or puts its orchestrator away and nothing else has come of it, until someone writes to it. So one that is merged after its orchestrator was put away or archived counts as stopped, unless the orchestrator comes back and the hub hears of it.
+- `closed` when it hears that the pull request was closed without being merged, until there is another or this one is open or merged after all.
+- `parked` at `PARKED`, until the session reports something else. When it is parked again, the last time counts.
+- `stopped` when the person ends the session or puts its orchestrator away and nothing else has come of it, until someone writes to it. One that never got to start isn't counted, and one that is open in a terminal goes on until its orchestrator is archived. So one that is merged after its orchestrator was put away or archived counts as stopped, unless the orchestrator comes back and the hub hears of it.
 
 The waiting is that of the session's own questions, permission requests and review, as above, and a minute with two of them counts once. What still waits at the end is part of it. A question that goes by way of the orchestrator waits there, and isn't. The cost is all that the session has used, also after the end, since a turn's cost is known after the report in it. A delivery that was started before this was kept isn't counted: nobody knows how long it had waited.
 

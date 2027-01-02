@@ -1890,6 +1890,13 @@ impl Inner {
             }
         }
         self.note(at, "is being archived");
+        for one in 0..self.sessions.len() {
+            // Put away while it was open in a terminal, so nothing has ended it yet.
+            if mine(&self.sessions[one]) {
+                self.sessions[one].record.figures.stopped(now());
+                self.save(one);
+            }
+        }
         let all = std::mem::take(&mut self.sessions);
         let (mut packing, rest): (Vec<Run>, Vec<Run>) = all.into_iter().partition(mine);
         self.sessions = rest;
@@ -2181,7 +2188,10 @@ impl Inner {
             r.record.in_turn = false;
             r.record.unanswered.truncate(kept);
             r.record.running.end();
-            r.record.figures.stopped(now());
+            // In a terminal it goes on.
+            if r.record.session.state != State::Terminal {
+                r.record.figures.stopped(now());
+            }
             self.save(at);
         }
         let r = &mut self.sessions[at];
@@ -2388,6 +2398,9 @@ impl Inner {
                     |i: &&Item| i.kind == Kind::User && !is_for_the_terminal(&i.text, &r.commands);
                 let theirs = new.iter().filter(said).count() as u32;
                 r.record.figures.count(|c| c.direct += theirs);
+                if theirs > 0 {
+                    r.record.figures.goes_on();
+                }
             }
             self.let_go(at);
             self.add(at, vec![Item::new(Kind::Note, "", "In a terminal")]);

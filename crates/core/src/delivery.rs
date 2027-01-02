@@ -44,6 +44,9 @@ pub(crate) struct End {
     pub day: String,
     took: u64,
     waited: u64,
+    /// When the session made the report that it ended with, in seconds since 1970. 0 when it ended by something else.
+    #[serde(default)]
+    reported: u64,
 }
 
 impl Delivery {
@@ -68,11 +71,18 @@ impl Delivery {
         }
         let pull = s.pull.as_ref().and_then(|p| p.state);
         let was = self.end.as_ref().map(|e| e.how.as_str());
-        // It stands, also when the session is woken for something more. Only its pull request can say otherwise.
-        if was == Some(MERGED) || was == Some(DONE) && pull.is_none() {
+        let kind = s.reported.as_ref().map_or("", |r| r.kind.as_str());
+        // These stand, also when the session is woken for something more. Only a pull request can say otherwise, and
+        // at `DONE` the hub asks about the same one again.
+        let stands = match was {
+            Some(MERGED) => true,
+            Some(DONE) => pull.is_none(),
+            Some(CLOSED) => pull.is_none() && kind == "DONE",
+            _ => false,
+        };
+        if stands {
             return;
         }
-        let kind = s.reported.as_ref().map_or("", |r| r.kind.as_str());
         let how = match (pull, kind) {
             (Some(PullState::Merged), _) => MERGED,
             (Some(PullState::Closed), _) => CLOSED,
@@ -85,14 +95,21 @@ impl Delivery {
                 return;
             }
         };
-        if was != Some(how) {
-            self.ends(how, waiting, now);
+        let at = match how {
+            PARKED | DONE => s.reported.as_ref().map_or(0, |r| r.at),
+            _ => 0,
+        };
+        // It can be parked again after more work.
+        let again = how == PARKED && self.end.as_ref().is_some_and(|e| e.reported != at);
+        if was != Some(how) || again {
+            self.ends(how, at, waiting, now);
         }
     }
 
     pub(crate) fn stopped(&mut self, waiting: &[u64], now: u64) {
-        if self.end.is_none() {
-            self.ends(STOPPED, waiting, now);
+        // Without versions it was never started, and there is nothing to judge.
+        if self.end.is_none() && !self.ran.instructions.is_empty() {
+            self.ends(STOPPED, 0, waiting, now);
         }
     }
 
@@ -101,7 +118,7 @@ impl Delivery {
         self.end.take_if(|e| e.how == STOPPED);
     }
 
-    fn ends(&mut self, how: &str, waiting: &[u64], now: u64) {
+    fn ends(&mut self, how: &str, reported: u64, waiting: &[u64], now: u64) {
         let mut waits = self.waits.clone();
         for since in waiting {
             join(&mut waits, *since, now);
@@ -114,6 +131,7 @@ impl Delivery {
             day: today(),
             took: took / 1_000_000,
             waited: waited / 1_000_000,
+            reported,
         });
     }
 }
@@ -196,15 +214,26 @@ mod tests {
         serde_json::from_value(all).unwrap()
     }
 
+    fn started() -> Delivery {
+        let mut d = Delivery::new(0);
+        d.ran.instructions = "aa".into();
+        d
+    }
+
     /// How it ended and how long it took, after each of these in turn, a second apart.
     fn after(steps: &[(&str, &str)]) -> Option<(String, u64)> {
-        let mut d = Delivery::new(0);
+        let mut d = started();
         for (i, (kind, state)) in steps.iter().enumerate() {
             let now = (i as u64 + 1) * S;
             match *kind {
                 "stop" => d.stopped(&[], now),
                 "write" => d.goes_on(),
-                _ => d.follow(&session(kind, state), &[], now),
+                _ => {
+                    let mut s = session(kind, state);
+                    // The same word once more is another report.
+                    s.reported.iter_mut().for_each(|r| r.at = i as u64 + 1);
+                    d.follow(&s, &[], now)
+                }
             }
             // As when another hub takes over.
             d = serde_json::from_value(json!(d)).unwrap();
@@ -253,6 +282,8 @@ mod tests {
         assert_eq!(after(&[parked, ("STARTED", "")]), None);
         assert_eq!(after(&[parked, ("STARTED", ""), done]), ends("done", 3));
 
+        assert_eq!(after(&[parked, parked]), ends("parked", 2));
+
         let stop = [("STARTED", ""), ("stop", ""), ("STARTED", "")];
         assert_eq!(after(&stop), ends("stopped", 2));
         assert_eq!(after(&[("stop", ""), ("write", "")]), None);
@@ -264,11 +295,31 @@ mod tests {
         let closed = [("PR", "closed"), ("PR", "none"), ("PR", "merged")];
         assert_eq!(after(&closed[..2]), None);
         assert_eq!(after(&closed), ends("merged", 3));
+        // The same one, which the hub asks about again.
+        let same = [("PR", "closed"), ("DONE", "none"), ("DONE", "closed")];
+        assert_eq!(after(&same[..2]), ends("closed", 1));
+        assert_eq!(after(&same), ends("closed", 1));
+    }
+
+    #[test]
+    fn one_that_never_started_is_not_counted() {
+        let mut d = Delivery::new(0);
+        d.stopped(&[], S);
+        assert_eq!(d.end, None);
+    }
+
+    #[test]
+    fn a_report_that_is_saved_again_is_the_same() {
+        let mut d = started();
+        let parked = session("PARKED", "");
+        d.follow(&parked, &[], S);
+        d.follow(&parked, &[], 9 * S);
+        assert_eq!(d.end.unwrap().took, 1);
     }
 
     #[test]
     fn a_minute_is_waited_only_once() {
-        let mut d = Delivery::new(0);
+        let mut d = started();
         let nothing = session("", "");
         d.has_waited(S, 3 * S);
         d.follow(&nothing, &[], 3 * S);
