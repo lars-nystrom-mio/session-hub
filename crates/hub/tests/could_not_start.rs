@@ -1,7 +1,7 @@
 //! What becomes of a session that could not start: its turn, its messages and `/clear`.
 mod common;
 
-use common::{Folder, STAND_IN};
+use common::{Folder, LONG, STAND_IN};
 use hub::hub::{Config, Hub};
 use hub::store::{Record, Store};
 use hub_core::claude::{messages_given, transcript_in};
@@ -74,7 +74,7 @@ impl Trial {
 
     /// The record of the session with this name, once it and its conversation are as wanted.
     fn until(&self, name: &str, wanted: impl Fn(&Record, &[Item]) -> bool) -> Record {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + LONG;
         loop {
             let (all, _) = self.store().load();
             let found = all.into_iter().find(|r| r.session.name == name);

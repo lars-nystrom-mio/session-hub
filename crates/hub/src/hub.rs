@@ -659,7 +659,6 @@ impl Inner {
         r.record.unanswered.retain(|m| !is_of_the_moment(&m.text));
         self.set_state(at, State::Stopped);
         let mut kept = self.sessions[at].record.unanswered.clone();
-        kept.retain(|m| !is_of_the_moment(&m.text));
         self.leave_out_given(at, &mut kept);
         let error = Item::new(Kind::Error, "The session could not start", why);
         let items = told_of_kept(kept.len()).into_iter().chain([error]);
