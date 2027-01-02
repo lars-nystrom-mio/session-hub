@@ -1831,6 +1831,255 @@ fn what_waited_when_the_hub_gave_up_goes_along_with_the_next_message() {
 }
 
 #[test]
+fn what_the_person_cleared_is_not_sent_later() {
+    let folder = Folder::new();
+    let (hub, id) = given_up(&folder, "hello");
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
+    send(&hub, &id, "/clear").unwrap();
+    window.until("ready", |w| {
+        w.state == State::Idle && w.last().text.starts_with("You said: [hub]")
+    });
+    assert!(window.items.iter().any(|i| i.text.contains("isn't sent")));
+    let session = id.clone();
+    hub.ask(Request::Afresh { session, go: true }).unwrap();
+    window.until("afresh", |w| w.items.len() == 1);
+    // Of this conversation only.
+    send(&hub, &id, "count").unwrap();
+    window.until_said("You have sent 1 messages.");
+    quit(&hub);
+    assert!(!given(&folder, &id).iter().any(|g| g.contains("go ahead")));
+}
+
+/// Have Claude Code end by itself with these messages behind the one that it is at.
+fn die_before(hub: &Hub, window: &mut Window, id: &str, texts: &[&str]) {
+    send(hub, id, "permission").unwrap();
+    window.until("asked", |w| !w.needs.is_empty());
+    // A command, or it would become one message with the next.
+    send(hub, id, "/die").unwrap();
+    for text in texts {
+        send(hub, id, text).unwrap();
+    }
+    let request = Request::Answer {
+        session: id.into(),
+        need: window.needs[0].id.clone(),
+        answer: Answer::Refuse,
+        pictures: vec![],
+    };
+    hub.ask(request).unwrap();
+    window.until("dead", |w| {
+        w.state == State::Stopped && w.last().title == "Claude stopped"
+    });
+}
+
+/// What the person is told before the error that the conversation ends with.
+fn told_of_kept<'a>(window: &'a Window) -> Option<&'a str> {
+    let [.., before, _] = &window.items[..] else {
+        return None;
+    };
+    (before.kind == Kind::Note).then_some(before.text.as_str())
+}
+
+const TWO_KEPT: &str =
+    "Claude never got 2 messages. They are kept, and go along with the next one.";
+
+/// Until this has been answered, by itself or as the last of several.
+fn until_answered(window: &mut Window, text: &str) {
+    window.until(text, |w| {
+        w.state == State::Idle && w.last().kind == Kind::Assistant && w.last().text.ends_with(text)
+    });
+}
+
+#[test]
+fn what_waited_when_claude_died_goes_along_with_the_next_message() {
+    for restarted in [false, true] {
+        let folder = Folder::new();
+        let mut hub = hub_in(&folder);
+        let id = create(&hub, session_in(&folder)).unwrap();
+        let mut window = Window::on(&hub);
+        die_before(&hub, &mut window, &id, &["/ask one", "go ahead"]);
+        assert_eq!(told_of_kept(&window), Some(TWO_KEPT));
+        if restarted {
+            quit(&hub);
+            hub = hub_in(&folder);
+            // Nothing starts by itself.
+            let mut window = Window::on(&hub);
+            window.until("there", |w| !w.items.is_empty());
+            assert_eq!(window.state, State::Stopped);
+        }
+        let mut window = Window::on(&hub);
+        // Nor is there anything to stop.
+        stop(&hub, &id);
+        send(&hub, &id, "hello").unwrap();
+        window.until("asked", |w| !w.needs.is_empty());
+        let request = Request::Answer {
+            session: id.clone(),
+            need: window.needs[0].id.clone(),
+            answer: Answer::Allow,
+            pictures: vec![],
+        };
+        hub.ask(request).unwrap();
+        until_answered(&mut window, "hello");
+        quit(&hub);
+        let given = given(&folder, &id);
+        let expected = ["permission", "/die", "/ask one", "go ahead\nhello"];
+        assert_eq!(given, expected);
+    }
+}
+
+#[test]
+fn a_claude_that_cannot_start_loses_and_repeats_nothing() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    let broken = folder.0.join("claude/broken");
+    let mut expected = vec![];
+    // Also when there is no conversation to go on with yet.
+    for round in ["a", "b"] {
+        std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        std::fs::write(&broken, "").unwrap();
+        stop(&hub, &id);
+        window.until("ended", |w| w.state == State::Stopped);
+        for n in 1..=3 {
+            let deaths = |w: &Window| {
+                let all = w.items.iter().filter(|i| i.title == "Claude stopped");
+                all.count()
+            };
+            let before = deaths(&window);
+            send(&hub, &id, &format!("{round}{n}")).unwrap();
+            window.until("dead", |w| deaths(w) > before && w.state == State::Stopped);
+            let told = told_of_kept(&window).unwrap();
+            assert!(told.contains(&format!("got {n} message")), "{told}");
+        }
+        std::fs::remove_file(&broken).unwrap();
+        let last = format!("{round}4");
+        send(&hub, &id, &last).unwrap();
+        until_answered(&mut window, &last);
+        expected.extend((1..=4).map(|n| format!("{round}{n}")));
+    }
+    quit(&hub);
+    let given = given(&folder, &id).join("\n");
+    assert_eq!(given.lines().collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn a_command_that_ends_claude_is_not_tried_again() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    send(&hub, &id, "slow").unwrap();
+    window.until("writing", |w| !w.live.is_empty());
+    for text in ["/compact die", "one", "two"] {
+        send(&hub, &id, text).unwrap();
+    }
+    window.until("dead", |w| {
+        w.state == State::Stopped && w.last().kind == Kind::Error
+    });
+    assert_eq!(told_of_kept(&window), Some(TWO_KEPT));
+    send(&hub, &id, "hello").unwrap();
+    until_answered(&mut window, "hello");
+    quit(&hub);
+    let given = given(&folder, &id).join("\n");
+    assert_eq!(
+        given.lines().collect::<Vec<_>>(),
+        ["slow", "one", "two", "hello"]
+    );
+}
+
+#[test]
+fn a_clear_after_a_death_lets_go_of_what_the_person_wrote() {
+    for in_a_terminal in [false, true] {
+        let folder = Folder::new();
+        let hub = hub_in(&folder);
+        let id = create(&hub, session_in(&folder)).unwrap();
+        let mut parent = Window::on_only(&hub, "Beställningar");
+        let mut window = Window::on_only(&hub, "x");
+        send(&hub, &id, &start("x", "exploration", "hello")).unwrap();
+        window.until("begun", |w| {
+            w.state == State::Idle && w.last().text.starts_with("You said")
+        });
+        let child = session(&hub, "x").id;
+        send(&hub, &child, "permission").unwrap();
+        window.until("asked", |w| !w.needs.is_empty());
+        send(&hub, &child, "/die").unwrap();
+        send(&hub, &child, "go ahead").unwrap();
+        let message = json!({"name":"x","text":"one more thing"});
+        send(&hub, &id, &call("message_session", message)).unwrap();
+        window.until("passed on", |w| w.last().text.contains("one more thing"));
+        let request = Request::Answer {
+            session: child.clone(),
+            need: window.needs[0].id.clone(),
+            answer: Answer::Refuse,
+            pictures: vec![],
+        };
+        hub.ask(request).unwrap();
+        window.until("dead", |w| {
+            w.state == State::Stopped && w.last().title == "Claude stopped"
+        });
+        // The orchestrator hears that it needn't write it again.
+        parent.until("told", |w| {
+            let mut told = w.items.iter().filter(|i| i.kind == Kind::Report);
+            told.any(|i| {
+                i.text.contains("x stopped unexpectedly")
+                    && i.text.ends_with("so don't repeat them.")
+            })
+        });
+
+        if in_a_terminal {
+            type_there(&hub, &mut window, &child, &["/clear", "typed"]);
+            take_back(&hub, &child).unwrap();
+        } else {
+            send(&hub, &child, "/clear").unwrap();
+        }
+        window.until("let go", |w| {
+            w.state == State::Stopped
+                && !w.items.is_empty()
+                && w.items[0].text.starts_with("Started afresh")
+                && w.items.iter().any(|i| i.text.contains("isn't sent"))
+        });
+        send(&hub, &child, "thanks").unwrap();
+        until_answered(&mut window, "thanks");
+        let conversation =
+            std::fs::read_to_string(folder.0.join(format!("data/sessions/{child}/session.json")));
+        let record: serde_json::Value = serde_json::from_str(&conversation.unwrap()).unwrap();
+        quit(&hub);
+        let given = given(&folder, record["conversation"].as_str().unwrap()).join("\n");
+        let times = |text| given.matches(text).count();
+        assert_eq!(times("go ahead"), 0, "{given}");
+        assert_eq!(times("one more thing"), 1, "{given}");
+        assert_eq!(times("thanks"), 1, "{given}");
+    }
+}
+
+#[test]
+fn an_interrupt_keeps_nothing() {
+    let folder = Folder::new();
+    let hub = hub_in(&folder);
+    let id = create(&hub, session_in(&folder)).unwrap();
+    let mut window = Window::on(&hub);
+    send(&hub, &id, "slow").unwrap();
+    window.until("writing", |w| !w.live.is_empty());
+    send(&hub, &id, "waits").unwrap();
+    let session = id.clone();
+    hub.ask(Request::Interrupt { session }).unwrap();
+    until_answered(&mut window, "waits");
+    send(&hub, &id, "slow").unwrap();
+    window.until("writing", |w| !w.live.is_empty());
+    send(&hub, &id, "never read").unwrap();
+    stop(&hub, &id);
+    window.until("stopped", |w| w.state == State::Stopped);
+    send(&hub, &id, "hello").unwrap();
+    until_answered(&mut window, "hello");
+    assert!(!window.items.iter().any(|i| i.text.contains("never got")));
+    quit(&hub);
+    // It may have got to this one as it was stopped, but not again.
+    let given = given(&folder, &id).join("\n");
+    assert!(given.matches("never read").count() <= 1, "{given}");
+}
+
+#[test]
 #[ignore = "run by sessions_end_when_the_hub_is_killed"]
 fn a_hub_to_kill() {
     let Some(path) = std::env::var_os("HUB_TO_KILL_IN") else {
@@ -2577,7 +2826,9 @@ fn a_delivery_without_a_worktree_does_not_start() {
     w.until("failed", |w| w.items.iter().any(|i| i.kind == Kind::Error));
     assert_eq!(w.state, State::Stopped);
     parent.until("told", |w| {
-        w.items.iter().any(|i| i.text.contains("x could not start"))
+        w.items.iter().any(|i| {
+            i.text.contains("x could not start") && i.text.ends_with("so don't repeat them.")
+        })
     });
     // When it can, it still has its brief.
     git(&mine, &["commit", "-q", "--allow-empty", "-m", "first"]);

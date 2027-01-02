@@ -42,6 +42,10 @@
 //!
 //! In a message that the hub passes on, the first word after the heading counts.
 //!
+//! `/compact die` ends like `die`, but before the command is in the transcript, where Claude Code writes it when it is
+//! done. With a file `broken` in Claude Code's folder it ends at once, before it has read anything. Resumed, it says first
+//! that a turn failed, which never began.
+//!
 //! With a file `api-key` in Claude Code's folder it says that it runs on a key, as with a key helper in the settings.
 //!
 //! `agents` as an argument prints the file `open.json` from there: the sessions that are open in terminals.
@@ -125,20 +129,19 @@ fn main() {
     }
 
     let (new, old) = (value("--session-id"), value("--resume"));
+    if projects_dir().with_file_name("broken").exists() {
+        match old {
+            Some(session) => refuse_to_resume(&session),
+            None => refuse("it was told not to start"),
+        }
+    }
     let Some(session) = old.clone().or(new) else {
         refuse("--session-id or --resume is missing");
     };
     let transcript = match (transcript_in(&projects_dir(), &session), old) {
         (Some(p), Some(_)) => p,
         (Some(_), None) => refuse(&format!("Session ID {session} is already in use.")),
-        (None, Some(_)) => {
-            let why = format!("No conversation found with session ID: {session}");
-            let e = json!({"type":"result","subtype":"error_during_execution","is_error":true,
-                "session_id":session,"total_cost_usd":0,"errors":[why]});
-            println!("{e}");
-            eprintln!("{why}");
-            std::process::exit(1);
-        }
+        (None, Some(_)) => refuse_to_resume(&session),
         (None, None) => {
             let cwd = std::env::current_dir().unwrap_or_default();
             let folder = cwd
@@ -212,6 +215,15 @@ fn last_in(transcript: &str, kind: &str) -> Option<Value> {
 
 fn refuse(why: &str) -> ! {
     eprintln!("Error: {why}");
+    std::process::exit(1);
+}
+
+fn refuse_to_resume(session: &str) -> ! {
+    let why = format!("No conversation found with session ID: {session}");
+    let e = json!({"type":"result","subtype":"error_during_execution","is_error":true,
+        "session_id":session,"total_cost_usd":0,"errors":[why]});
+    println!("{e}");
+    eprintln!("{why}");
     std::process::exit(1);
 }
 
@@ -442,6 +454,10 @@ impl Claude {
         }
         next.ids.iter().for_each(|id| self.tell("started", id));
         self.taken = next.ids.clone();
+        if text == "/compact die" {
+            eprintln!("the stand-in was told to die");
+            std::process::exit(3);
+        }
         self.keep(line);
         if self.kept.is_none() {
             self.keep_instructions();
