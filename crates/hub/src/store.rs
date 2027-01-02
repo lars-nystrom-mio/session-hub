@@ -116,6 +116,9 @@ pub struct Record {
     /// A delivery's own, once it has been made. It may have been removed again.
     #[serde(default)]
     pub worktree: Option<Worktree>,
+    /// It is known to be removed. Only for one in a sandbox, since one on this PC can be looked for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree_removed: bool,
     #[serde(default)]
     pub brief: String,
     /// The person's words that came with the brief, as the hub passed them on.
@@ -455,6 +458,7 @@ mod tests {
             },
             runs_in: Place::ThisPc,
             worktree: None,
+            worktree_removed: false,
             brief: "Do it\nwell".into(),
             passed: Message::new("[hub] Look", vec!["0a.png".into()]),
             owes: false,

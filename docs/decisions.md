@@ -4,6 +4,7 @@ Newest first. Add a line when something is settled that a later reader would oth
 
 | Date | Decision | Why |
 | --- | --- | --- |
+| 2027-01-02 | A session starts in a sandbox only when `sbx` on the PC says that it has a clone of the session's repository. A worktree there is removed only when the PC has heard that its pull request is merged, and the clone agrees. | Without a clone it could work in the person's checkout, and nothing in the sandbox can be trusted to say so. Two signs that don't depend on each other are safer than one, and the sandbox needn't be asked before the first is there. |
 | 2027-01-02 | A session in a sandbox starts only when the sandbox has said that nothing is left of its last process, and has given the transcript. It asks before every start, also after an end that went well. | Two processes must never write one conversation, and killing `sbx exec` can leave Claude Code at work inside. One way for all cases is easier to trust, and costs about a second. |
 | 2027-01-02 | The hub never makes, stops or removes a sandbox, and the app gives it no `sbx` yet. | The person decides what a sandbox can reach. Nothing may run there before the app knows that it is on the subscription. |
 | 2027-01-02 | Only sessions in a sandbox get the hub's tools over stdin and stdout. Every session on this computer keeps HTTP. | An organization's lists of MCP servers hold over HTTP, and Claude Code doesn't apply them to the other way. The app must not get around them. A sandbox can't reach the computer's ports. |

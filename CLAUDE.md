@@ -45,7 +45,7 @@ CI runs the same on Windows. From Linux, `cargo clippy --target x86_64-pc-window
 
 The hub's tests run against a stand-in for Claude Code, `crates/hub/stand-in`, which needs no sign-in. The first word of a message picks what it does. When Claude Code turns out to behave differently, change the stand-in first.
 
-`sbx` has a stand-in too, `crates/hub/stand-in-sbx`, and no test may run the real one. It does in Rust what the scripts in `crates/hub/src/inside` do in a sandbox. Those need Linux: `sh crates/hub/tests/inside.sh` tests them, in CI or in WSL. Change both together.
+`sbx` has a stand-in too, `crates/hub/stand-in-sbx`, and no test may run the real one. It does in Rust what the scripts in `crates/hub/src/inside` do in a sandbox. Those need Linux: `sh crates/hub/tests/inside.sh` and `inside-worktree.sh` beside it test them, in CI or in WSL. Change both together.
 
 To see what the real Claude Code does, without a sign-in and without using the plan, use the tools in [`tools/real`](tools/real/README.md).
 
