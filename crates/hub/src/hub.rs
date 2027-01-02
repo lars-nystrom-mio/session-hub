@@ -385,6 +385,9 @@ impl Inner {
                 break;
             }
         }
+        if let Some(used) = crate::used::line() {
+            self.log.note(&used);
+        }
         self.log.note("hub ended");
         // Closing the file isn't enough where a process that is just being started has a copy of it.
         let _ = self.lock.unlock();

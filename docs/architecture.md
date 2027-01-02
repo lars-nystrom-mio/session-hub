@@ -77,6 +77,8 @@ An orchestrator that is put away can be archived: it moves with its sessions, th
 
 `hub.log` names sessions by the start of their id. Their names are the person's words, and error output may quote the conversation.
 
+Its line about what the hub used is read from Windows once, when the hub ends (`used.rs`), so a hub that was killed has none. It is the hub's own process, not the window or the sessions. The memory is the peak working set.
+
 ## Notifications on the desktop
 
 The window gives them, so there are none while it is closed. They come for what "Needs you" shows and for sessions that an error has stopped, when the window isn't in front. What begins within two seconds becomes one. Each wait is told of once, and what waited when the window opened isn't told of (`untold.rs` in core). The text says which session and what kind of thing it is, never what it says, since others may see the screen.

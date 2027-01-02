@@ -18,5 +18,6 @@ pub mod store;
 pub mod terminal;
 mod timers;
 mod tools;
+mod used;
 mod wording;
 pub mod worktree;
