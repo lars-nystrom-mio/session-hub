@@ -307,7 +307,9 @@ fn notes_that_were_not_gone_through_hold_back_the_go() {
     t.store().save(&own).unwrap();
     std::fs::remove_dir_all(t.work()).unwrap();
     t.hub = hub_in(&t.folder);
-    t.until_failed(OWN, 1);
+    let own = t.until_failed(OWN, 1);
+    // Nor does the window offer it.
+    assert!(!own.session.fresh);
     assert!(t.afresh().unwrap_err().contains("its notes"));
     t.quit();
 }

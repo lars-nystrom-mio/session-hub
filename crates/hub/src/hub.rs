@@ -654,12 +654,9 @@ impl Inner {
         r.waiting.clear();
         // No turn began. One that the last hub's end cut off is still there for the next hub to go on with.
         r.record.in_turn = r.cut_off;
-        if !r.cut_off {
-            // Going through the notes has to be asked for again, and the person can't say go before that.
-            let all = r.record.unanswered.len();
-            r.record.unanswered.retain(|m| !is_of_the_moment(&m.text));
-            r.record.session.fresh &= r.record.unanswered.len() == all;
-        }
+        // Going through the notes has to be asked for again, and the person isn't offered to say go before that.
+        r.record.session.fresh = false;
+        r.record.unanswered.retain(|m| !is_of_the_moment(&m.text));
         self.set_state(at, State::Stopped);
         let mut kept = self.sessions[at].record.unanswered.clone();
         kept.retain(|m| !is_of_the_moment(&m.text));
