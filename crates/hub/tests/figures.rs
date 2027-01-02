@@ -147,7 +147,16 @@ impl Trial {
 
     fn summary(&self) -> String {
         let (from, to) = period(&[]).unwrap();
-        summary(&self.data(), &from, &to)
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let all = summary(&self.data(), &from, &to);
+            // A hub that runs may be replacing a record just then.
+            if !all.contains("could not be read") {
+                return all;
+            }
+            assert!(Instant::now() < end, "{all}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
