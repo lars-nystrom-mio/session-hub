@@ -426,6 +426,11 @@ struct Run {
     copied: Option<(String, Ids)>,
     /// Nothing is left in the sandbox of its last process, so the next can start. Only until then.
     settled: bool,
+    /// How its process ended by itself, while its sandbox is seen to: why, and whether the app ended it.
+    left: Option<(String, bool)>,
+    /// What the conversation had cost when its process ended and the transcript wasn't fetched from the sandbox. Claude
+    /// Code may have used more, which is counted when it has been.
+    uncounted: Option<(String, u64)>,
     /// Starts afresh when the sandbox has said what Claude has.
     clears: bool,
     /// The conversation that its process was started with.
@@ -750,6 +755,12 @@ impl Inner {
         match settled {
             Ok(Settled { ids, works_in }) => {
                 r.copied = Some((conversation.into(), ids));
+                if let Some((of, before)) = r.uncounted.take()
+                    && of == conversation
+                {
+                    self.count_since(at, before);
+                }
+                let r = &mut self.sessions[at];
                 match works_in {
                     Some(Ok((folder, worktree))) => {
                         r.record.session.folder = folder;
@@ -1001,8 +1012,8 @@ impl Inner {
                 {
                     match output {
                         Output::Line(v) => self.line(at, &v),
-                        Output::Left => {
-                            self.sandbox_is_seen_to(at);
+                        Output::Left { why, by_app } => {
+                            self.sandbox_is_seen_to(at, why, by_app);
                         }
                         Output::Ended { why, by_app, after } => {
                             self.sandbox_left(at, after);
@@ -1185,6 +1196,7 @@ impl Inner {
             Request::Ping => {}
             Request::Quit => {
                 self.log.note("hub is ending");
+                (0..self.sessions.len()).for_each(|at| self.give_up_sandbox(at));
                 self.quitting = true;
                 self.tell(&Update::Ending);
                 (0..self.sessions.len()).for_each(|at| self.stop(at));
@@ -2705,6 +2717,15 @@ impl Inner {
         self.site(at).went(&own, record.conversation())
     }
 
+    /// Count what the conversation has cost since this.
+    fn count_since(&mut self, at: usize, before: u64) {
+        let more = self.cost(at).map_or(0, |c| c.saturating_sub(before));
+        if more > 0 {
+            self.sessions[at].record.figures.count(|c| c.cost += more);
+            self.save(at);
+        }
+    }
+
     /// What the conversation has cost so far.
     fn cost(&self, at: usize) -> Option<u64> {
         self.transcript(at).ok()??.cost(u64::MAX)
@@ -2943,7 +2964,7 @@ impl Inner {
     }
 
     /// The process is gone, and `Ended` comes later. A hub that quits doesn't wait for that.
-    fn sandbox_is_seen_to(&mut self, at: usize) {
+    fn sandbox_is_seen_to(&mut self, at: usize, why: String, by_app: bool) {
         let r = &mut self.sessions[at];
         let Some(p) = &mut r.process else {
             return;
@@ -2952,14 +2973,28 @@ impl Inner {
         // One that was cut off because it was asked to end is done again.
         if !p.was_asked_to_stop() {
             r.leave_out_begun_commands();
+            r.left = Some((why, by_app));
             self.save(at);
+        }
+    }
+
+    /// The hub quits and doesn't wait for the sandbox. If the process ended by itself, the next hub mustn't take the turn
+    /// for one that was cut off. What Claude got isn't known until the next start.
+    fn give_up_sandbox(&mut self, at: usize) {
+        let r = &mut self.sessions[at];
+        let asked_to = r.process.as_ref().is_none_or(Process::was_asked_to_stop);
+        if let Some((why, by_app)) = r.left.take().filter(|_| !asked_to) {
+            // Nothing that comes from it is heard any more.
+            r.number = 0;
+            self.sandbox_left(at, None);
+            self.ended(at, &why, by_app);
         }
     }
 
     /// The process has ended. `after` is as in `Output::Ended`.
     fn sandbox_left(&mut self, at: usize, after: Option<Result<Ids, String>>) {
         let r = &mut self.sessions[at];
-        r.copied = None;
+        (r.copied, r.left) = (None, None);
         match after {
             None => {}
             Some(Ok(ids)) => r.copied = Some((std::mem::take(&mut r.started_with), ids)),
@@ -2976,14 +3011,16 @@ impl Inner {
         r.record.session.needs.clear();
         r.record.figures.called_off(&r.record.session);
         // What ran on in the background after the last turn is only in what it wrote as it ended.
-        let wrote = self.cost(at);
-        let r = &mut self.sessions[at];
-        let late = wrote
-            .zip(r.spent.take())
-            .map_or(0, |(w, s)| w.saturating_sub(s));
-        if late > 0 {
-            r.record.figures.count(|c| c.cost += late);
+        if let Some(before) = self.sessions[at].spent.take() {
+            match self.transcript(at) {
+                Ok(_) => self.count_since(at, before),
+                Err(NotKnown) => {
+                    let r = &mut self.sessions[at];
+                    r.uncounted = Some((r.record.conversation().into(), before));
+                }
+            }
         }
+        let r = &mut self.sessions[at];
         // Something was said to it while it was ending.
         let more = !r.waiting.is_empty();
         if !self.quitting {
@@ -4037,6 +4074,8 @@ impl Run {
             began_with: vec![],
             copied: None,
             settled: false,
+            left: None,
+            uncounted: None,
             clears: false,
             started_with: String::new(),
             to_terminal: false,

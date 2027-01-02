@@ -508,10 +508,18 @@ fn what_comes_while_the_sandbox_is_seen_to_goes_on_by_itself() {
     let begun = Instant::now();
     t.end();
     assert!(begun.elapsed() < Duration::from_secs(15));
-    let after = t.items(&two).last().unwrap().at;
+    // The next hub doesn't go on with it by itself, and the orchestrator hears of it.
+    let last = t.items(&two).pop().unwrap();
+    assert_eq!(last.title, "Claude stopped");
+    assert!(!t.record(&two).in_turn);
+    let after = last.at;
     t.made.does("");
     t.again();
+    wait_for("told", || t.items(&t.one).iter().any(stopped).then_some(()));
+    assert_eq!(t.record(&two).session.state, State::Stopped);
     t.turn(&two, "last");
+    let cut_off = |i: &Item| i.text.contains("in the middle of your turn");
+    assert!(!t.items(&two).iter().any(cut_off));
     assert_eq!(t.times(&two, "last"), 1);
     assert_eq!(t.times(&two, "/compact"), 0);
     assert!(
@@ -519,6 +527,24 @@ fn what_comes_while_the_sandbox_is_seen_to_goes_on_by_itself() {
             .iter()
             .any(|i| i.title == "Claude stopped" && i.at > after)
     );
+}
+
+#[test]
+fn what_was_used_after_the_last_turn_is_counted_at_the_next_start() {
+    let (t, two) = Try::with_two("hello");
+    let cents = || t.record(&two).figures.used().total / 10_000;
+    t.turn(&two, "late");
+    t.until(&two, State::Idle);
+    assert_eq!(cents(), 2);
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    for (n, turn) in ["one", "two"].into_iter().enumerate() {
+        t.turn(&two, turn);
+        t.until(&two, State::Idle);
+        assert_eq!(cents(), 103 + n as u64);
+        t.stop(&two);
+        t.until(&two, State::Stopped);
+    }
 }
 
 #[test]
