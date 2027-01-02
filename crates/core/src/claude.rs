@@ -20,7 +20,7 @@ pub fn claude_path() -> Option<PathBuf> {
     })
 }
 
-fn find_on_path(names: &[&str]) -> Option<PathBuf> {
+pub fn find_on_path(names: &[&str]) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     // All folders for the first name before the second, so claude.exe wins over an npm claude.cmd.
     names.iter().find_map(|n| {
