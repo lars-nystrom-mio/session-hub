@@ -21,6 +21,22 @@ const REFUSED: [Duration; 3] = [
     Duration::from_millis(1500),
 ];
 
+/// How the error for half a worktree ends.
+const FOR_THE_PERSON: &str = "so the session can't work there. Git may still be at work on it, or was cut off while it \
+                              made or removed it. Try again in ten minutes. If that doesn't help, copy what you want to \
+                              keep from the folder and then delete it. The next message makes a new one. Commits are \
+                              kept, but changes that weren't committed are only in the folder.";
+
+/// What an orchestrator hears instead, after "its" and without the full stop. It could delete work that the person
+/// hasn't seen.
+pub const FOR_ITS_ORCHESTRATOR: &str = "worktree is only half there. Leave the folder alone, since there may be work in \
+                                        it that isn't committed. The person has been told what to do";
+
+/// Whether this is the error for half a worktree.
+pub fn is_half(error: &str) -> bool {
+    error.ends_with(FOR_THE_PERSON)
+}
+
 /// A file in git's folder for a worktree from when its removal begins. Git deletes the files first and that folder last,
 /// and goes on alone if the hub ends.
 const REMOVING: &str = "session-hub-removes";
@@ -83,8 +99,7 @@ impl Worktree {
         let whole = self.git_dir().is_some_and(|d| !d.join(REMOVING).exists());
         whole.then_some(()).ok_or_else(|| {
             format!(
-                "The folder {} isn't a whole worktree. Git may still be at work on it, or was cut off while it made or \
-                 removed it. It is left as it is, since there may be work in it.",
+                "The folder {} is only half a worktree, {FOR_THE_PERSON}",
                 self.path.display()
             )
         })
@@ -851,6 +866,8 @@ mod tests {
         let r = Repos::new();
         let mine = r.clone_folder();
         let w = make(&mine, "work").unwrap().unwrap();
+        commit(&w.path, "work.txt", "committed\n");
+        let work = run(&w.path, &["rev-parse", "HEAD"]);
         std::fs::remove_file(w.path.join(".git")).unwrap();
         std::fs::write(w.path.join("new.txt"), "work").unwrap();
         // Git finds the person's checkout from there.
@@ -859,6 +876,10 @@ mod tests {
         assert!(make(&mine, "work").is_err());
         assert!(remove_if_merged(&w).is_err());
         assert!(w.path.join("new.txt").is_file());
+        // The person is told that commits are kept when they delete the folder.
+        std::fs::remove_dir_all(&w.path).unwrap();
+        make(&mine, "work").unwrap();
+        assert!(is_kept(&mine, &work));
     }
 
     #[cfg(windows)]

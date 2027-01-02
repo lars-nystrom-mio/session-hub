@@ -19,7 +19,7 @@ use crate::terminal::Went;
 use crate::timers::Running;
 use crate::tools::{Call, Desk, Tools};
 use crate::wording::{Versions, version_of};
-use crate::worktree::{Worktree, name_for};
+use crate::worktree::{FOR_ITS_ORCHESTRATOR, Worktree, is_half, name_for};
 use base64::prelude::*;
 use hub_core::account::{Account, api_key};
 use hub_core::claude::made_of;
@@ -798,6 +798,11 @@ impl Inner {
         let known = self.transcript(at).is_ok();
         let items = told_of_kept(kept.len(), known).into_iter().chain([error]);
         self.add(at, items.collect());
+        let why = if is_half(why) {
+            &format!("its {FOR_ITS_ORCHESTRATOR}")
+        } else {
+            why
+        };
         self.tell_parent(at, &format!("could not start: {why}"), !kept.is_empty());
     }
 
@@ -4011,7 +4016,11 @@ impl Run {
             .iter()
             .filter(|i| ![FROM_SANDBOX, HELP].contains(&&*i.title))
         {
-            let text = cut(&i.text, LETTERS);
+            let text = if is_half(&i.text) {
+                format!("Its {FOR_ITS_ORCHESTRATOR}.")
+            } else {
+                cut(&i.text, LETTERS)
+            };
             s += &format!("\n{:?} {}\n{text}\n", i.kind, i.title);
             if !i.pictures.is_empty() {
                 s += &format!("({})\n", pictures::count(i.pictures.len()));
