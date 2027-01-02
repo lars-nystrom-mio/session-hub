@@ -15,6 +15,8 @@
 //! | --- | --- |
 //! | `hangs` | sbx says nothing and doesn't end |
 //! | `hangs-after` | it says that it is ready, and then nothing |
+//! | `slow` | it takes three seconds to answer what is left |
+//! | `very-slow` | half a minute |
 //! | `held` | what has a conversation can't be ended |
 //! | `cut` | the transcript is cut off on its way |
 //! | `no-answer` | the end script fails without an answer |
@@ -179,6 +181,12 @@ fn start(inside: &Path, does: &str, conversation: &str, command: &[&str]) {
 }
 
 fn end(inside: &Path, does: &str, conversation: &str) {
+    if does == "slow" {
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    if does == "very-slow" {
+        std::thread::sleep(Duration::from_secs(30));
+    }
     if does == "no-answer" {
         eprintln!("it could not be looked for");
         exit(1);

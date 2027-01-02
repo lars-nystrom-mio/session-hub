@@ -6,13 +6,15 @@ use crate::archive::Archive;
 use crate::figures::note_hindrance;
 use crate::known::{Known, Telling};
 use crate::log::Log;
-use crate::place::{NotStarted, Place, Ready, Site, Transcript, are_there, is_inside};
-use crate::process::{Output, Process};
+use crate::place::{
+    NO_TERMINAL, NotSettled, NotStarted, Place, Ready, Site, Transcript, are_there, is_inside,
+};
+use crate::process::{Ids, Output, Process};
 use crate::pulls::{Asker, pause};
 use crate::reach::{self, Reach};
 use crate::roles::{MARK, TIDY, after_compact, along_the_way, for_the_person, wording};
 use crate::slack;
-use crate::store::{KINDS, Message as Said, Record, Report, Store, VERSION};
+use crate::store::{KINDS, Message as Said, Record, Report, Store, version_for};
 use crate::terminal::Went;
 use crate::timers::Running;
 use crate::tools::{Call, Desk, Tools};
@@ -79,7 +81,20 @@ pub struct Config {
     pub idle: Option<Duration>,
     /// How to learn what has become of a pull request.
     pub ask_pull: Asker,
+    /// `None` refuses every session in a sandbox. The app gives none until it checks what a sandbox is signed in with
+    /// (#174) and the person can choose one (#175).
+    pub sandboxes: Option<Sandboxes>,
     pub slack: slack::Place,
+}
+
+#[derive(Clone)]
+pub struct Sandboxes {
+    /// The program `sbx`. It is never looked for, so that no test can reach the person's own sandboxes.
+    pub sbx: PathBuf,
+    /// As in `Sandbox`.
+    pub patience: Duration,
+    /// The one that orchestrators' sessions run in, for tests.
+    pub for_sessions: Option<String>,
 }
 
 #[derive(Debug)]
@@ -122,6 +137,9 @@ const KEPT: &str = " Messages that it hadn't got to are kept and go along with t
 /// What went wrong, in words for the person.
 type Answer<T> = Result<T, String>;
 
+/// It isn't known what Claude has of the conversation, which is in a sandbox. Never to be taken for that it has nothing.
+struct NotKnown;
+
 /// Why a session can't start: what is counted, and what its orchestrator is told.
 struct No(Refusal, String);
 
@@ -142,6 +160,8 @@ enum Message {
     Output(String, u64, Output),
     /// A worktree for this session is ready. `None` when its folder isn't in a repository.
     Made(String, Answer<Option<Worktree>>),
+    /// Whether this session can start with this conversation in its sandbox.
+    Settled(String, String, Result<(Ids, PathBuf), NotSettled>),
     /// Whether this session's worktree was removed.
     Removed(String, Answer<bool>),
     /// The orchestrator with this id is in a file, or could not be put in this one.
@@ -387,14 +407,23 @@ struct Run {
     cut_off: bool,
     /// Starts whatever the limit says: the person wrote to it, or it is an orchestrator.
     urgent: bool,
-    /// Git is at work on its worktree, on another thread.
-    git: bool,
+    /// Another thread is at work for it: git on its worktree, or its sandbox before a start.
+    busy: bool,
     /// Its folder isn't in a repository, so there is no worktree to make.
     plain: bool,
     /// Its process was started with settings that have changed since, and that a running one can't take.
     outdated: bool,
     /// The folders that its process was started with, besides its own.
     began_with: Vec<PathBuf>,
+    /// The conversation whose transcript was fetched from the sandbox, and hasn't grown since. Without it nothing is known
+    /// of what Claude has. With the ids of the messages in it.
+    copied: Option<(String, Ids)>,
+    /// Nothing is left in the sandbox of its last process, so the next can start. Only until then.
+    settled: bool,
+    /// Starts afresh when the sandbox has said what Claude has.
+    clears: bool,
+    /// The conversation that its process was started with.
+    started_with: String,
     /// Goes to a terminal as soon as its process has ended.
     to_terminal: bool,
     /// When its pull request was asked about, and whether that failed. `None` to ask at once.
@@ -416,7 +445,9 @@ impl Inner {
                 Err(RecvTimeoutError::Timeout) => self.put_to_sleep(),
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            if self.quitting && self.sessions.iter().all(|r| r.process.is_none()) {
+            // The next hub sees to the sandbox too, so nobody waits for that.
+            let gone = |r: &Run| r.process.as_ref().is_none_or(|p| p.left);
+            if self.quitting && self.sessions.iter().all(gone) {
                 break;
             }
         }
@@ -605,12 +636,16 @@ impl Inner {
         if queued.is_empty() || self.quitting {
             return;
         }
-        queued.sort_by_key(|&at| (!self.sessions[at].urgent, self.sessions[at].quiet_since));
+        queued.sort_by_key(|&at| {
+            let r = &self.sessions[at];
+            (!r.settled, !r.urgent, r.quiet_since)
+        });
         let mut taken = self.sessions.iter().filter(|r| r.takes_slot()).count();
         let mut left = 0;
         for at in queued {
             let r = &self.sessions[at];
-            if !r.urgent && taken >= self.settings.sessions {
+            // What the sandbox has said is only true now, so it keeps the place that it had.
+            if !r.urgent && !r.settled && taken >= self.settings.sessions {
                 left += 1;
                 if self.sessions[at].record.figures.waits_for_place(now()) {
                     self.save(at);
@@ -648,16 +683,100 @@ impl Inner {
             let folder = self.original_folder(at);
             let (site, queue) = (self.site(at), self.queue.clone());
             self.sessions[at].record.figures.got_place(now());
-            self.sessions[at].git = true;
+            self.sessions[at].busy = true;
             std::thread::spawn(move || {
                 let made = site.make_worktree(&folder, &name);
                 let _ = queue.send(Message::Made(id, made));
             });
             return Ok(());
         }
+        if self.needs_settling(at) {
+            let known = self.site(at).can_start(&self.sessions[at].record);
+            known.map_err(|NotStarted(why, text)| {
+                self.had_an_error(at, why);
+                text
+            })?;
+            self.sessions[at].record.figures.got_place(now());
+            self.settle(at);
+            return Ok(());
+        }
         self.launch(at)?;
         self.hand_over(at);
         Ok(())
+    }
+
+    /// Before every start in a sandbox, also after an end that went well: another hub may have been here since.
+    fn needs_settling(&self, at: usize) -> bool {
+        let r = &self.sessions[at];
+        r.record.runs_in.is_sandbox() && !r.settled
+    }
+
+    fn settle(&mut self, at: usize) {
+        let (site, queue) = (self.site(at), self.queue.clone());
+        let r = &mut self.sessions[at];
+        r.busy = true;
+        let id = r.record.session.id.clone();
+        let conversation = r.record.conversation().to_string();
+        let folder = r.record.session.folder.clone();
+        std::thread::spawn(move || {
+            let settled = site.settle(&conversation, &folder);
+            let _ = queue.send(Message::Settled(id, conversation, settled));
+        });
+    }
+
+    fn settled(
+        &mut self,
+        at: usize,
+        conversation: &str,
+        settled: Result<(Ids, PathBuf), NotSettled>,
+    ) {
+        let r = &mut self.sessions[at];
+        r.busy = false;
+        r.copied = None;
+        let clears = std::mem::take(&mut r.clears);
+        let queued = r.record.session.state == State::Queued;
+        if r.record.conversation() != conversation {
+            return;
+        }
+        match settled {
+            Ok((ids, folder)) => {
+                r.record.session.folder = folder;
+                r.copied = Some((conversation.into(), ids));
+                // It starts next. One that was stopped meanwhile asks again when it is to start.
+                r.settled = queued;
+                if clears && queued {
+                    let why = "Something was said to it before that, so the conversation goes on.";
+                    self.add(at, vec![Item::new(Kind::Error, NOT_CLEARED, why)]);
+                } else if clears && let Err(e) = self.start_afresh(at, Afresh::default()) {
+                    self.note(at, "could not be cleared");
+                    self.add(at, vec![Item::new(Kind::Error, NOT_CLEARED, e)]);
+                }
+            }
+            Err(not) if clears && !queued && not.is_gone => {
+                // It may never be known what Claude got, and the person wants to get on.
+                if let Err(e) = self.start_afresh(at, Afresh::default()) {
+                    self.add(at, vec![Item::new(Kind::Error, NOT_CLEARED, e)]);
+                }
+            }
+            Err(NotSettled {
+                why, help, said, ..
+            }) => {
+                self.note(at, "can't start in its sandbox");
+                if !queued && !clears {
+                    return;
+                }
+                let help = Some(help).filter(|h| !h.is_empty());
+                let help = help.map(|h| Item::new(Kind::Note, HELP, h));
+                self.add(at, from_sandbox(&said).into_iter().chain(help).collect());
+                if clears {
+                    self.add(at, vec![Item::new(Kind::Error, NOT_CLEARED, &why)]);
+                }
+                if queued {
+                    self.had_an_error(at, Failure::Start);
+                    self.could_not_start(at, &why);
+                }
+            }
+        }
     }
 
     /// Its messages are kept, and go along with the next one.
@@ -676,7 +795,8 @@ impl Inner {
         let mut kept = self.sessions[at].record.unanswered.clone();
         self.leave_out_given(at, &mut kept);
         let error = Item::new(Kind::Error, "The session could not start", why);
-        let items = told_of_kept(kept.len()).into_iter().chain([error]);
+        let known = self.transcript(at).is_ok();
+        let items = told_of_kept(kept.len(), known).into_iter().chain([error]);
         self.add(at, items.collect());
         self.tell_parent(at, &format!("could not start: {why}"), !kept.is_empty());
     }
@@ -698,7 +818,7 @@ impl Inner {
 
     fn worktree_made(&mut self, at: usize, made: Answer<Option<Worktree>>) {
         let r = &mut self.sessions[at];
-        r.git = false;
+        r.busy = false;
         match made {
             Ok(Some(w)) => {
                 r.record.session.folder = w.folder.clone();
@@ -727,7 +847,7 @@ impl Inner {
             let Some(w) = made.filter(|w| !site.is_removed(w)).cloned() else {
                 continue;
             };
-            r.git = true;
+            r.busy = true;
             let (id, queue) = (r.record.session.id.clone(), self.queue.clone());
             std::thread::spawn(move || {
                 let _ = queue.send(Message::Removed(id, site.remove_if_merged(&w)));
@@ -800,9 +920,14 @@ impl Inner {
                     self.worktree_made(at, made);
                 }
             }
+            Message::Settled(id, conversation, settled) => {
+                if let Ok(at) = self.find(&id) {
+                    self.settled(at, &conversation, settled);
+                }
+            }
             Message::Removed(id, removed) => {
                 if let Ok(at) = self.find(&id) {
-                    self.sessions[at].git = false;
+                    self.sessions[at].busy = false;
                     match removed {
                         Ok(true) => self.note(at, "is merged, so its worktree is removed"),
                         Ok(false) => {}
@@ -825,7 +950,13 @@ impl Inner {
                 {
                     match output {
                         Output::Line(v) => self.line(at, &v),
-                        Output::Ended { why, by_app, .. } => self.ended(at, &why, by_app),
+                        Output::Left => {
+                            self.sandbox_is_seen_to(at);
+                        }
+                        Output::Ended { why, by_app, after } => {
+                            self.sandbox_left(at, after);
+                            self.ended(at, &why, by_app);
+                        }
                     }
                 }
             }
@@ -1209,6 +1340,10 @@ impl Inner {
             self.save(at);
         }
         self.add_news(at, &mut texts);
+        if !texts.is_empty() {
+            // From here on the transcript in the sandbox has more.
+            self.sessions[at].copied = None;
+        }
         texts.iter().for_each(|t| self.say(at, t));
         if self.sessions[at].record.session.needs.is_empty() {
             let nothing = texts.is_empty();
@@ -1222,7 +1357,8 @@ impl Inner {
         if texts.is_empty() {
             return;
         }
-        let Some(transcript) = self.transcript(at) else {
+        // When it isn't known, they are looked at again before the next process gets them.
+        let Ok(Some(transcript)) = self.transcript(at) else {
             return;
         };
         let ids = transcript.ids();
@@ -1295,7 +1431,8 @@ impl Inner {
 
     /// The messages that Claude has written down.
     fn given(&self, at: usize) -> Vec<String> {
-        self.transcript(at).map_or(vec![], |t| t.messages())
+        let transcript = self.transcript(at).ok().flatten();
+        transcript.map_or(vec![], |t| t.messages())
     }
 
     /// An orchestrator's process starts. A new conversation is given its notes and folders as they are. One that Claude
@@ -1376,21 +1513,32 @@ impl Inner {
 
     /// Where a session runs.
     fn place(&self, at: usize) -> Place {
-        match self.as_in_a_sandbox {
-            true => Place::AsInASandbox,
-            false => self.sessions[at].record.runs_in,
+        match &self.sessions[at].record.runs_in {
+            Place::ThisPc if self.as_in_a_sandbox => Place::AsInASandbox,
+            place => place.clone(),
         }
     }
 
     /// How things are done there.
     fn site(&self, at: usize) -> Site {
-        Site::of(self.place(at), &self.config)
+        let own = self.store.folder_of(&self.sessions[at].record.session.id);
+        Site::of(self.place(at), &self.config, &own)
     }
 
-    /// Of the conversation that the session has now.
-    fn transcript(&self, at: usize) -> Option<Transcript> {
-        let conversation = self.sessions[at].record.conversation();
-        self.site(at).transcript(conversation)
+    /// Of the conversation that the session has now. `None` when Claude has none.
+    fn transcript(&self, at: usize) -> Result<Option<Transcript>, NotKnown> {
+        let r = &self.sessions[at];
+        let conversation = r.record.conversation();
+        let transcript = self.site(at).transcript(conversation);
+        if !r.record.runs_in.is_sandbox() {
+            return Ok(transcript);
+        }
+        match &r.copied {
+            Some((of, ids)) if of == conversation => {
+                Ok(transcript.map(|t| t.with_ids(ids.clone())))
+            }
+            _ => Err(NotKnown),
+        }
     }
 
     fn set_state(&mut self, at: usize, state: State) {
@@ -1434,8 +1582,14 @@ impl Inner {
             self.find(p)?;
         }
         let (id, created) = (Uuid::new_v4().to_string(), now());
+        let sandbox = self.config.sandboxes.as_ref();
+        let sandbox = sandbox.and_then(|s| s.for_sessions.clone());
+        let runs_in = match sandbox.filter(|_| new.role != Role::Orchestrator) {
+            Some(name) => Place::Sandbox(name),
+            None => Place::ThisPc,
+        };
         let record = Record {
-            version: VERSION,
+            version: version_for(&runs_in),
             created,
             session: Session {
                 id: id.clone(),
@@ -1462,7 +1616,7 @@ impl Inner {
                 put_away: false,
                 needs: vec![],
             },
-            runs_in: Place::ThisPc,
+            runs_in,
             worktree: None,
             brief: new.brief,
             passed: Said::default(),
@@ -1520,14 +1674,14 @@ impl Inner {
         let r = &mut self.sessions[at];
         let running = r.process.as_ref().is_some_and(|p| !p.is_stopping());
         r.urgent |= !running && (kind == Kind::User || !r.is_child());
-        let launched =
-            if !running && r.urgent && r.process.is_none() && !r.git && !self.needs_worktree(at) {
-                // At once, so that the person hears of it if it can't be done.
-                self.launch(at)?;
-                true
-            } else {
-                false
-            };
+        let ready = !running && r.urgent && r.process.is_none() && !r.busy;
+        let launched = if ready && !self.needs_worktree(at) && !self.needs_settling(at) {
+            // At once, so that the person hears of it if it can't be done.
+            self.launch(at)?;
+            true
+        } else {
+            false
+        };
         let record = &mut self.sessions[at].record;
         if !std::mem::replace(&mut record.in_turn, true) {
             record.in_line = !running && !launched;
@@ -1563,13 +1717,20 @@ impl Inner {
         let r = &self.sessions[at];
         let resting = matches!(r.record.session.state, State::Idle | State::Stopped);
         // Between two turns a message may be on its way to Claude.
-        if !resting || r.in_turn() || !r.waiting.is_empty() || r.git {
+        if !resting || r.in_turn() || !r.waiting.is_empty() || r.busy {
             return Err("Wait until the turn has ended, and clear it then.".into());
         }
         if r.last.is_none() {
             return Err("There is nothing to clear yet.".into());
         }
         if r.is_child() {
+            if r.process.is_none() && self.transcript(at).is_err() {
+                // Or the new conversation could get what Claude got in this one, and something that is left of this one
+                // could go on beside it.
+                self.sessions[at].clears = true;
+                self.settle(at);
+                return Ok(());
+            }
             return self.start_afresh(at, Afresh::default());
         }
         if self.quitting {
@@ -1603,7 +1764,7 @@ impl Inner {
         let mut kept = std::mem::take(&mut self.sessions[at].record.unanswered);
         kept.retain(|m| m.text != LOST && !is_of_the_moment(&m.text));
         self.leave_out_given(at, &mut kept);
-        let let_go = leave_out_the_persons(&mut kept);
+        let let_go = leave_out_the_persons(&mut kept, self.transcript(at).is_ok());
         let r = &mut self.sessions[at];
         r.record.unanswered = kept;
         let times = items.iter().map(|i| i.at);
@@ -1613,6 +1774,7 @@ impl Inner {
         r.record.running = Running::default();
         // All at once, so that a hub that ends here doesn't leave the next one with half of it.
         r.record.conversation = Some(new.conversation);
+        r.settled = false;
         r.record.transcript_length = 0;
         r.record.begun_there = new.begun_there;
         r.record.known = None;
@@ -2032,7 +2194,7 @@ impl Inner {
                 let name = &r.record.session.name;
                 return Err(format!("{name} is open in a terminal. Take it back first."));
             }
-            if r.record.session.state != State::Stopped || r.process.is_some() || r.git {
+            if r.record.session.state != State::Stopped || r.process.is_some() || r.busy {
                 return Err("Its sessions are still ending. Try again in a moment.".into());
             }
         }
@@ -2236,7 +2398,9 @@ impl Inner {
     }
 
     fn ask_usage(&mut self, at: usize) {
-        if self.usage_asked.is_some_and(|t| t.elapsed() < USAGE_AGE) {
+        // A sandbox has a sign-in of its own.
+        let elsewhere = self.sessions[at].record.runs_in.is_sandbox();
+        if elsewhere || self.usage_asked.is_some_and(|t| t.elapsed() < USAGE_AGE) {
             return;
         }
         self.usage_asked = Some(Instant::now());
@@ -2265,11 +2429,13 @@ impl Inner {
 
     fn setting_answered(&mut self, at: usize, response: &Value) {
         if response["request_id"] == INIT {
-            self.learn_account(|a| a.signed_in(&response["response"]));
+            if !self.sessions[at].record.runs_in.is_sandbox() {
+                self.learn_account(|a| a.signed_in(&response["response"]));
+            }
             self.learn_commands(at, &response["response"]);
             return self.ask_usage(at);
         }
-        if response["request_id"] == USAGE {
+        if response["request_id"] == USAGE && !self.sessions[at].record.runs_in.is_sandbox() {
             return self.learn_account(|a| a.used(&response["response"]));
         }
         let r = &mut self.sessions[at];
@@ -2334,7 +2500,7 @@ impl Inner {
         };
         // Said to a session that was still ending, so nobody waits for it.
         r.waiting.clear();
-        (r.cut_off, r.urgent) = (false, false);
+        (r.cut_off, r.urgent, r.settled) = (false, false, false);
         if self.quitting {
             // The next hub begins a new wait, so that the time between them isn't in it.
             r.record.figures.got_place(now());
@@ -2352,6 +2518,10 @@ impl Inner {
             self.save(at);
         }
         let r = &mut self.sessions[at];
+        if let Some(p) = r.process.as_mut().filter(|p| p.left) {
+            // It is gone already, and this is the end that the person wanted.
+            p.stop(TIME_TO_END);
+        }
         if r.process.as_ref().is_none_or(Process::is_stopping) {
             if r.record.session.state == State::Queued {
                 self.set_state(at, State::Stopped);
@@ -2372,13 +2542,16 @@ impl Inner {
         let r = &self.sessions[at];
         match r.record.session.state {
             State::Terminal => return Err("It is open in a terminal already.".into()),
-            State::Stopped | State::Idle if r.waiting.is_empty() && !r.git => {}
+            State::Stopped | State::Idle if r.waiting.is_empty() && !r.busy => {}
             _ => return Err("Wait until the turn has ended, then open it in a terminal.".into()),
         }
         if self.quitting {
             return Err("The hub is ending.".into());
         }
-        if self.transcript(at).is_none() {
+        if self.sessions[at].record.runs_in.is_sandbox() {
+            return Err(NO_TERMINAL.into());
+        }
+        if !matches!(self.transcript(at), Ok(Some(_))) {
             return Err("There is no conversation to open yet. Write something first.".into());
         }
         let ready = self.get_ready(at, true).map_err(|NotStarted(_, e)| e)?;
@@ -2396,7 +2569,8 @@ impl Inner {
     }
 
     fn now_in_terminal(&mut self, at: usize) {
-        let length = self.transcript(at).map_or(0, |t| t.length());
+        let transcript = self.transcript(at).ok().flatten();
+        let length = transcript.map_or(0, |t| t.length());
         let r = &mut self.sessions[at];
         (r.record.transcript_length, r.record.gate_from) = (length, length);
         r.record.gate_later.clear();
@@ -2416,7 +2590,7 @@ impl Inner {
 
     /// What the conversation has cost so far.
     fn cost(&self, at: usize) -> Option<u64> {
-        self.transcript(at)?.cost(u64::MAX)
+        self.transcript(at).ok()??.cost(u64::MAX)
     }
 
     /// In a terminal the hub doesn't hear the person, but the transcript tells.
@@ -2543,7 +2717,11 @@ impl Inner {
     /// What a session starts with. Nothing has changed when it is known at once that it can't.
     fn get_ready(&mut self, at: usize, in_terminal: bool) -> Result<Ready, NotStarted> {
         self.site(at).can_start(&self.sessions[at].record)?;
-        let resume = self.transcript(at).is_some();
+        let Ok(transcript) = self.transcript(at) else {
+            let why = "It isn't known what Claude has of the conversation in its sandbox.";
+            return Err(NotStarted(Failure::Start, why.into()));
+        };
+        let resume = transcript.is_some();
         let instructions = self.instructions(at, resume);
         let r = &self.sessions[at];
         let reach = Reach::of(self.place(at), in_terminal);
@@ -2608,6 +2786,8 @@ impl Inner {
 
     fn try_to_launch(&mut self, at: usize) -> Result<(), NotStarted> {
         let ready = self.get_ready(at, false)?;
+        // Whatever comes of it, the next one has to ask again.
+        self.sessions[at].settled = false;
         let resume = ready.resume;
         self.recall(at, resume);
         // The process counts on from here. What one that was killed had used since isn't part of it.
@@ -2626,6 +2806,7 @@ impl Inner {
         let how = if resume { "resumed" } else { "started" };
         self.note(at, &format!("{how} as process {}", process.pid));
         let r = &mut self.sessions[at];
+        r.started_with = r.record.conversation().into();
         r.number = number;
         r.process = Some(process);
         r.spent = spent;
@@ -2644,9 +2825,36 @@ impl Inner {
         Ok(())
     }
 
+    /// The process is gone, and `Ended` comes later. A hub that quits doesn't wait for that.
+    fn sandbox_is_seen_to(&mut self, at: usize) {
+        let r = &mut self.sessions[at];
+        let Some(p) = &mut r.process else {
+            return;
+        };
+        p.left = true;
+        // One that was cut off because it was asked to end is done again.
+        if !p.was_asked_to_stop() {
+            r.leave_out_begun_commands();
+            self.save(at);
+        }
+    }
+
+    /// The process has ended. `after` is as in `Output::Ended`.
+    fn sandbox_left(&mut self, at: usize, after: Option<Result<Ids, String>>) {
+        let r = &mut self.sessions[at];
+        r.copied = None;
+        match after {
+            None => {}
+            Some(Ok(ids)) => r.copied = Some((std::mem::take(&mut r.started_with), ids)),
+            Some(Err(e)) => {
+                self.note(at, &format!("may have left something in its sandbox: {e}"));
+            }
+        }
+    }
+
     fn ended(&mut self, at: usize, why: &str, by_app: bool) {
         let r = &mut self.sessions[at];
-        let asked_to = r.process.take().is_some_and(|p| p.is_stopping());
+        let asked_to = r.process.take().is_some_and(|p| p.was_asked_to_stop());
         r.live.clear();
         r.record.session.needs.clear();
         r.record.figures.called_off(&r.record.session);
@@ -2679,10 +2887,18 @@ impl Inner {
             // `turn_ended` has counted it, and told its orchestrator unless a message waited.
             let counted = r.failure.take() == Some(Failure::Resume);
             let (kept, keeps) = self.keep_waiting(at);
+            // Something came while the sandbox was seen to, so it goes on.
+            let record = &mut self.sessions[at].record;
+            (record.in_turn, record.in_line) = (more, more);
             self.save(at);
             // The error comes last, since a conversation that ends with one is shown as failed.
+            let in_sandbox = self.sessions[at].record.runs_in.is_sandbox();
+            let (why, said) = match why.split_once('\n') {
+                Some((how, said)) if in_sandbox => (how, from_sandbox(said)),
+                _ => (why, vec![]),
+            };
             let error = Item::new(Kind::Error, "Claude stopped", why);
-            self.add(at, kept.into_iter().chain([error]).collect());
+            self.add(at, kept.into_iter().chain(said).chain([error]).collect());
             let cause = if by_app {
                 Failure::Killed
             } else {
@@ -2691,7 +2907,7 @@ impl Inner {
             if !counted {
                 self.had_an_error(at, cause);
             }
-            if !counted || waited {
+            if !more && (!counted || waited) {
                 self.tell_parent(at, "stopped unexpectedly", keeps);
             }
         }
@@ -2707,11 +2923,10 @@ impl Inner {
     /// the person is told, and whether its orchestrator can count on that all it wrote is kept.
     fn keep_waiting(&mut self, at: usize) -> (Vec<Item>, bool) {
         let r = &mut self.sessions[at];
+        r.leave_out_begun_commands();
         let begun = std::mem::take(&mut r.begun);
         let mut kept = std::mem::take(&mut r.record.unanswered);
         let tried = std::mem::take(&mut r.tried);
-        // Some commands are only in the transcript when they are done. One that ended Claude Code would do it again.
-        kept.retain(|m| !begun.contains(&m.id) || !is_command(&m.text));
         kept.retain(|m| !is_of_the_moment(&m.text));
         self.leave_out_given(at, &mut kept);
         // Another message may do so too, and then nothing that comes after it would get through. Not the brief, which a
@@ -2719,7 +2934,9 @@ impl Inner {
         let brief = &self.sessions[at].record.brief;
         let is_brief = |m: &Said| !brief.is_empty() && m.text.ends_with(brief);
         let with_brief = kept.iter().any(|m| begun.contains(&m.id) && is_brief(m));
-        let twice = |m: &Said| !with_brief && begun.contains(&m.id) && tried.contains(&m.id);
+        let known = self.transcript(at).is_ok();
+        let twice =
+            |m: &Said| known && !with_brief && begun.contains(&m.id) && tried.contains(&m.id);
         let (ends_it, kept): (Vec<_>, Vec<_>) = kept.into_iter().partition(twice);
         let told = ends_it.iter().map(|m| {
             let what = match m.text.trim() {
@@ -2729,7 +2946,7 @@ impl Inner {
             let why = "Not sent again, since Claude Code has ended twice as it began with it:";
             Item::new(Kind::Note, "", format!("{why}\n\n{what}"))
         });
-        let told = told.chain(told_of_kept(kept.len())).collect();
+        let told = told.chain(told_of_kept(kept.len(), known)).collect();
         let keeps = !kept.is_empty() && !ends_it.iter().any(|m| m.text.starts_with(MARK));
         let r = &mut self.sessions[at];
         r.tried = begun;
@@ -2764,8 +2981,24 @@ impl Inner {
                 self.check_tools(at, v);
                 self.runs_with(at, v);
                 let record = &mut self.sessions[at].record;
-                let claude = v["claude_code_version"].as_str().unwrap_or(UNKNOWN);
-                let model = v["model"].as_str().unwrap_or(UNKNOWN);
+                let mut claude = v["claude_code_version"].as_str().unwrap_or(UNKNOWN);
+                let mut model = v["model"].as_str().unwrap_or(UNKNOWN);
+                if record.runs_in.is_sandbox() {
+                    // Anything could be written there, and the figures only have what they are for.
+                    let digits = |c: char| c.is_ascii_digit() || c == '.';
+                    if claude.len() > 20 || !claude.chars().all(digits) {
+                        claude = UNKNOWN;
+                    }
+                    let fits = |c: char| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || "-.[]".contains(c)
+                    };
+                    let is_claude = model.starts_with("claude-") && model.len() <= 40;
+                    if model != record.session.setup.model
+                        && !(is_claude && model.chars().all(fits))
+                    {
+                        model = UNKNOWN;
+                    }
+                }
                 if record.figures.runs(claude, model) {
                     self.save(at);
                 }
@@ -2819,6 +3052,7 @@ impl Inner {
                 record.figures.called_off(&record.session);
                 self.changed(at);
             }
+            "rate_limit_event" if self.sessions[at].record.runs_in.is_sandbox() => {}
             "rate_limit_event" => self.learn_account(|a| a.told(&v["rate_limit_info"])),
             "result" => {
                 self.turn_ended(at, v);
@@ -3481,7 +3715,7 @@ impl Inner {
 
     fn turn_ended(&mut self, at: usize, v: &Value) {
         let how = v["terminal_reason"].as_str().or(v["subtype"].as_str());
-        self.note(at, &format!("turn ended, {}", how.unwrap_or("unknown")));
+        self.note(at, &format!("turn ended, {}", one_word(how)));
         let r = &mut self.sessions[at];
         // Claude Code gives what the conversation has cost so far, and not what the turn did.
         let spent = millionths(&v["total_cost_usd"]).or(r.spent);
@@ -3575,7 +3809,10 @@ impl Inner {
         if over {
             r.record.in_turn = false;
         }
-        self.note(at, &format!("had a message without a turn, {state}"));
+        self.note(
+            at,
+            &format!("had a message without a turn, {}", one_word(Some(state))),
+        );
         self.save(at);
         if state != "completed" {
             let why = "Claude Code put it aside. Send it again if it still matters.";
@@ -3593,7 +3830,9 @@ impl Inner {
     /// The person has gone on without what they wrote and Claude never got, so it must not be done later. What comes from
     /// the hub is still news.
     fn let_go(&mut self, at: usize) {
-        if let Some(told) = leave_out_the_persons(&mut self.sessions[at].record.unanswered) {
+        let known = self.transcript(at).is_ok();
+        let unanswered = &mut self.sessions[at].record.unanswered;
+        if let Some(told) = leave_out_the_persons(unanswered, known) {
             self.add(at, vec![told]);
             self.save(at);
         }
@@ -3673,10 +3912,14 @@ impl Run {
             untouched: None,
             cut_off: false,
             urgent: false,
-            git: false,
+            busy: false,
             plain: false,
             outdated: false,
             began_with: vec![],
+            copied: None,
+            settled: false,
+            clears: false,
+            started_with: String::new(),
             to_terminal: false,
             pull_asked: None,
         }
@@ -3711,6 +3954,14 @@ impl Run {
         self.record.in_turn && !self.cut_off
     }
 
+    /// Claude Code ended by itself. Some commands are only in the transcript when they are done, and one that ended it
+    /// would do it again.
+    fn leave_out_begun_commands(&mut self) {
+        let begun = &self.begun;
+        let keep = |m: &Said| !begun.contains(&m.id) || !is_command(&m.text);
+        self.record.unanswered.retain(keep);
+    }
+
     /// The person clears the session, so nothing goes on with a turn that was cut off.
     fn drop_cut_off(&mut self) {
         self.cut_off = false;
@@ -3724,18 +3975,18 @@ impl Run {
     }
 
     fn can_start(&self) -> bool {
-        self.record.session.state == State::Queued && self.process.is_none() && !self.git
+        self.record.session.state == State::Queued && self.process.is_none() && !self.busy
     }
 
     fn takes_slot(&self) -> bool {
-        let starting = self.git && self.record.session.state == State::Queued;
+        let starting = self.busy && self.record.session.state == State::Queued;
         self.is_child() && (self.process.is_some() || starting)
     }
 
     /// Said so itself, and nothing is under way.
     fn is_done(&self) -> bool {
         let last = self.record.reports.last();
-        let quiet = self.process.is_none() && !self.git;
+        let quiet = self.process.is_none() && !self.busy;
         quiet
             && self.record.session.state == State::Stopped
             && last.is_some_and(|r| matches!(r.kind.as_str(), "DONE" | PULL))
@@ -3754,7 +4005,12 @@ impl Run {
         const ITEMS: usize = 20;
         const LETTERS: usize = 1500;
         let mut s = format!("It is {:?}.\n", self.record.session.state).to_lowercase();
-        for i in store.last_of(&self.record.session.id, ITEMS) {
+        let items = store.last_of(&self.record.session.id, ITEMS);
+        // What a sandbox writes outside the conversation is only for the person.
+        for i in items
+            .iter()
+            .filter(|i| ![FROM_SANDBOX, HELP].contains(&&*i.title))
+        {
             let text = cut(&i.text, LETTERS);
             s += &format!("\n{:?} {}\n{text}\n", i.kind, i.title);
             if !i.pictures.is_empty() {
@@ -3790,10 +4046,36 @@ fn is_of_the_moment(text: &str) -> bool {
     text == CUT_OFF || text.starts_with(TIDY)
 }
 
-/// What the person sees when Claude never got so many messages.
-fn told_of_kept(n: usize) -> Option<Item> {
+/// The title of what sbx or something in a sandbox wrote when it went wrong.
+const FROM_SANDBOX: &str = "What the sandbox wrote";
+
+const NOT_CLEARED: &str = "The conversation was not cleared";
+
+/// The title of what the person can do about it.
+const HELP: &str = "What you can do";
+
+fn from_sandbox(said: &str) -> Vec<Item> {
+    match said.trim() {
+        "" => vec![],
+        said => vec![Item::new(Kind::Error, FROM_SANDBOX, said)],
+    }
+}
+
+/// What Claude Code calls something, for the log. That never has what was said, and in a sandbox anything could be
+/// written in its place.
+fn one_word(word: Option<&str>) -> &str {
+    let fits = |c: char| c.is_ascii_lowercase() || c == '_';
+    let word = word.filter(|w| (1..=40).contains(&w.len()) && w.chars().all(fits));
+    word.unwrap_or(UNKNOWN)
+}
+
+/// What the person sees when Claude never got so many messages, or when it isn't `known` whether it did.
+fn told_of_kept(n: usize, known: bool) -> Option<Item> {
     let text = match n {
         0 => return None,
+        _ if !known => {
+            "It isn't known yet what Claude got before this. What it didn't get goes along with the next message.".into()
+        }
         1 => "Claude never got 1 message. It is kept, and goes along with the next one.".into(),
         n => {
             format!("Claude never got {n} messages. They are kept, and go along with the next one.")
@@ -3802,11 +4084,17 @@ fn told_of_kept(n: usize) -> Option<Item> {
     Some(Item::new(Kind::Note, "", text))
 }
 
-/// Take what the person wrote out of the messages that are kept, and say so if there was any.
-fn leave_out_the_persons(kept: &mut Vec<Said>) -> Option<Item> {
+/// Take what the person wrote out of the messages that are kept, and say so if there was any. `known` is as in
+/// `told_of_kept`.
+fn leave_out_the_persons(kept: &mut Vec<Said>, known: bool) -> Option<Item> {
     let before = kept.len();
     kept.retain(|m| m.text.starts_with(MARK));
-    let why = "What you wrote before this and Claude never got isn't sent any more.";
+    let why = match known {
+        true => "What you wrote before this and Claude never got isn't sent any more.",
+        false => {
+            "It isn't known if Claude got what you wrote last before this. It isn't sent again."
+        }
+    };
     (kept.len() < before).then(|| Item::new(Kind::Note, "", why))
 }
 

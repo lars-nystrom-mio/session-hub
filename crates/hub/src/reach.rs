@@ -20,6 +20,8 @@ impl Reach {
     /// The only place where this is decided.
     pub fn of(place: Place, in_terminal: bool) -> Self {
         match place {
+            // It can't be in a terminal yet (#176), and the token is no use there.
+            Place::Sandbox(_) => Reach::Stdio,
             Place::AsInASandbox if !in_terminal => Reach::Stdio,
             Place::AsInASandbox | Place::ThisPc => Reach::Http,
         }
@@ -61,6 +63,8 @@ mod tests {
     fn only_a_sandbox_goes_over_stdio() {
         for in_terminal in [false, true] {
             assert_eq!(Reach::of(Place::ThisPc, in_terminal), Reach::Http);
+            let sandbox = Place::Sandbox("one".into());
+            assert_eq!(Reach::of(sandbox, in_terminal), Reach::Stdio);
         }
         assert_eq!(Reach::of(Place::AsInASandbox, false), Reach::Stdio);
         // Nobody reads its stdout there.

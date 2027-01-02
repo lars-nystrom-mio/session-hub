@@ -89,6 +89,16 @@ impl<T: Into<String>> From<T> for Message {
 /// Raise it when an older hub would misread the files, and teach `read` to bring the old form up to date.
 /// A new field with a default doesn't need it.
 pub const VERSION: u32 = 1;
+/// For a session in a sandbox. Hubs from before there were any refuse it. Otherwise one that ignores `runs_in` would
+/// start the session on this PC.
+pub const IN_A_SANDBOX: u32 = 2;
+
+pub fn version_for(place: &Place) -> u32 {
+    match place.is_sandbox() {
+        true => IN_A_SANDBOX,
+        false => VERSION,
+    }
+}
 
 /// How much of the end of a conversation is read at first when only the end is wanted.
 const PIECE: u64 = 64 * 1024;
@@ -362,13 +372,16 @@ pub fn read_from(bytes: &[u8], id: &str) -> Result<Record, String> {
     let bad = |e: serde_json::Error| format!("not readable at line {}", e.line());
     let v: Value = serde_json::from_slice(bytes).map_err(bad)?;
     match v["version"].as_u64() {
-        Some(n) if n == u64::from(VERSION) => {}
-        Some(n) if n > u64::from(VERSION) => {
+        Some(n) if n == u64::from(VERSION) || n == u64::from(IN_A_SANDBOX) => {}
+        Some(n) if n > u64::from(IN_A_SANDBOX) => {
             return Err(format!("a newer hub wrote it, version {n}"));
         }
         _ => return Err("it has no version that this hub knows".into()),
     }
     let record: Record = serde_json::from_value(v).map_err(|_| "a field is missing or wrong")?;
+    if record.version != version_for(&record.runs_in) {
+        return Err("its version doesn't go with where it runs".into());
+    }
     // The id also names the folder, and goes on Claude Code's command line.
     let fits = record.session.id == id && uuid::Uuid::parse_str(id).is_ok();
     fits.then_some(record).ok_or("its id is wrong".into())
@@ -583,6 +596,27 @@ mod tests {
         assert_eq!(found, [here]);
         assert_eq!(problems.len(), 4, "{problems:?}");
         std::fs::remove_dir_all(s.sessions).unwrap();
+    }
+
+    #[test]
+    fn a_session_in_a_sandbox_has_a_version_that_older_hubs_refuse() {
+        let there = Record {
+            version: IN_A_SANDBOX,
+            runs_in: Place::Sandbox("one".into()),
+            ..record(1)
+        };
+        let id = &there.session.id;
+        let whole = serde_json::to_value(&there).unwrap();
+        assert_eq!(whole["runs_in"], serde_json::json!({"sandbox":"one"}));
+        let read = |v: &Value| read_from(v.to_string().as_bytes(), id);
+        assert_eq!(read(&whole), Ok(there.clone()));
+        // One that lost either would be started in the wrong place.
+        let mut old = whole.clone();
+        old["version"] = VERSION.into();
+        assert!(read(&old).is_err());
+        let mut here = whole;
+        here.as_object_mut().unwrap().remove("runs_in");
+        assert!(read(&here).is_err());
     }
 
     #[test]

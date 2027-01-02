@@ -6,8 +6,9 @@
 use crate::command::output_of;
 use crate::job::Job;
 use crate::launch::{hide_console, without_key};
-use crate::process::{Inside, read_tail};
+use crate::process::{Ids, Inside, LONGEST, read_tail};
 use base64::prelude::*;
+use hub_core::claude::ids_given;
 use serde_json::Value;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
@@ -27,7 +28,7 @@ pub const PATIENCE: Duration = Duration::from_secs(90);
 /// How long `sbx ls` gets.
 const TIME_TO_LIST: Duration = Duration::from_secs(10);
 /// The largest transcript that is taken from a sandbox, in bytes, so that one can't fill the disk.
-const LARGEST: u64 = 1024 * 1024 * 1024;
+const LARGEST: u64 = 512 * 1024 * 1024;
 /// How sbx ends when it couldn't run the command.
 const NOT_RUN: i32 = 125;
 
@@ -58,6 +59,8 @@ pub enum Why {
     Silent,
     /// The transcript is there and couldn't be fetched, or it isn't known whether it is there.
     NotFetched,
+    /// The same, since it has more than is taken. Nothing is left of the last process.
+    TooLarge,
     /// sbx couldn't run anything in it.
     NotRun,
 }
@@ -69,7 +72,7 @@ fn trouble(why: Why, said: impl ToString) -> Trouble {
 
 /// What a sandbox answered when it had ended what was left of a conversation.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Settled {
+enum Settled {
     /// The transcript was copied.
     Copied,
     /// It said that it has none.
@@ -105,7 +108,6 @@ impl Sandbox {
         let after = move || match sandbox.has_stopped() {
             Ok(false) => sandbox
                 .settle(conversation, &to)
-                .map(drop)
                 .map_err(|t| format!("{:?}", t.why)),
             // Nothing runs in it, and it shouldn't be started only for this.
             Ok(true) => Err("it has stopped".into()),
@@ -119,8 +121,9 @@ impl Sandbox {
     }
 
     /// End what is left of a conversation's last process, and copy the transcript to this file. Until this has gone well,
-    /// neither that it is safe to start nor what Claude has been given is known. Takes time.
-    pub fn settle(&self, conversation: Uuid, to: &Path) -> Result<Settled, Trouble> {
+    /// neither that it is safe to start nor what Claude has been given is known. Gives the ids of the messages that it
+    /// has. There is no file when the sandbox said that it has no transcript. Takes time.
+    pub fn settle(&self, conversation: Uuid, to: &Path) -> Result<Ids, Trouble> {
         // An old copy must not be taken for this one.
         match std::fs::remove_file(to) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(trouble(Why::NotFetched, e)),
@@ -157,10 +160,12 @@ impl Sandbox {
             Ok(None) => return Err(trouble(Why::NotFetched, said)),
             Err(why) => return Err(trouble(why, said)),
         };
-        if settled == Settled::Copied {
-            std::fs::rename(&part, to).map_err(|e| trouble(Why::NotFetched, e))?;
+        if settled == Settled::NoTranscript {
+            return Ok(Ids::default());
         }
-        Ok(settled)
+        let not = |e| trouble(Why::NotFetched, e);
+        std::fs::rename(&part, to).map_err(not)?;
+        ids_given(to).map(Ids::new).map_err(not)
     }
 
     fn has_stopped(&self) -> Result<bool, Trouble> {
@@ -227,16 +232,32 @@ fn take_answer(mut from: impl BufRead, to: &Path) -> Result<Option<Settled>, Why
         return Ok(None);
     };
     if size > LARGEST {
-        return Err(Why::NotFetched);
+        return Err(Why::TooLarge);
     }
     let copy = || {
         let mut file = File::create(to)?;
-        let copied = io::copy(&mut from.take(size), &mut file)?;
-        file.flush()?;
-        io::Result::Ok(copied)
+        let (mut from, mut copied, mut line) = (from.take(size), 0, 0);
+        loop {
+            let part = from.fill_buf()?;
+            if part.is_empty() {
+                return io::Result::Ok(copied);
+            }
+            // Whoever reads it holds a whole line.
+            for b in part {
+                line = if *b == b'\n' { 0 } else { line + 1 };
+                if line > LONGEST {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+            }
+            file.write_all(part)?;
+            let n = part.len();
+            copied += n as u64;
+            from.consume(n);
+        }
     };
     match copy() {
         Ok(copied) if copied == size => Ok(Some(Settled::Copied)),
+        Err(e) if e.kind() == ErrorKind::InvalidData => Err(Why::TooLarge),
         _ => Err(Why::NotFetched),
     }
 }
@@ -280,7 +301,7 @@ mod tests {
         assert_eq!(take("hub free 4\nabc"), Err(Why::NotFetched));
         assert_eq!(
             take(&format!("hub free {}\n", LARGEST + 1)),
-            Err(Why::NotFetched)
+            Err(Why::TooLarge)
         );
         assert_eq!(take("hub ended 4\na\r\nb"), Ok(Some(Settled::Copied)));
         assert_eq!(std::fs::read(&to).unwrap(), b"a\r\nb");

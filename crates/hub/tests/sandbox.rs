@@ -2,8 +2,8 @@
 mod common;
 
 use common::{Folder, LONG, Made};
-use hub::process::{Output, Process};
-use hub::sandbox::{Sandbox, Settled, Why};
+use hub::process::{Ids, Output, Process};
+use hub::sandbox::{Sandbox, Why};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
@@ -20,7 +20,7 @@ struct Try {
     conversation: Uuid,
 }
 
-type Ended = (String, bool, Option<Result<(), String>>);
+type Ended = (String, bool, Option<Result<Ids, String>>);
 
 impl Try {
     fn new() -> Self {
@@ -41,7 +41,7 @@ impl Try {
         self.folder.0.join("transcript.jsonl")
     }
 
-    fn settle(&self) -> Result<Settled, Why> {
+    fn settle(&self) -> Result<Ids, Why> {
         let settled = self.sandbox.settle(self.conversation, &self.copy());
         settled.map_err(|t| t.why)
     }
@@ -74,7 +74,7 @@ fn until_line(from: &Receiver<Output>, kind: &str) -> Value {
     loop {
         match from.recv_timeout(LONG).expect("a line") {
             Output::Line(v) if v["type"] == kind => return v,
-            Output::Line(_) => {}
+            Output::Line(_) | Output::Left => {}
             Output::Ended { why, .. } => panic!("ended before {kind}: {why}"),
         }
     }
@@ -114,7 +114,7 @@ fn claude_code_can_end_at_once_with_input_on_its_way() {
     assert!(why.starts_with("exit code: 1\n"), "{why}");
     assert!(why.contains("No conversation found"));
     assert!(!p.is_stopping());
-    assert_eq!((by_app, after), (false, Some(Ok(()))));
+    assert_eq!((by_app, after), (false, Some(Ok(Ids::default()))));
     assert_eq!(t.made.calls(), ["start", "free"]);
 }
 
@@ -126,7 +126,7 @@ fn what_goes_on_inside_is_ended_before_the_end_is_told() {
     until_line(&rx, "system");
     p.stop(Duration::ZERO);
     let (_, by_app, after) = until_ended(&rx);
-    assert_eq!((by_app, after), (true, Some(Ok(()))));
+    assert!(by_app && after.unwrap().is_ok());
     assert_eq!(t.made.calls(), ["start", "ended"]);
     let copy = std::fs::read(t.copy()).unwrap();
     assert!(!copy.is_empty());
@@ -203,13 +203,14 @@ fn so_has_seeing_to_what_is_left() {
 #[test]
 fn a_conversation_that_is_not_known_is_never_taken_for_none() {
     let t = Try::new();
-    assert_eq!(t.settle(), Ok(Settled::NoTranscript));
+    assert_eq!(t.settle(), Ok(Ids::default()));
+    assert!(!t.copy().exists());
     let (mut p, rx) = t.start(false);
     say(&p, "hello");
     until_line(&rx, "result");
     p.stop(LONG);
     until_ended(&rx);
-    assert_eq!(t.settle(), Ok(Settled::Copied));
+    assert!(t.settle().is_ok());
     assert!(t.copy().exists());
     for (does, why) in [
         ("cut", Why::NotFetched),
