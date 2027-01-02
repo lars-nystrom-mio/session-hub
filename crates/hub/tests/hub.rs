@@ -2822,6 +2822,12 @@ fn a_plan_waits_for_the_persons_go() {
     );
     ask("start_session", delivery("shop#12"), "Started shop-12");
     assert_eq!(session(&hub, "shop-12").item.as_deref(), Some("shop#12"));
+    // What is added after the go needs no new one.
+    let mut added = approved_without_question(&approved);
+    let item = json!({"repo":"shop","id":14,"title":"Added","start":"now"});
+    added["items"].as_array_mut().unwrap().push(item);
+    ask("plan", added, "The plan is saved");
+    ask("start_session", delivery("shop#14"), "Started shop-14");
     // It stays in view as it ended, and nothing more is started from it.
     ask("plan", json!({"clear":true}), "The plan is over");
     let plan = session(&hub, "Beställningar").plan.unwrap();
