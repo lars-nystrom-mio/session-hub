@@ -21,6 +21,8 @@ from model import Model
 
 ROOT = Path(__file__).resolve().parents[2]
 PYWINPTY = ROOT / "target/real/pip"
+# The same hub, but with its tools over stdin and stdout, as for sessions in a sandbox.
+AS_IN_A_SANDBOX = ROOT / "target/debug/examples/as-in-a-sandbox.exe"
 KEPT = ("SystemRoot SystemDrive windir ComSpec PATHEXT ProgramFiles ProgramData OS NUMBER_OF_PROCESSORS "
         "PROCESSOR_ARCHITECTURE").split()
 NO_WINDOW = 0x0800_0000
@@ -238,7 +240,7 @@ class Hub:
 
     def __init__(self, scratch, program=ROOT / "target/debug/session-hub.exe"):
         if not program.exists():
-            raise FileNotFoundError(f"{program} is missing. Run cargo build first.")
+            raise FileNotFoundError(f"{program} is missing. Build it first, see README.md.")
         self.scratch = scratch
         address = scratch.data / "hub.json"
         address.unlink(missing_ok=True)

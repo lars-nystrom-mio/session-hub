@@ -25,7 +25,7 @@ pub struct Launch<'a> {
     pub permission_mode: &'a str,
     /// The role's instructions. In a file, since claude.cmd can't take line breaks in an argument.
     pub role_file: &'a Path,
-    /// The hub's own tools. In a file, so that its token stays off the command line.
+    /// The hub's own tools. In a file, so that the token for them stays off the command line.
     pub mcp_file: &'a Path,
 }
 

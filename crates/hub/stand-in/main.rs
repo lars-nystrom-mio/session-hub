@@ -18,6 +18,8 @@
 //! | `late` | costs a dollar more after the turn has ended |
 //! | `die`, `/die` | ends in the middle of the turn, with something on stderr |
 //! | `call` | uses one of the hub's tools: `call report {"kind":"DONE",…}` |
+//! | `smuggle` | does the same with a control request, whatever the MCP settings say. Claude Code never does |
+//! | `hangup` | does the same over stdout in a sandbox, and dies before it has the answer |
 //! | `/compact` | replaces what was said with a summary |
 //! | `notes` | says what it was given when it was compacted |
 //! | `instructions` | says the instructions that it goes by |
@@ -49,6 +51,12 @@
 //!
 //! With a file `api-key` in Claude Code's folder it says that it runs on a key, as with a key helper in the settings.
 //!
+//! With a file `denied` there it goes by an organization's list that the hub's tools aren't on: it leaves their server
+//! out, unless the server is of the type `sdk`. Claude Code doesn't look for those in the lists.
+//!
+//! The messages to a server of that type are control requests on stdout. All of them need an answer, also notifications.
+//! When one gets an error, the server has failed and its tools aren't there.
+//!
 //! `agents` as an argument prints the file `open.json` from there: the sessions that are open in terminals.
 //!
 //! Without `-p` it is in a terminal: each line on stdin is what the person types there. `/clear` and `/resume <id>` go to
@@ -71,6 +79,8 @@ struct Claude {
     transcript: PathBuf,
     /// The file with the hub's address and this session's token.
     mcp: Option<String>,
+    /// How it went with the hub's tools, as `mcp_servers` has it.
+    servers: Value,
     input: Receiver<Value>,
     /// Called when the conversation has been compacted, if the hub asked for it, and what it answered.
     hook: Option<String>,
@@ -184,6 +194,7 @@ fn main() {
         mode: value("--permission-mode").unwrap_or("manual".into()),
         transcript,
         mcp: value("--mcp-config"),
+        servers: json!([]),
         input,
         hook: None,
         given: String::new(),
@@ -195,6 +206,9 @@ fn main() {
         cost: cost_in(&before),
         wakes: job.then(|| Instant::now() + Duration::from_millis(900)),
     };
+    if claude.connect().is_err() {
+        return claude.end();
+    }
     while let Some(next) = claude.next_message() {
         claude.turn(&next);
     }
@@ -475,7 +489,7 @@ impl Claude {
         };
         self.out(json!({"type":"system","subtype":"init",
             "cwd":std::env::current_dir().unwrap_or_default(),"tools":["Bash","Read","AskUserQuestion"],
-            "mcp_servers":[{"name":"hub","status":"connected"}],"model":self.model,
+            "mcp_servers":self.servers,"model":self.model,
             "permissionMode":self.mode(),
             "apiKeySource":key,"claude_code_version":"2.1.358"}));
 
@@ -489,7 +503,15 @@ impl Claude {
             "tool" => self.read_a_file(),
             "permission" | "/ask" => self.ask_permission(),
             "question" => self.ask_a_question(),
-            "call" => self.use_the_hub(body),
+            "call" => self.use_the_hub(body, self.is_over_stdio()),
+            "hangup" => {
+                let (_, call) = body.split_once(' ').expect("a tool");
+                let (tool, input) = call.split_once(' ').expect("the arguments");
+                let input = serde_json::from_str(input).expect("the arguments are JSON");
+                self.ask_for_tool(tool, &input);
+                std::process::exit(3);
+            }
+            "smuggle" => self.use_the_hub(body, true),
             "background" => self.leave_running(body),
             "wakeup" => self.set_a_timer(),
             "job" => self.set_a_job(),
@@ -639,7 +661,75 @@ impl Claude {
         self.say_all("I'll look every hour.")
     }
 
-    fn use_the_hub(&mut self, text: &str) -> Result<(), Cut> {
+    fn is_over_stdio(&self) -> bool {
+        server(self.mcp.as_ref())["type"] == "sdk"
+    }
+
+    /// Before the first turn. Fails when there is nobody to answer any more.
+    fn connect(&mut self) -> Result<(), Cut> {
+        let denied = projects_dir().with_file_name("denied").exists();
+        if server(self.mcp.as_ref()).is_null() || denied && !self.is_over_stdio() {
+            return Ok(());
+        }
+        let mut status = "connected";
+        if self.is_over_stdio() {
+            for message in [
+                json!({"id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+                json!({"method":"notifications/initialized"}),
+                json!({"id":1,"method":"tools/list"}),
+            ] {
+                let id = self.send_mcp(message);
+                let answer = loop {
+                    let v = self.input.recv().map_err(|_| Cut::InputClosed)?;
+                    if is_answer(&v, &id) {
+                        break v;
+                    }
+                    self.receive(&v);
+                };
+                if answer["response"]["subtype"] != "success" {
+                    status = "failed";
+                    break;
+                }
+            }
+        }
+        self.servers = json!([{"name":"hub","status":status}]);
+        Ok(())
+    }
+
+    fn send_mcp(&self, mut message: Value) -> String {
+        message["jsonrpc"] = "2.0".into();
+        let id = Uuid::new_v4().to_string();
+        self.out(json!({"type":"control_request","request_id":id,"request":
+            {"subtype":"mcp_message","server_name":"hub","message":message}}));
+        id
+    }
+
+    fn ask_for_tool(&self, tool: &str, input: &Value) -> String {
+        let params = json!({"name":tool,"arguments":input});
+        self.send_mcp(json!({"id":2,"method":"tools/call","params":params}))
+    }
+
+    /// Call a tool over stdin and stdout, and take what else comes meanwhile.
+    fn call_over_stdio(&mut self, tool: &str, input: &Value) -> Result<(String, bool), Cut> {
+        let id = self.ask_for_tool(tool, input);
+        loop {
+            let v = self.input.recv().map_err(|_| Cut::InputClosed)?;
+            if is_answer(&v, &id) {
+                let r = &v["response"];
+                return Ok(match r["error"].as_str() {
+                    Some(e) => (e.into(), true),
+                    None => told(&r["response"]["mcp_response"]),
+                });
+            }
+            if self.receive(&v) {
+                let params = json!({"requestId":2});
+                self.send_mcp(json!({"method":"notifications/cancelled","params":params}));
+                return Err(Cut::Interrupted);
+            }
+        }
+    }
+
+    fn use_the_hub(&mut self, text: &str, over_stdio: bool) -> Result<(), Cut> {
         let mut words = text.splitn(3, ' ').skip(1);
         let (tool, input) = (words.next().unwrap_or(""), words.next().unwrap_or("{}"));
         // The hub may have added something after it.
@@ -649,7 +739,12 @@ impl Claude {
             .and_then(Result::ok)
             .expect("the arguments are JSON");
         let id = self.call(&format!("mcp__hub__{tool}"), input.clone());
-        let (text, failed) = post(self.mcp.as_ref(), tool, &input);
+        let (text, failed) = match over_stdio {
+            true => self.call_over_stdio(tool, &input).inspect_err(|_| {
+                self.returned(&id, "This call was stopped while running.", true);
+            })?,
+            false => post(self.mcp.as_ref(), tool, &input),
+        };
         self.returned(&id, &text, failed);
         self.say_all(&format!("The hub said: {text}"))
     }
@@ -840,10 +935,27 @@ fn written(content: &Value, text: &str) -> Value {
     }
 }
 
-/// Call a tool over MCP, with only what this one server needs.
-fn post(mcp: Option<&String>, tool: &str, input: &Value) -> (String, bool) {
+/// The hub's server in the MCP settings.
+fn server(mcp: Option<&String>) -> Value {
     let file = std::fs::read(mcp.expect("--mcp-config")).unwrap();
-    let hub = &serde_json::from_slice::<Value>(&file).unwrap()["mcpServers"]["hub"];
+    let all: Value = serde_json::from_slice(&file).unwrap();
+    all["mcpServers"]["hub"].clone()
+}
+
+fn is_answer(v: &Value, request: &str) -> bool {
+    v["type"] == "control_response" && v["response"]["request_id"] == request
+}
+
+/// What a tool said, and whether that is an error.
+fn told(answer: &Value) -> (String, bool) {
+    let result = &answer["result"];
+    let text = result["content"][0]["text"].as_str().unwrap_or("").into();
+    (text, result["isError"] == true)
+}
+
+/// Call a tool over HTTP, with only what this one server needs.
+fn post(mcp: Option<&String>, tool: &str, input: &Value) -> (String, bool) {
+    let hub = server(mcp);
     let host = hub["url"].as_str().unwrap().trim_start_matches("http://");
     let host = host.trim_end_matches("/mcp");
     let token = hub["headers"]["Authorization"].as_str().unwrap();
@@ -859,8 +971,5 @@ fn post(mcp: Option<&String>, tool: &str, input: &Value) -> (String, bool) {
     .unwrap();
     let answer = std::io::read_to_string(s).unwrap();
     let (_, answer) = answer.split_once("\r\n\r\n").unwrap();
-    let answer: Value = serde_json::from_str(answer).unwrap();
-    let result = &answer["result"];
-    let text = result["content"][0]["text"].as_str().unwrap_or("").into();
-    (text, result["isError"] == true)
+    told(&serde_json::from_str(answer).unwrap())
 }
