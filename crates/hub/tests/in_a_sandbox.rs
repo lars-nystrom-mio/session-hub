@@ -534,7 +534,7 @@ fn without_sandboxes_it_never_starts_on_this_pc() {
     t.hub = Some(start(&t.folder, None));
     assert_eq!(
         t.fails(&two, "hello again"),
-        "Sessions can't run in a sandbox yet."
+        "Docker Sandboxes (sbx) isn't on this computer. The app looks for it when the hub starts."
     );
     assert!(!t.is_on_this_pc(&two));
 }

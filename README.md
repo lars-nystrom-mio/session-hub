@@ -27,7 +27,7 @@ To look at the window with made-up conversations, without Claude Code: `cargo ru
 
 Deliveries can run in a [Docker sandbox](https://docs.docker.com/ai/sandboxes/) instead of on your computer. They then work in the sandbox's own clone of the repository, and don't ask for permission unless you choose that they do. What they can reach is up to the sandbox. You make one for each repository. The app never makes, changes or removes any.
 
-1. Install Docker Sandboxes, so that `sbx` is on your PATH. The app looks for it when the hub starts, so run `target\app\session-hub.exe quit` and open the window again.
+1. Install Docker Sandboxes, so that `sbx` is on your PATH. The app looks for it when the hub starts. If it was running already, run `target\app\session-hub.exe quit` and open the window again.
 2. Make the sandbox, always with `--clone`. If the repository has an `sbxenv.yaml`:
 
    ```powershell
