@@ -338,6 +338,98 @@ fn nothing_starts_when_it_is_not_certain() {
     assert_eq!(t.times(&two, "Brief from the orchestrator"), 1);
 }
 
+const OAUTH: &str = "oauth · anthropic";
+const PLAN: &str = "firstParty - - plan -";
+
+#[test]
+fn it_only_starts_on_the_subscription() {
+    let (t, two) = Try::with_two("hello");
+    let starts = || t.made.calls().iter().filter(|c| *c == "start").count();
+    for (n, (docker, inside, why, help)) in [
+        (
+            "apikey · anthropic",
+            PLAN,
+            "would run on an API key",
+            "sbx secret rm",
+        ),
+        ("not configured", PLAN, "isn't signed in", "/login"),
+        ("something new", PLAN, "It isn't known if", "sbx inspect"),
+        (
+            OAUTH,
+            "firstParty claude.ai ANTHROPIC_API_KEY no-plan -",
+            "would run on an API key",
+            "settings.json",
+        ),
+        (
+            OAUTH,
+            "firstParty none - no-plan -",
+            "isn't signed in",
+            "/login",
+        ),
+        (OAUTH, "nonsense", "It isn't known if", "sbx inspect"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        t.stop(&two);
+        t.until(&two, State::Stopped);
+        t.made.signed_in(docker, inside);
+        let (before, began) = (t.items(&two).len(), starts());
+        let failed = t.fails(&two, &format!("message {n}."));
+        assert!(failed.contains(why), "{docker}, {inside}: {failed}");
+        assert_eq!(starts(), began);
+        let said = t.items(&two).split_off(before);
+        let helps = |i: &Item| i.title == "What you can do" && i.text.contains(help);
+        assert!(said.iter().any(helps), "{said:?}");
+        // What else sbx lists is for nobody.
+        assert!(!said.iter().any(|i| i.text.contains("a-stored-secret")));
+        // The orchestrator gets the reason, and not what to do about it.
+        let told = format!("[hub] Session two could not start: {failed} It won't go on");
+        wait_for("told", || {
+            let mut items = t.items(&t.one).into_iter();
+            items.find(|i| i.text.starts_with(&told))
+        });
+        assert!(!t.items(&t.one).iter().any(|i| i.text.contains(help)));
+        t.made.signed_in(OAUTH, PLAN);
+        t.turn(&two, "go on");
+        assert_eq!(t.times(&two, &format!("message {n}.")), 1);
+        t.until(&two, State::Idle);
+    }
+}
+
+#[test]
+fn a_session_that_turns_out_to_run_on_a_key_is_ended() {
+    let (t, two) = Try::with_two("hello");
+    let key = t.made.folder.join("claude").join("api-key");
+    // Docker's own helper is no key.
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    std::fs::write(&key, "").unwrap();
+    t.made
+        .signed_in(OAUTH, "firstParty apiKeyHelper apiKeyHelper no-plan docker");
+    t.turn(&two, "hello again");
+    let session = t.until(&two, State::Idle);
+    assert_eq!(session.actual.unwrap().key, None);
+    // Another one came into the settings after the sandbox was asked.
+    t.stop(&two);
+    t.until(&two, State::Stopped);
+    t.made.signed_in(OAUTH, PLAN);
+    t.send(&two, "slow and steady");
+    wait_for("ended", || {
+        let last = t.items(&two).pop()?;
+        (last.kind == Kind::Error && last.text.contains("ran on an API key")).then_some(())
+    });
+    t.until(&two, State::Stopped);
+    wait_for("told", || {
+        let told = "[hub] Session two was ended by the app, since it ran on an API key";
+        let mut items = t.items(&t.one).into_iter();
+        items.find(|i| i.text.starts_with(told))
+    });
+    // It can go on when the key is gone.
+    std::fs::remove_file(&key).unwrap();
+    t.turn(&two, "and again");
+}
+
 #[test]
 fn what_the_sandbox_wrote_is_only_for_the_person() {
     let (t, two) = Try::with_two("hello");

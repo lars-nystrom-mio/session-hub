@@ -59,6 +59,12 @@ impl Made {
         std::fs::write(self.folder.join("does"), word).unwrap();
     }
 
+    /// What it is signed in with: what sbx says, and what Claude Code there says. See the stand-in.
+    pub fn signed_in(&self, auth_mode: &str, inside: &str) {
+        std::fs::write(self.folder.join("auth-mode"), auth_mode).unwrap();
+        std::fs::write(self.folder.join("sign-in"), inside).unwrap();
+    }
+
     pub fn stop(&self) {
         std::fs::write(self.folder.join("stopped"), "").unwrap();
     }

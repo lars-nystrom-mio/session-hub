@@ -25,6 +25,7 @@ use uuid::Uuid;
 const START: &str = include_str!("inside/start.sh");
 const END: &str = include_str!("inside/end.sh");
 const WORKTREE: &str = include_str!("inside/worktree.sh");
+const SIGN_IN: &str = include_str!("inside/sign-in.sh");
 
 /// How long each step gets: to end what is left and give the transcript, to get ready, and for Claude Code to get going.
 /// Ending what is left can take 36 seconds, and a sandbox that has stopped is started first. In the trial that took 3
@@ -32,6 +33,8 @@ const WORKTREE: &str = include_str!("inside/worktree.sh");
 pub const PATIENCE: Duration = Duration::from_secs(90);
 /// How long `sbx ls` gets.
 const TIME_TO_LIST: Duration = Duration::from_secs(10);
+/// How long `sbx inspect` gets.
+const TIME_TO_INSPECT: Duration = Duration::from_secs(10);
 /// And when a window waits for it. Less than `Timing::patience` in `client.rs`, or the window takes the hub for gone.
 const TIME_TO_LOOK: Duration = Duration::from_secs(6);
 /// The largest transcript that is taken from a sandbox, in bytes, so that one can't fill the disk.
@@ -86,6 +89,24 @@ pub enum Why {
     ServerSilent,
     /// Git there failed in another way.
     Git,
+    /// sbx on this PC signs in with an API key.
+    KeyStored,
+    /// Claude Code there would use an API key that it has found.
+    KeyInside,
+    /// It has no sign-in with a subscription.
+    NotSignedIn,
+    /// It isn't known what it is signed in with.
+    SignInUnknown,
+}
+
+/// How a session in a sandbox is on the person's subscription.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SignIn {
+    /// Claude Code there has the sign-in, or a stand-in for it.
+    Own,
+    /// It has Docker's `apiKeyHelper`, which gives a fixed word that sbx on this PC replaces with the sign-in. Claude Code
+    /// takes it for a key.
+    ByProxy,
 }
 
 /// A sandbox's own clone of a repository of the person's.
@@ -226,6 +247,27 @@ impl Sandbox {
     pub fn clone_with(&self, folder: &Path) -> Result<Cloned, Trouble> {
         let listed = self.listed()?.ok_or(trouble(Why::Missing, ""))?;
         clone_in(&listed["mounts"], folder).ok_or(trouble(Why::NoClone, ""))
+    }
+
+    /// Whether sbx on this PC signs in to Claude with the person's subscription for it. Nothing in the sandbox can answer
+    /// for it. An error when it doesn't, or when that isn't known. Starts nothing. Takes time.
+    pub fn signs_in(&self) -> Result<(), Trouble> {
+        let mut c = Command::new(&self.sbx);
+        c.args(["inspect", &self.name]);
+        without_key(&mut c);
+        // It also lists the names of stored secrets, so nothing of it is told, also when it fails.
+        let all = output_of(c, "sbx inspect", TIME_TO_INSPECT);
+        let all = all.map_err(|_| trouble(Why::SignInUnknown, ""))?;
+        auth_mode_in(&all).map_err(|why| trouble(why, ""))
+    }
+
+    /// Whether Claude Code would run on the subscription in this folder of the sandbox's. `signs_in` has to have said so
+    /// first, since a stand-in for a sign-in looks the same whatever sbx replaces it with. Takes time.
+    pub fn signed_in(&self, folder: &str) -> Result<SignIn, Trouble> {
+        let mut c = self.run(&[], SIGN_IN, "hub-sign-in");
+        c.args([folder, "claude"]);
+        let answer = self.hear(c, self.patience, Why::SignInUnknown, sign_in_in);
+        answer.map(|(how, _)| how)
     }
 
     /// Make a worktree with this name in the clone, on the newest commit of the server's default branch, or find the
@@ -479,6 +521,48 @@ fn about_worktree_in(from: impl BufRead) -> Result<Option<AboutWorktree>, Why> {
     })
 }
 
+/// From what `sbx inspect` writes for a person. What it can say isn't documented. Seen are `oauth · anthropic` and `not
+/// configured`, and only the first is a sign-in with the subscription.
+fn auth_mode_in(all: &str) -> Result<(), Why> {
+    let mut modes = all.lines().filter_map(|l| {
+        let mode = l.trim().strip_prefix("Auth mode:")?;
+        let words = mode.split(|c: char| !c.is_ascii_alphanumeric());
+        let words = words.filter(|w| !w.is_empty());
+        Some(words.collect::<Vec<_>>().join(" ").to_lowercase())
+    });
+    let (mode, more) = (modes.next(), modes.next());
+    match mode.as_deref().filter(|_| more.is_none()) {
+        Some("oauth anthropic") => Ok(()),
+        Some("not configured") => Err(Why::NotSignedIn),
+        // Believed, from the texts in the program.
+        Some("apikey anthropic" | "api key anthropic") => Err(Why::KeyStored),
+        _ => Err(Why::SignInUnknown),
+    }
+}
+
+/// Read the line that `inside/sign-in.sh` writes. `None` when it isn't an answer.
+fn sign_in_in(from: impl BufRead) -> Result<Option<SignIn>, Why> {
+    let mut line = vec![];
+    let _ = from.take(300).read_until(b'\n', &mut line);
+    let line = String::from_utf8_lossy(&line);
+    let words: Vec<&str> = match line.strip_suffix('\n') {
+        Some(l) => l.split(' ').collect(),
+        None => return Ok(None),
+    };
+    let ["hub", "sign-in", provider, token, key, plan, helper] = words[..] else {
+        return Ok(None);
+    };
+    match (provider, token, key, plan, helper) {
+        ("firstParty", "apiKeyHelper", "apiKeyHelper", _, "docker") => Ok(Some(SignIn::ByProxy)),
+        ("firstParty", "-" | "claude.ai", "-", "plan", _)
+        | ("firstParty", "CLAUDE_CODE_OAUTH_TOKEN", "-", _, _) => Ok(Some(SignIn::Own)),
+        ("firstParty", "none", "-", _, _) => Err(Why::NotSignedIn),
+        ("firstParty", "ANTHROPIC_AUTH_TOKEN", _, _, _) => Err(Why::KeyInside),
+        ("firstParty", _, key, _, _) if key != "-" => Err(Why::KeyInside),
+        _ => Err(Why::SignInUnknown),
+    }
+}
+
 /// Read what `inside/end.sh` writes, with the transcript to this file. `None` when it isn't an answer.
 fn take_answer(mut from: impl BufRead, to: &Path) -> Result<Option<Settled>, Why> {
     let mut line = vec![];
@@ -717,6 +801,86 @@ mod tests {
     }
 
     #[test]
+    fn only_a_sign_in_with_the_subscription_counts() {
+        let mode =
+            |mode: &str| auth_mode_in(&format!("  State:  running\n  Auth mode:    {mode}\r\n"));
+        assert_eq!(mode("oauth · anthropic"), Ok(()));
+        for (other, why) in [
+            ("not configured", Why::NotSignedIn),
+            ("apikey · anthropic", Why::KeyStored),
+            ("", Why::SignInUnknown),
+            ("oauth", Why::SignInUnknown),
+            ("oauth · openai", Why::SignInUnknown),
+            ("oauth · anthropic, apikey · openai", Why::SignInUnknown),
+            (
+                "oauth · anthropic\n  Auth mode: oauth · anthropic",
+                Why::SignInUnknown,
+            ),
+        ] {
+            assert_eq!(mode(other), Err(why), "{other}");
+        }
+        assert_eq!(auth_mode_in("Secrets: x"), Err(Why::SignInUnknown));
+    }
+
+    #[test]
+    fn what_claude_code_says_of_its_sign_in() {
+        let take = |from: &str| sign_in_in(format!("hub sign-in {from}\n").as_bytes());
+        for (said, how) in [
+            ("firstParty - - plan -", SignIn::Own),
+            ("firstParty claude.ai - plan -", SignIn::Own),
+            (
+                "firstParty CLAUDE_CODE_OAUTH_TOKEN - no-plan -",
+                SignIn::Own,
+            ),
+            (
+                "firstParty apiKeyHelper apiKeyHelper no-plan docker",
+                SignIn::ByProxy,
+            ),
+        ] {
+            assert_eq!(take(said), Ok(Some(how)), "{said}");
+        }
+        for (said, why) in [
+            ("firstParty none - no-plan -", Why::NotSignedIn),
+            (
+                "firstParty none ANTHROPIC_API_KEY no-plan -",
+                Why::KeyInside,
+            ),
+            (
+                "firstParty claude.ai ANTHROPIC_API_KEY no-plan docker",
+                Why::KeyInside,
+            ),
+            (
+                "firstParty ANTHROPIC_AUTH_TOKEN - no-plan -",
+                Why::KeyInside,
+            ),
+            (
+                "firstParty apiKeyHelper apiKeyHelper no-plan other",
+                Why::KeyInside,
+            ),
+            (
+                "firstParty apiKeyHelper apiKeyHelper no-plan -",
+                Why::KeyInside,
+            ),
+            // A sign-in without a plan is paid for in another way.
+            ("firstParty - - no-plan -", Why::SignInUnknown),
+            ("firstParty new - plan -", Why::SignInUnknown),
+            ("bedrock - - no-plan -", Why::SignInUnknown),
+            ("- - - plan -", Why::SignInUnknown),
+        ] {
+            assert_eq!(take(said), Err(why), "{said}");
+        }
+        for no_answer in [
+            "",
+            "hub sign-in",
+            "hub sign-in firstParty - - plan -",
+            "hi\n",
+        ] {
+            assert_eq!(sign_in_in(no_answer.as_bytes()), Ok(None), "{no_answer:?}");
+        }
+        assert_eq!(take("firstParty - - plan - more"), Ok(None));
+    }
+
+    #[test]
     fn a_name_is_never_a_flag() {
         for good in ["a", "session-hub", "x_1.y"] {
             assert!(Sandbox::is_name(good), "{good}");
@@ -736,7 +900,7 @@ mod tests {
         let (c, _) = s.start("/c/x", Uuid::nil(), &["-p".into()], "Be good.");
         for k in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
             assert!(c.get_envs().any(|(n, v)| n == k && v.is_none()), "{k}");
-            assert!(START.contains(k));
+            assert!(START.contains(k) && SIGN_IN.contains(k));
         }
         assert!(c.get_args().all(|a| a != "--bare" && a != "-e"));
     }

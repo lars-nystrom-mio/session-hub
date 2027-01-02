@@ -9,8 +9,10 @@
 //! | `locks/<conversation>` | the pid of the Claude Code that has the conversation. It goes on when this process is killed |
 //! | `mounts` | what sbx says is mounted there, a line for each. The first is the person's checkout |
 //! | `clone` | the sandbox's clone of it, if the test has made one |
+//! | `auth-mode` | what `sbx inspect` says that it is signed in with. `oauth · anthropic` when there is no such file |
+//! | `sign-in` | what Claude Code there says of it, as in `src/inside/sign-in.sh`. A plan when there is no such file |
 //! | `stopped` | the sandbox has stopped. `exec` starts it, and takes the file away |
-//! | `calls` | a line for each `exec` that did something: `start`, `busy`, or what the others answered |
+//! | `calls` | a line for each `exec` that did something: `start`, `busy`, or what the others answered. Not for `sign-in.sh` |
 //! | `does` | has one of the words below |
 //!
 //! | Word | What goes wrong |
@@ -81,6 +83,17 @@ fn main() {
         println!("{}", json!(list.collect::<Vec<_>>()));
         return;
     }
+    if args[0] == "inspect" {
+        let inside = all.join(&args[1]);
+        if !inside.is_dir() {
+            eprintln!("error: sandbox '{}' not found", args[1]);
+            exit(1);
+        }
+        let mode = std::fs::read_to_string(inside.join("auth-mode"));
+        let mode = mode.unwrap_or("oauth · anthropic".into());
+        println!("  State:       running\n  Auth mode:   {mode}\n  Secrets:     a-stored-secret");
+        return;
+    }
     assert_eq!(args[0], "exec");
     let mut rest = args[1..].iter().map(String::as_str).peekable();
     let (mut input, mut folder) = (false, None);
@@ -111,20 +124,32 @@ fn main() {
     if called == "hub-worktree" {
         return worktree(&inside, does, &rest.collect::<Vec<_>>());
     }
+    if called == "hub-sign-in" {
+        let folder = rest.next().expect("a folder");
+        is_there(&inside, folder);
+        assert_eq!(rest.next(), Some("claude"));
+        let says = std::fs::read_to_string(inside.join("sign-in"));
+        let says = says.unwrap_or("firstParty - - plan -".into());
+        return out(&format!("hub sign-in {says}"));
+    }
     let conversation = rest.next().expect("a conversation");
     std::fs::create_dir_all(inside.join("locks")).unwrap();
     match called {
         "hub-start" => {
             assert!(input);
-            let folder = folder.expect("a folder to work in");
-            if let Some((_, there)) = folder.split_once("/.claude/worktrees/") {
-                let there = inside.join("clone/.claude/worktrees").join(there);
-                assert!(there.is_dir(), "{folder} isn't there");
-            }
+            is_there(&inside, folder.expect("a folder to work in"));
             start(&inside, does, conversation, &rest.collect::<Vec<_>>());
         }
         "hub-end" => end(&inside, does, conversation),
         _ => panic!("{called} isn't known here"),
+    }
+}
+
+/// The folder that a session is to work in, as far as there is one here.
+fn is_there(inside: &Path, folder: &str) {
+    if let Some((_, there)) = folder.split_once("/.claude/worktrees/") {
+        let there = inside.join("clone/.claude/worktrees").join(there);
+        assert!(there.is_dir(), "{folder} isn't there");
     }
 }
 
