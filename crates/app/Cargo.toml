@@ -15,7 +15,6 @@ chrono = { workspace = true, features = ["clock"] }
 hub.workspace = true
 hub-core.workspace = true
 image.workspace = true
-pulldown-cmark.workspace = true
 serde_json.workspace = true
 slint.workspace = true
 uuid.workspace = true

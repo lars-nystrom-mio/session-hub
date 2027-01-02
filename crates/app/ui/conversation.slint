@@ -190,6 +190,7 @@ component Fold inherits Rectangle {
 
 component Box inherits Rectangle {
     in property <RowView> r;
+    in property <bool> can-copy: true;
     callback copy();
     callback toggle();
     background: Look.card;
@@ -209,7 +210,7 @@ component Box inherits Rectangle {
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
-            CopyButton { copy => { root.copy(); } }
+            if root.can-copy: CopyButton { copy => { root.copy(); } }
         }
         if r.kind == RowKind.code && r.colored: Styled {
             text: r.styled;
@@ -306,6 +307,45 @@ component Heading inherits Styled {
     default-font-size: root.level == 1 ? 22px : root.level == 2 ? 18.7px : 16.5px;
 }
 
+// The blocks of a text, one below the other.
+export component Pieces inherits VerticalLayout {
+    in property <[Piece]> pieces;
+    // The width that a table takes.
+    in property <length> room;
+    in property <color> edge: Look.line;
+    in property <bool> can-copy: true;
+    callback link(string);
+    callback copy(int);
+    spacing: 9px;
+    for p[n] in root.pieces: VerticalLayout {
+        padding-left: p.indent * 24px;
+        if p.kind == RowKind.text: Words {
+            marker: p.marker;
+            quote: p.quote;
+            styled: p.styled;
+            bar: root.edge;
+            link(url) => { root.link(url); }
+        }
+        if p.kind == RowKind.heading: Heading {
+            level: p.level;
+            text: p.styled;
+            link-clicked(url) => { root.link(url); }
+        }
+        if p.kind == RowKind.code || p.kind == RowKind.change: Box {
+            r: { kind: p.kind, styled: p.styled, text: p.text, marker: p.marker, colored: p.colored, lines: p.lines };
+            can-copy: root.can-copy;
+            copy => { root.copy(n); }
+        }
+        if p.kind == RowKind.table: Table {
+            r: { kind: p.kind, cells: p.cells };
+            room: root.room;
+            edge: root.edge;
+            link(url) => { root.link(url); }
+        }
+        if p.kind == RowKind.rule: Rectangle { height: 1px; background: root.edge; }
+    }
+}
+
 // What the person wrote, as wide as it needs to be.
 component Bubble inherits HorizontalLayout {
     in property <[Piece]> pieces;
@@ -321,32 +361,12 @@ component Bubble inherits HorizontalLayout {
             padding: 11.5px;
             padding-left: 15.4px;
             padding-right: 15.4px;
-            spacing: 9px;
-            for p[n] in root.pieces: VerticalLayout {
-                padding-left: p.indent * 24px;
-                if p.kind == RowKind.text: Words {
-                    marker: p.marker;
-                    quote: p.quote;
-                    styled: p.styled;
-                    bar: Look.rail;
-                    link(url) => { root.link(url); }
-                }
-                if p.kind == RowKind.heading: Heading {
-                    level: p.level;
-                    text: p.styled;
-                    link-clicked(url) => { root.link(url); }
-                }
-                if p.kind == RowKind.code || p.kind == RowKind.change: Box {
-                    r: { kind: p.kind, styled: p.styled, text: p.text, marker: p.marker, colored: p.colored, lines: p.lines };
-                    copy => { root.copy(n); }
-                }
-                if p.kind == RowKind.table: Table {
-                    r: { kind: p.kind, cells: p.cells };
-                    room: root.most - 30.8px;
-                    edge: Look.rail;
-                    link(url) => { root.link(url); }
-                }
-                if p.kind == RowKind.rule: Rectangle { height: 1px; background: Look.rail; }
+            Pieces {
+                pieces: root.pieces;
+                room: root.most - 30.8px;
+                edge: Look.rail;
+                link(url) => { root.link(url); }
+                copy(n) => { root.copy(n); }
             }
         }
     }

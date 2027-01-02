@@ -1,8 +1,10 @@
 //! What a session asks the person: a permission request, questions with choices, the go for a plan, or a decision on
 //! what it has done.
 use crate::plan::PullRow;
-use crate::{Choice, Line, NeedView, Question, clock};
+use crate::rows::{pieces_of, remark};
+use crate::{Choice, Line, NeedView, Piece, Question, Remark, clock};
 use hub_core::asked::{Ask, about, all_of, items, of_request};
+use hub_core::markdown::{asked, typed};
 use hub_core::question::Question as Asked;
 use hub_core::session::{Need, Session};
 use hub_core::wire::Answer;
@@ -30,6 +32,7 @@ impl InWindow for Ask<'_> {
             Ask::Go(_, gate) => {
                 let one = |q: &String| Question {
                     text: q.as_str().into(),
+                    pieces: pieces_of(q, typed(q)),
                     ..Default::default()
                 };
                 Rc::new(gate.questions.iter().map(one).collect())
@@ -96,9 +99,10 @@ fn plain(text: String) -> Line {
 
 fn questions(need: &Need) -> Questions {
     let all = need.input["questions"].as_array().into_iter().flatten();
-    let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").into();
+    let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
     let one = |q: &Value| Question {
-        text: s(q, "question"),
+        text: s(q, "question").into(),
+        pieces: in_pieces(&s(q, "question")),
         multi: q["multiSelect"] == true,
         options: model(
             q["options"]
@@ -106,8 +110,8 @@ fn questions(need: &Need) -> Questions {
                 .into_iter()
                 .flatten()
                 .map(|o| Choice {
-                    label: s(o, "label"),
-                    about: s(o, "description"),
+                    label: s(o, "label").into(),
+                    about: remarks(&s(o, "description"), None),
                     ..Default::default()
                 }),
         ),
@@ -116,19 +120,34 @@ fn questions(need: &Need) -> Questions {
     Rc::new(all.map(one).collect())
 }
 
+fn in_pieces(question: &str) -> ModelRc<Piece> {
+    pieces_of(question, asked(question))
+}
+
+/// What a choice leads to, and why it is recommended if it is.
+fn remarks(about: &str, why: Option<&str>) -> ModelRc<Remark> {
+    let advice = why.map(|why| match why.is_empty() {
+        true => "Recommended".to_string(),
+        false => format!("Recommended: {why}"),
+    });
+    let about = Some(about).filter(|a| !a.is_empty());
+    let one = |text: &str, advice| Remark {
+        text: remark(text),
+        advice,
+    };
+    let all = [about.map(|a| one(a, false)), advice.map(|a| one(&a, true))];
+    model(all.into_iter().flatten())
+}
+
 fn with_choices(q: &Asked) -> Question {
     let one = |(at, c): (usize, &hub_core::question::Choice)| Choice {
         label: c.label.as_str().into(),
-        about: c.leads_to.as_str().into(),
-        advice: match at + 1 == q.recommend {
-            true if q.why.is_empty() => "Recommended".into(),
-            true => format!("Recommended: {}", q.why).into(),
-            false => Default::default(),
-        },
+        about: remarks(&c.leads_to, (at + 1 == q.recommend).then_some(&q.why)),
         picked: false,
     };
     Question {
         text: q.text.as_str().into(),
+        pieces: in_pieces(&q.text),
         options: model(q.choices.iter().enumerate().map(one)),
         ..Default::default()
     }
@@ -332,8 +351,14 @@ mod tests {
         let ask = Ask::Question(&asked[0]);
         let q = ask.questions();
         let choice = |n| q.row_data(0).unwrap().options.row_data(n).unwrap();
-        assert_eq!(choice(0).advice, "");
-        assert_eq!(choice(1).advice, "Recommended: It is safer");
+        let about = |n| choice(n).about.iter().collect::<Vec<_>>();
+        let one = |text, advice| Remark {
+            text: remark(text),
+            advice,
+        };
+        assert_eq!(about(0), []);
+        let second = [one("A week", false), one("Recommended: It is safer", true)];
+        assert_eq!(about(1), second);
         pick(&q, 0, 1);
         let is = Answer::Choose([("Now?".into(), "Later".into())].into());
         assert_eq!(answer(&q), Some(is));

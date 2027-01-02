@@ -1,6 +1,6 @@
 //! What an orchestrator asks the person without waiting for the answer. The hub keeps the questions, and an answer goes
 //! back as the person's own message.
-use crate::{line, sentence};
+use crate::{line, paragraphs, sentence};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,6 +12,7 @@ pub struct Question {
     pub id: String,
     /// What the orchestrator calls it.
     pub name: String,
+    /// May be Markdown.
     pub text: String,
     pub choices: Vec<Choice>,
     /// The choice that the orchestrator recommends, counted from 1.
@@ -47,7 +48,7 @@ pub fn change(
         all.remove(old);
         return Ok(all);
     }
-    let text = sentence(&input["question"], 1500);
+    let text = paragraphs(&input["question"], 1500);
     if text.is_empty() {
         return Err("Give the question that they have to decide.".into());
     }
@@ -123,7 +124,7 @@ mod tests {
     #[test]
     fn a_question_is_asked_changed_and_withdrawn() {
         let first = change(&[], &shipping(), "a".into(), 5).unwrap();
-        assert_eq!(first[0].text, "Can a gift card pay for shipping?");
+        assert_eq!(first[0].text, "Can a gift card pay\nfor shipping?");
         assert_eq!(change(&first, &shipping(), "b".into(), 9).unwrap(), first);
 
         let mut other = shipping();

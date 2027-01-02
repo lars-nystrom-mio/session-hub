@@ -1,8 +1,8 @@
 //! The rows a conversation is drawn as. A row only says which item it shows and which part of it, so that a long
 //! conversation is cheap to keep. `rows.rs` makes what the window draws, for the rows in view.
-use crate::markdown::{Block, with_quotes};
 use crate::words;
 use hub_core::conversation::{CUT_OFF, Item, Kind, LOST};
+use hub_core::markdown::{Block, with_quotes};
 use hub_core::passed;
 use std::collections::HashMap;
 

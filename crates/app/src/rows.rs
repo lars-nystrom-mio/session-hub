@@ -1,9 +1,9 @@
 //! A conversation as the window's list wants it. What a row looks like is made when the row comes into view.
 use crate::color::colored;
 use crate::feed::{Answered, Change, Feed, Fold, Part, Row, Steps};
-use crate::markdown::{Block, typed};
 use crate::{Cell, Line, Piece, RowKind, RowView, TableRow, Tone, Went, clock, pictures, words};
 use hub_core::conversation::{Item, Kind};
+use hub_core::markdown::{self, Block, typed};
 use hub_core::passed;
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, StyledText, VecModel};
 use std::borrow::Cow;
@@ -204,10 +204,37 @@ fn person_view(feed: &Feed, item: usize, text: &str) -> RowView {
 
 /// The person's words as the blocks in their bubble. Too much text for one row is shown as it is, without its middle.
 fn pieces(words: &str) -> Vec<Piece> {
+    cut_to_fit(words, typed(words))
+}
+
+/// The same for a question, which `blocks` are made from. All of it is shown, since the person is about to answer it.
+pub fn pieces_of(words: &str, blocks: Vec<Block>) -> ModelRc<Piece> {
+    if words.len() > SHOWN {
+        return model(std::iter::once(as_it_is(words)));
+    }
+    model(cut_to_fit(words, blocks).into_iter())
+}
+
+/// A sentence or two about something, which nothing goes missing in.
+pub fn remark(text: &str) -> StyledText {
+    match markdown::remark(text) {
+        Some(md) => styled(&md),
+        None => StyledText::from_plain_text(text),
+    }
+}
+
+fn as_it_is(words: &str) -> Piece {
+    Piece {
+        styled: StyledText::from_plain_text(words),
+        kind: RowKind::Text,
+        ..Default::default()
+    }
+}
+
+fn cut_to_fit(words: &str, blocks: Vec<Block>) -> Vec<Piece> {
     if words.is_empty() {
         return vec![];
     }
-    let blocks = typed(words);
     let code = blocks.iter().map(|b| match b {
         Block::Code { text, .. } => text.len(),
         _ => 0,
@@ -215,11 +242,7 @@ fn pieces(words: &str) -> Vec<Piece> {
     // The middle of code can be left out without harm to the rest.
     let (code, shown) = code.fold((0, 0), |(c, s), n| (c + n, s + n.min(SHOWN)));
     if blocks.is_empty() || words.len() - code > SHOWN || shown > 3 * SHOWN {
-        return vec![Piece {
-            styled: StyledText::from_plain_text(&shortened(words)),
-            kind: RowKind::Text,
-            ..Default::default()
-        }];
+        return vec![as_it_is(&shortened(words))];
     }
     let piece = |b: Block| {
         let b = match b {

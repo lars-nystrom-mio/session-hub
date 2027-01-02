@@ -36,6 +36,94 @@ pub fn typed(src: &str) -> Vec<Block> {
     all.into_iter().map(|(b, _)| b).collect()
 }
 
+/// The blocks of what a session asks the person, with nothing missing either. The question itself is in bold, so that
+/// it stands out from what is said about it, unless the session has marked what matters by itself.
+pub fn asked(src: &str) -> Vec<Block> {
+    let mut all = typed(src);
+    let is_marked = |b: &Block| match b {
+        // The items of a list may begin with something in bold.
+        Block::Text { md, marker, .. } => marker.is_empty() && has_bold(md),
+        Block::Heading { .. } => true,
+        _ => false,
+    };
+    if all.iter().any(is_marked) {
+        return all;
+    }
+    let texts = all.iter_mut().filter_map(|b| match b {
+        Block::Text {
+            md, marker, quote, ..
+        } if marker.is_empty() && !*quote => Some(md),
+        _ => None,
+    });
+    let mut texts: Vec<_> = texts.collect();
+    let question = texts
+        .iter()
+        .enumerate()
+        .find_map(|(n, md)| Some((n, sentence(md, true)?)));
+    let first = || Some((0, sentence(texts.first()?, false)?));
+    if let Some((n, r)) = question.or_else(first) {
+        let md = &texts[n];
+        let bold = format!("{}**{}**{}", &md[..r.start], &md[r.clone()], &md[r.end..]);
+        if has_bold(&bold) {
+            *texts[n] = bold;
+        }
+    }
+    all
+}
+
+/// A sentence or two with Markdown in it. `None` if it is more than that, or has a link, which would hide where it goes.
+pub fn remark(src: &str) -> Option<String> {
+    match &typed(src)[..] {
+        [
+            Block::Text {
+                md,
+                marker,
+                quote: false,
+                ..
+            },
+        ] if marker.is_empty() && !has_link(md) => Some(md.clone()),
+        _ => None,
+    }
+}
+
+fn has_link(md: &str) -> bool {
+    let is_link = |e| matches!(e, Event::Start(Tag::Link { .. }));
+    Parser::new_ext(md, options()).any(is_link)
+}
+
+fn has_bold(md: &str) -> bool {
+    Parser::new_ext(md, options()).any(|e| matches!(e, Event::Start(Tag::Strong)))
+}
+
+/// Where the first sentence is, or the first one that is a question.
+fn sentence(md: &str, question: bool) -> Option<Range<usize>> {
+    let whole = Parser::new_ext(md, options()).into_offset_iter();
+    let whole = whole.filter(|(e, _)| matches!(e, Event::Code(_) | Event::Start(Tag::Link { .. })));
+    let whole: Vec<_> = whole.map(|(_, r)| r).collect();
+    let mut start = 0;
+    for (at, c) in md.char_indices() {
+        if !matches!(c, '.' | '?' | '!') || whole.iter().any(|r| r.contains(&at)) {
+            continue;
+        }
+        // As in "e.g." and "...".
+        let word = md[..at].rsplit(char::is_whitespace).next();
+        if c == '.' && word.is_some_and(|w| w.contains('.')) {
+            continue;
+        }
+        let after = &md[at + 1..];
+        let rest = after.trim_start_matches(['"', '\'', '”', '’', ')', '*', '_']);
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let end = md.len() - rest.len();
+        if c == '?' || !question {
+            return Some(start..end);
+        }
+        start = md.len() - rest.trim_start().len();
+    }
+    (!question && !md.is_empty()).then_some(0..md.len())
+}
+
 /// The blocks, and with the first text in a quote also all that is quoted, without the marks.
 pub fn with_quotes(src: &str) -> Vec<(Block, Option<String>)> {
     cut(src, false)
@@ -77,6 +165,8 @@ fn guarded(src: &str) -> String {
                 '\\' | '<' | '&' => true,
                 // As in `src/*.rs`.
                 '*' if before == '/' => true,
+                // As in `src/__tests__/a.rs`.
+                '_' => matches!(before, '_' | '/' | '\\') || after.starts_with(['_', '/']),
                 // The backslash took away what the mark would do.
                 _ if before == '\\' => c.is_ascii_punctuation(),
                 '!' => after.starts_with('['),
@@ -342,6 +432,51 @@ mod tests {
     }
 
     #[test]
+    fn the_question_stands_out() {
+        let first = |src: &str| match &asked(src)[0] {
+            Block::Text { md, .. } => md.clone(),
+            other => panic!("{other:?}"),
+        };
+        for (src, is) in [
+            ("Now?", "**Now?**"),
+            ("Now? It takes a day.", "**Now?** It takes a day."),
+            (
+                "It is done. Ship it, e.g. `a? b`, now? Yes.",
+                "It is done. **Ship it, e.g. `a? b`, now?** Yes.",
+            ),
+            ("New words. Use them.", "**New words.** Use them."),
+            ("No end", "**No end**"),
+            (
+                "It is *big*. (Is it *now?*) So",
+                "It is *big*. **(Is it *now?*)** So",
+            ),
+            ("Now? It **can't** wait.", "Now? It **can't** wait."),
+            ("Skip `**/*.rs`? Yes.", "**Skip `**/*.rs`?** Yes."),
+            (
+                "Delete <b>? It's in a\\.b",
+                "**Delete \\<b>?** It's in a\\\\\\.b",
+            ),
+        ] {
+            assert_eq!(first(src), is);
+        }
+        let all = [
+            t("Two things.", 0, ""),
+            t("**This** one?", 0, "1."),
+            t("**Which first?**", 0, ""),
+        ];
+        assert_eq!(
+            asked("Two things.\n\n1. **This** one?\n\nWhich first?"),
+            all
+        );
+        assert_eq!(asked("- a?"), [t("a?", 0, "•")]);
+        assert_eq!(asked(""), []);
+        assert_eq!(remark("Has `a`"), Some("Has `a`".into()));
+        for plain in ["- a", "a\n\nb", "See [a](https://e.com)", "> a"] {
+            assert_eq!(remark(plain), None);
+        }
+    }
+
+    #[test]
     fn unfinished_code_while_streaming() {
         assert_eq!(
             blocks("```\nlet a"),
@@ -381,6 +516,8 @@ mod tests {
             "src/*.rs and docs/*.md",
             r"\*not\* \`code\`",
             "a_b_c, ~5 to ~7",
+            "src/__tests__/old.rs, __init__.py and lib/_old_/a",
+            r"lib\_old_\a",
         ] {
             assert_eq!(shown(same), same);
         }
