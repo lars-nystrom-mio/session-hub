@@ -205,6 +205,8 @@ impl Desk for ToolDesk {
 pub struct Hub {
     queue: Sender<Message>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// Until someone has waited for the end.
+    lock: Mutex<Option<Arc<Lock>>>,
 }
 
 impl Hub {
@@ -235,6 +237,7 @@ impl Hub {
             ask: Box::new(move |request| ask(&asks, request)),
             tell: Box::new(move |going| drop(tells.send(Message::Slack(going)))),
         };
+        let lock = Arc::new(Lock(lock));
         let mut inner = Inner {
             log: Log::open(&config.data),
             store: Store::new(&config.data),
@@ -257,7 +260,7 @@ impl Hub {
             place,
             slack: slack::start(desk),
             going: Going::default(),
-            lock: Arc::new(Lock(lock)),
+            lock: lock.clone(),
         };
         inner.log.note("hub started");
         inner.load();
@@ -271,6 +274,7 @@ impl Hub {
         Ok(Hub {
             queue,
             thread: Mutex::new(Some(thread)),
+            lock: Mutex::new(Some(lock)),
         })
     }
 
@@ -286,10 +290,16 @@ impl Hub {
 
     /// Returns when the hub has ended.
     pub fn wait(&self) {
+        drop(self.ended());
+    }
+
+    /// Like `wait`, but no other hub starts before what this gives is dropped.
+    pub(crate) fn ended(&self) -> Option<Arc<Lock>> {
         let thread = self.thread.lock().unwrap().take();
         if let Some(t) = thread {
             let _ = t.join();
         }
+        self.lock.lock().unwrap().take()
     }
 }
 
@@ -334,7 +344,7 @@ struct Inner {
 }
 
 /// Says that a hub runs here, until the last who has it is done or the process ends.
-struct Lock(File);
+pub(crate) struct Lock(File);
 
 impl Drop for Lock {
     fn drop(&mut self) {

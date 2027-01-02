@@ -47,9 +47,11 @@ impl Server {
     pub fn start(config: Config, version: &'static str) -> Result<Self, StartError> {
         let address_file = config.data.join(ADDRESS_FILE);
         let end = Instant::now() + TIME_TO_TAKE_OVER;
+        // One that runs has its address there, and is left alone. Otherwise this one would begin when that is ended.
+        let may_wait = || !address_file.exists() && Instant::now() < end;
         let hub = loop {
             match Hub::start(config.clone()) {
-                Err(StartError::AlreadyRunning) if Instant::now() < end => {
+                Err(StartError::AlreadyRunning) if may_wait() => {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 started => break started?,
@@ -112,8 +114,10 @@ impl Server {
 
     /// Returns when a window has asked the hub to quit and every session has ended.
     pub fn wait(self) {
-        self.hub.wait();
+        let lock = self.hub.ended();
+        // Before another hub can write its own.
         let _ = std::fs::remove_file(&self.address_file);
+        drop(lock);
         self.ended.store(true, Ordering::Relaxed);
         // Wakes the thread that waits for connections.
         let _ = TcpStream::connect(("127.0.0.1", self.address.port));

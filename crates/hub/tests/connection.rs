@@ -3,7 +3,7 @@ mod common;
 
 use common::{Folder, LONG, STAND_IN};
 use hub::client::{Client, Event, Timing};
-use hub::hub::Config;
+use hub::hub::{Config, StartError};
 use hub::server::Server;
 use hub_core::conversation::{Item, Kind};
 use hub_core::session::{Mode, Role, Setup, State, Update};
@@ -11,10 +11,10 @@ use hub_core::wire::{ADDRESS_FILE, Address, NewSession, Outcome, Request};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-fn start(folder: &Folder) -> Server {
-    let config = Config {
+fn config(folder: &Folder) -> Config {
+    Config {
         data: folder.0.join("data"),
         claude: Some(STAND_IN.into()),
         claude_config: Some(folder.0.join("claude")),
@@ -22,8 +22,11 @@ fn start(folder: &Folder) -> Server {
         idle: None,
         ask_pull: |_| Err("Nobody to ask.".into()),
         slack: Default::default(),
-    };
-    Server::start(config, "c3f822c 1").unwrap()
+    }
+}
+
+fn start(folder: &Folder) -> Server {
+    Server::start(config(folder), "c3f822c 1").unwrap()
 }
 
 fn address(folder: &Folder) -> Address {
@@ -247,6 +250,19 @@ fn a_new_hub_is_found() {
     let mut other = Window::open(&folder, Timing::default());
     other.until_connected();
     other.quit(server);
+}
+
+#[test]
+fn a_hub_does_not_wait_for_one_that_runs() {
+    let folder = Folder::new();
+    let server = start(&folder);
+    let began = Instant::now();
+    let second = Server::start(config(&folder), "c3f822c 1");
+    assert!(matches!(second, Err(StartError::AlreadyRunning)));
+    assert!(began.elapsed() < Duration::from_secs(2));
+    let mut window = Window::open(&folder, Timing::default());
+    window.until_connected();
+    window.quit(server);
 }
 
 #[test]
