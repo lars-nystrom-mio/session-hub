@@ -2,3 +2,6 @@
 *.ico binary
 *.png binary
 *.cmd text eol=crlf
+# New rows all go at the top, so a rebase keeps both sides' rows. A row that both sides changed is then there twice, with
+# no conflict to tell of it. Only for this file: elsewhere it could join texts that don't belong together.
+docs/decisions.md merge=union
