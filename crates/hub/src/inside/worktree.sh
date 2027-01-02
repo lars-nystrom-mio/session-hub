@@ -88,6 +88,9 @@ fetch() {
     return "$1"
 }
 
+# Git leaves its own lock when it was cut off from making a worktree, also at the very end. Others are someone's.
+has_gits_lock() { [ "$(cat "$1/locked" 2>/dev/null)" = initializing ]; }
+
 # Git is about to forget what it has of worktrees with this name. Give commits that no branch has a ref first.
 keep_commits() {
     for old in "$common"/worktrees/*; do
@@ -97,8 +100,8 @@ keep_commits() {
         [ "${its##*/}" = "$name" ] || continue
         # Its history is kept in another way.
         [ ! -e "$old/reftable" ] || say failed
-        # Git was cut off while it made it, so nobody has worked there. Forced twice, git makes it again.
-        [ ! -e "$old/locked" ] || [ -e "$old/index" ] || again=-f
+        # Git was cut off while it made it. Forced twice, git makes it again.
+        [ ! -e "$old/locked" ] || { [ -e "$old/index" ] && ! has_gits_lock "$old"; } || again=-f
         ids=$(cat "$old/HEAD") || say failed
         if [ -e "$old/logs/HEAD" ]; then
             log=$(cut -d ' ' -f 2 "$old/logs/HEAD") || say failed
@@ -150,7 +153,7 @@ A
     # Merging it would change nothing. This holds for a squash merge too.
     merged=$(git -C "$path" merge-tree --write-tree "$newest" HEAD) || say kept
     [ "$merged" = "$tree" ] || say kept
-    [ "$(cat "$kept/locked" 2>/dev/null)" != initializing ] || git worktree unlock "$path" || say failed
+    ! has_gits_lock "$kept" || git worktree unlock "$path" || say failed
     # The fetch may have taken a while.
     changes || say failed
     [ -z "$changes" ] || say kept

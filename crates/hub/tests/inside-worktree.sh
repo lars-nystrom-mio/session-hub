@@ -136,6 +136,16 @@ make cut '' >/dev/null
 rm -rf "$all/cut" "$clone/.git/worktrees/cut/index"
 echo initializing >"$clone/.git/worktrees/cut/locked"
 check "one that git was cut off from making is made again" "hub made folder" "$(make cut '')"
+commit "$all/cut" cut.txt cut
+work=$(git -C "$all/cut" rev-parse HEAD)
+rm -rf "$all/cut"
+echo initializing >"$clone/.git/worktrees/cut/locked"
+check "also when it was cut off at the very end" "hub made folder" "$(make cut '')"
+check "and what was committed there gets a ref" "$work" "$(git -C "$clone" rev-parse "refs/session-hub/$work")"
+rm -rf "$all/cut"
+echo "on a drive" >"$clone/.git/worktrees/cut/locked"
+check "but one that someone has locked isn't" "hub failed" "$(make cut '')"
+rm "$clone/.git/worktrees/cut/locked"
 
 flock "$HOME/.hub/worktrees.lock" sleep 1 &
 sleep 0.2
