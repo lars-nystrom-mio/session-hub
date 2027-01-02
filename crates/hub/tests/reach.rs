@@ -1,7 +1,7 @@
 //! How sessions reach the hub's tools: over HTTP on this PC, and over stdin and stdout in a sandbox.
 mod common;
 
-use common::{Folder, STAND_IN};
+use common::{Folder, LONG, STAND_IN};
 use hub::hub::{Config, Hub};
 use hub::terminal::InTerminal;
 use hub_core::conversation::{Item, Kind};
@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
 
 type Start = fn(Config) -> Result<Hub, hub::hub::StartError>;
 const ON_THIS_PC: Start = Hub::start;
@@ -81,7 +80,7 @@ impl Try {
 
     fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         while !done(self) {
-            let update = self.updates.recv_timeout(Duration::from_secs(20));
+            let update = self.updates.recv_timeout(LONG);
             match update.unwrap_or_else(|_| panic!("never {what}: {:#?}", self.sessions)) {
                 Update::Whole { session, .. } | Update::Changed { session } => {
                     self.sessions.retain(|s| s.id != session.id);

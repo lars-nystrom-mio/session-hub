@@ -1,7 +1,7 @@
 //! Runs the hub's command line against the stand-in, and checks that it gives what the hub has to handle.
 mod common;
 
-use common::{Folder, STAND_IN};
+use common::{Folder, LONG, STAND_IN};
 use hub::launch::Launch;
 use hub_core::claude::transcript_in;
 use hub_core::conversation::{Item, Kind, items_of};
@@ -10,7 +10,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
 use uuid::Uuid;
 
 struct Session {
@@ -73,7 +72,7 @@ impl Session {
     fn until(&self, kind: &str) -> Vec<Value> {
         let mut got = vec![];
         loop {
-            let v = self.lines.recv_timeout(Duration::from_secs(20));
+            let v = self.lines.recv_timeout(LONG);
             got.push(v.unwrap_or_else(|e| panic!("no {kind}: {e}, after {got:#?}")));
             if got.last().unwrap()["type"] == kind {
                 return got;
