@@ -147,8 +147,10 @@ fn turn_in(repo: &Path) -> Arc<Mutex<()>> {
 /// Fetch, and give the commit that the default branch is at.
 fn newest(repo: &Path) -> Result<String, String> {
     if let Err(e) = git(repo, &["remote", "get-url", "origin"]) {
-        // Git fails for a repository without a server too, so its settings say which it is.
-        let settings = git(repo, &["config", "--list", "--name-only"])?;
+        // Git fails for a repository without a server too, so its settings say which it is. Without --local, git lists
+        // the person's own settings and is content when it can't read the repository.
+        let only_its_own = ["config", "--local", "--includes", "--list", "--name-only"];
+        let settings = git(repo, &only_its_own)?;
         if settings.lines().any(|s| s == "remote.origin.url") {
             return Err(e);
         }
@@ -397,6 +399,16 @@ mod tests {
         let x = make(&mine, "x").unwrap().unwrap();
         assert_ne!(run(&x.path, &["rev-parse", "HEAD"]), work);
         assert_eq!(remove_if_merged(&w), Ok(false));
+    }
+
+    #[test]
+    fn a_repository_that_git_cannot_read_is_not_one_without_a_server() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        std::fs::remove_file(mine.join(".git").join("HEAD")).unwrap();
+        // It ends there, and doesn't go on to ask for HEAD, which may be back by then.
+        let e = newest(&mine).unwrap_err();
+        assert!(e.starts_with("git config"), "{e}");
     }
 
     #[test]
