@@ -109,7 +109,7 @@ pub fn make(folder: &Path, name: &str) -> Result<Option<Worktree>, String> {
         made.is_whole()?;
         return Ok(Some(made.with_folder()));
     }
-    let start = newest(repo).or_else(|e| match forget_lost(repo, &common) {
+    let start = newest(repo).or_else(|e| match set_lost_aside(repo, &common) {
         Ok(true) => newest(repo),
         _ => Err(e),
     })?;
@@ -158,33 +158,47 @@ fn known(common: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
         // It has the path of the worktree's `.git`.
         let link = text_in(&one.join("gitdir")).map_err(unread)?;
         if let Some(folder) = Path::new(link.trim()).parent() {
-            known.push((one, folder.into()));
+            // It may be written from there.
+            let folder = one.join(folder);
+            known.push((one, folder));
         }
     }
     Ok(known)
 }
 
-/// Make git forget worktrees whose last commit is lost, such as after a power cut, since no fetch succeeds with one of
-/// them. Only those whose folders are gone, and the commits that are left are kept. True when there were any.
-fn forget_lost(repo: &Path, common: &Path) -> Result<bool, String> {
+/// Take away worktrees whose last commit is lost, such as after a power cut, since no fetch succeeds while git knows one
+/// of them. Only those whose folders are gone. What git keeps of one is moved and not deleted, since the person may have
+/// moved the folder. True when there were any.
+fn set_lost_aside(repo: &Path, common: &Path) -> Result<bool, String> {
     let mut any = false;
     for (kept, folder) in known(common)? {
         // On a drive that isn't there now, the folder above is gone too.
-        let is_gone = matches!(folder.join(".git").try_exists(), Ok(false))
-            && folder.parent().is_some_and(Path::is_dir);
+        let is_seen = folder.starts_with(repo) || folder.parent().is_some_and(Path::is_dir);
+        let is_gone = is_seen && matches!(folder.join(".git").try_exists(), Ok(false));
         let head = text_in(&kept.join("HEAD")).unwrap_or_default();
+        let head = head.trim();
         // One on a branch is fetched by the branch, and with reftable this isn't the commit.
-        if !is_gone || !is_id(head.trim()) || kept.join("locked").exists() {
+        if !is_gone || !is_id(head) || kept.join("locked").exists() {
             continue;
         }
-        let there = ["rev-list", "--ignore-missing", "-1", head.trim()];
-        if git(repo, &there).is_ok_and(|c| c.is_empty()) {
-            keep_commits(repo, &kept)?;
-            git(repo, &["worktree", "remove", &folder.to_string_lossy()])?;
-            any = true;
+        // Git can read others, so it is this one.
+        if is_there(repo, head) || !is_there(repo, "HEAD") {
+            continue;
         }
+        keep_commits(repo, &kept)?;
+        let aside = common.join("session-hub-lost");
+        let id = kept.file_name().unwrap_or_default().to_string_lossy();
+        std::fs::create_dir_all(&aside)
+            .and_then(|()| std::fs::rename(&kept, aside.join(format!("{id}-{}", &head[..12]))))
+            .map_err(|e| format!("A worktree that is gone could not be set aside: {e}"))?;
+        any = true;
     }
     Ok(any)
+}
+
+/// Whether git has this commit and can read it.
+fn is_there(repo: &Path, commit: &str) -> bool {
+    git(repo, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_ok()
 }
 
 fn is_id(text: &str) -> bool {
@@ -223,7 +237,12 @@ fn keep_commits(repo: &Path, kept: &Path) -> Result<(), String> {
     for some in ids.chunks(500) {
         let list = ["rev-list", "--ignore-missing", "--parents"];
         let others = ["--not", "--branches", "--remotes", "--tags"];
-        let lost = git(repo, &[&list[..], some, &others[..]].concat())?;
+        let list = |ids: &[&str]| git(repo, &[&list[..], ids, &others[..]].concat());
+        // Git ends at one that is damaged, and only passes over those that are missing.
+        let lost = list(some).or_else(|_| {
+            let some = some.iter().copied().filter(|id| is_there(repo, id));
+            list(&some.collect::<Vec<_>>())
+        })?;
         let parents = lost.lines().flat_map(|l| l.split(' ').skip(1));
         let parents: HashSet<&str> = parents.collect();
         let all = lost.lines().filter_map(|l| l.split(' ').next());
@@ -705,6 +724,32 @@ mod tests {
             }
             std::fs::remove_dir_all(&taken).unwrap();
         }
+    }
+
+    #[test]
+    fn a_damaged_commit_in_one_that_is_gone_does_not_stop_others() {
+        let r = Repos::new();
+        let mine = r.clone_folder();
+        let w = make(&mine, "work").unwrap().unwrap();
+        let first = run(&w.path, &["rev-parse", "HEAD"]);
+        commit(&w.path, "work.txt", "one\n");
+        let last = run(&w.path, &["rev-parse", "HEAD"]);
+        let objects = mine.join(".git").join("objects");
+        let object = objects.join(&last[..2]).join(&last[2..]);
+        let length = object.metadata().unwrap().len() as usize;
+        std::fs::remove_file(&object).unwrap();
+        std::fs::write(&object, vec![0; length]).unwrap();
+        commit(&r.server(), "new.txt", "new\n");
+        // The folder above goes too.
+        std::fs::remove_dir_all(mine.join(".claude")).unwrap();
+        let next = make(&mine, "next").unwrap().unwrap();
+        assert!(next.path.join("new.txt").is_file());
+        // What git kept of it can be put back.
+        let aside = mine.join(".git").join("session-hub-lost");
+        let aside = aside.join(format!("work-{}", &last[..12]));
+        assert!(aside.join("index").is_file());
+        let log = std::fs::read_to_string(aside.join("logs").join("HEAD")).unwrap();
+        assert!(log.contains(&first));
     }
 
     #[test]
