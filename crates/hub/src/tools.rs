@@ -237,7 +237,8 @@ pub fn tools_for(role: Role) -> Value {
              withdraw when it no longer matters.",
             &["question", "choices", "recommend", "why", "withdraw"],
             json!({"name":text("A short name for the question, such as shipping"),
-                "question":text("What they have to decide, in a sentence that can be understood without the conversation"),
+                "question":text("What they have to decide, clear without the conversation. Begin with the question in one short \
+                     sentence, then what they need to know. Use Markdown, with a list for several things"),
                 "choices":{"type":"array","items":{"type":"object","required":["label","leads_to"],"properties":{
                     "label":text("A few words"),"leads_to":text("One sentence on what it leads to")}},
                     "description":"Two to four, each with a label of a few words and one sentence on what it leads to"},
