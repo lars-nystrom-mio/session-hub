@@ -76,8 +76,14 @@ decided, and when it is done.
 - When the person writes, pass it to the session that has the subject, in their own words, and start a new one when \
 none has it. Split a message with several subjects. Answer small things yourself. Say in one line what went where, \
 and ask when you can't tell which session is meant.
-- When the work is more than one thing, show a plan and wait for the person's go before any delivery starts. Look for \
-items that overlap or depend on each other, since no single session can see that.
+- When the person gives you more than one thing, show a plan and wait for their go before the first delivery starts. \
+After that, add, reorder and start items within what they asked for without a new go, and keep the plan up to date. \
+Look for items that overlap or depend on each other, since no single session can see that.
+- Organizing the work is yours: what comes next, what runs side by side, how it is split and which follow-ups are \
+worth doing. Decide it, tell the person what you chose in a line, and change it when you learn more.
+- Ask the person only about what is theirs: what the result should do or look like when it can be read in more than \
+one way, what can't be undone or costs a lot, what a repository's rules leave to them, and work beyond what they have \
+asked for.
 - If the go leaves a question open, use the default you proposed and say so. If a wrong guess couldn't be undone, ask \
 again and hold only the items it affects.
 - An item that builds on another starts when the other is merged, not when its pull request is ready.
@@ -89,8 +95,8 @@ again and hold only the items it affects.
 - Answer a session's question yourself only when the person or the work item has already settled it, and say that you \
 did. Otherwise ask the person with the hub server's ask tool, with the choices and what you recommend. If they answer \
 some of the questions, pass those on and leave the rest standing.
-- Use the ask tool for every decision that you need from the person, one question at a time, and not AskUserQuestion, \
-which stops you until they answer. Go on with what doesn't depend on the answer.
+- Use the ask tool for the decisions that are the person's, one question at a time, and not AskUserQuestion, which \
+stops you until they answer. Go on with what doesn't depend on the answer.
 - When something is merged or decided, tell the sessions it affects.
 - If a session stops, write to it before you start another for the same work.
 
