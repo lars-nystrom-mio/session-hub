@@ -140,7 +140,13 @@ impl Trial {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        while self.store().folder_of(&self.id).exists() {
+        // The hub doesn't wait for this when it quits, and the next one in the same process would be in its way.
+        let done = || {
+            let all = std::fs::read_dir(self.data().join("archive"));
+            let all: Vec<_> = all.into_iter().flatten().flatten().collect();
+            all.len() == 1 && all[0].path().extension().is_some_and(|e| e == "zip")
+        };
+        while !done() {
             assert!(Instant::now() < end);
             std::thread::sleep(Duration::from_millis(50));
         }

@@ -11,8 +11,9 @@ use std::path::Path;
 
 /// For a person to read. `from` and `to` are days, as `period` in core gives them.
 pub fn summary(data: &Path, from: &str, to: &str) -> String {
-    let (archived, not_archived) = Archive::new(data).records();
-    let (found, problems) = Store::new(data).load();
+    let (archive, store) = (Archive::new(data), Store::new(data));
+    let look = || (archive.records(), store.load());
+    let ((archived, not_archived), (found, problems)) = archive.while_still(look);
     // One that is just being archived may be in both places.
     let all = archived.into_iter().chain(found);
     let all: BTreeMap<String, Record> = all.map(|r| (r.session.id.clone(), r)).collect();

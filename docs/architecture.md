@@ -115,7 +115,7 @@ A delivery's figures also say how it went as a whole (`delivery.rs` in core): ho
 
 The waiting is that of the session's own questions, permission requests and review, as above, and a minute with two of them counts once. What still waits at the end is part of it. A question that goes by way of the orchestrator waits there, and isn't. The cost is all that the session has used, also after the end, since a turn's cost is known after the report in it. A delivery that was started before this was kept isn't counted: nobody knows how long it had waited.
 
-`figures.cmd` sums them up per version, for the last seven days or the period that is asked for. It reads the files itself, those in the archive too, so no hub has to run. For each way that deliveries ended it gives how many there were, and the medians of theirs, since a few long ones would hide the rest in an average.
+`figures.cmd` sums them up per version, for the last seven days or the period that is asked for. It reads the files itself, those in the archive too, so no hub has to run. If one does run and archives or brings back something meanwhile, it reads them again, since a session could otherwise be missed in both places. For each way that deliveries ended it gives how many there were, and the medians of theirs, since a few long ones would hide the rest in an average.
 
 A session can say in a report what made its work harder. That is text, so it is only in `hindered.jsonl`, with the version and the session's id. It isn't in the log, the record, the summary or what the orchestrator gets.
 

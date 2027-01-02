@@ -99,12 +99,33 @@ impl Archive {
         (found, unread)
     }
 
+    /// The files with sessions in them that aren't all in their folders.
+    fn holding(&self) -> BTreeSet<PathBuf> {
+        let files = files_in(&self.folder).into_iter();
+        let holds = |p: &PathBuf| matches!(ending(p), "zip" | "moving" | "restoring");
+        files.filter(holds).collect()
+    }
+
+    /// What `look` finds in the archive and the sessions' folders while nothing moves between them. A hub that runs may
+    /// rename a file while the folder is listed, which then has it under neither name. It renames one at each step, so
+    /// other names than before mean that `look` has to look again. That is a few times for each archiving, and no more.
+    pub fn while_still<T>(&self, look: impl Fn() -> T) -> T {
+        let mut before = self.holding();
+        loop {
+            let found = look();
+            let after = self.holding();
+            if after == before {
+                return found;
+            }
+            before = after;
+        }
+    }
+
     /// The records of every archived session, and how many couldn't be read. It reads all files, so it isn't for the
-    /// hub's own thread.
+    /// hub's own thread. Use `while_still` where a hub may run.
     pub fn records(&self) -> (Vec<Record>, usize) {
         let (mut found, mut unread) = (vec![], 0);
-        let files = files_in(&self.folder).into_iter();
-        for path in files.filter(|p| matches!(ending(p), "zip" | "moving" | "restoring")) {
+        for path in self.holding() {
             let all = open(&path).and_then(|mut zip| Ok((contents(&mut zip)?.sessions, zip)));
             let Ok((ids, mut zip)) = all else {
                 unread += 1;
@@ -587,5 +608,28 @@ mod tests {
         assert!(archive.unpack("x.zip").is_err());
         assert_eq!(archive.list().0.len(), 1);
         assert!(!archive.sessions.join(A).exists() && !archive.sessions.join(B).exists());
+    }
+
+    #[test]
+    fn figures_miss_nothing_while_it_is_packed_or_comes_back() {
+        let (data, archive) = filled();
+        for id in [A, B] {
+            let mut r = read(&archive.sessions.join(id).join("session.json"), id).unwrap();
+            let day = serde_json::json!([{"day":"2027-01-02","ran":{},"counts":{"turns":1}}]);
+            r.figures.days = serde_json::from_value(day).unwrap();
+            crate::store::replace(&archive.sessions.join(id).join("session.json"), &r).unwrap();
+        }
+        for n in 0..60 {
+            std::thread::scope(|s| {
+                let moved = s.spawn(|| match n % 2 {
+                    0 => archive.pack("x.zip", "x", 1, &ids()).is_ok(),
+                    _ => archive.unpack("x.zip").is_ok(),
+                });
+                while !moved.is_finished() {
+                    let all = crate::figures::summary(&data.0, "2027-01-02", "2027-01-02");
+                    assert!(all.contains("Turns: 2\n"), "{n}: {all}");
+                }
+            });
+        }
     }
 }
