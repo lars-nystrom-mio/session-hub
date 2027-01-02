@@ -42,8 +42,13 @@ impl Asks {
 pub enum Fits {
     /// The one with a clone of the repository, by name.
     One(String),
-    /// The person can make one for the repository with its top here, under a name that is free.
-    Nothing { top: PathBuf, name: String },
+    /// The person can make one for the repository with its top here: as its file says, or under a name that is free.
+    Nothing {
+        top: PathBuf,
+        name: String,
+        #[serde(default)]
+        has_file: bool,
+    },
     /// The folder isn't in a git repository, or isn't there.
     NoRepository,
     /// This one works in the person's own files.
@@ -63,8 +68,16 @@ pub struct Found {
     pub fits: Fits,
 }
 
-/// What to run in a terminal to make a sandbox with this name for the repository with its top here.
-pub fn how_to_make(top: &Path, name: &str) -> String {
+/// What a repository can have to say how its sandbox is made. The hub only looks if it is there.
+pub const ITS_FILE: &str = "sbxenv.yaml";
+
+/// Wherever the person is told to make a sandbox again.
+pub const WHAT_IS_LOST: &str =
+    "If you remove a sandbox to make it again, what is only in it is lost.";
+
+/// What to run in a terminal to make a sandbox for the repository with its top here: from its file when it has one, and
+/// otherwise with this name.
+pub fn how_to_make(top: &Path, name: &str, has_file: bool) -> String {
     let path = top.display().to_string();
     let plain = |c: char| c.is_alphanumeric() || "\\/:._-".contains(c);
     let path = match path {
@@ -73,7 +86,11 @@ pub fn how_to_make(top: &Path, name: &str) -> String {
         p if p.chars().all(plain) => p,
         p => format!("\"{p}\""),
     };
-    format!("sbx create --clone --name {name} claude {path}")
+    match has_file {
+        // It gets a clone also when the file doesn't ask for one.
+        true => format!("sbx env run --clone {path}"),
+        false => format!("sbx create --clone --name {name} claude {path}"),
+    }
 }
 
 /// A name for the sandbox of this repository that sbx takes, and that isn't one of `taken`: 2 to 63 letters, digits and
@@ -105,11 +122,13 @@ mod tests {
             ("/my work/(old)", "\"/my work/(old)\""),
             ("/work/it's $5", "'/work/it''s $5'"),
         ] {
-            let command = how_to_make(Path::new(top), "one");
+            let command = how_to_make(Path::new(top), "one", false);
             assert_eq!(
                 command,
                 format!("sbx create --clone --name one claude {path}")
             );
+            let command = how_to_make(Path::new(top), "one", true);
+            assert_eq!(command, format!("sbx env run --clone {path}"));
         }
     }
 

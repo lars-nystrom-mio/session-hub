@@ -801,9 +801,9 @@ impl Window {
                 let s = &mut self.entries[at].session;
                 s.deliver_in(Some("session-board#98"), Where::Sandbox);
                 s.deliver_in(Some("session-board#101"), Where::Sandbox);
-                let text = "You have chosen the repository's sandbox for it, and session-board has none. Make one in \
-                            a terminal, sign it in as the README says, and then tell the orchestrator that it is \
-                            ready.\n\n```\nsbx create --clone --name session-board claude \
+                let text = "You have chosen the repository's sandbox for it, and session-board has none. Make one \
+                            from its sbxenv.yaml in a terminal, approve what it asks for, sign in if it \
+                            asks you to, and then tell the orchestrator that it is ready.\n\n```\nsbx env run --clone \
                             C:\\Workspace\\session-board\n```";
                 let error = Item::new(Kind::Error, "98-remote-badge has not started", text);
                 let said = "#98 has to wait: session-board has no sandbox, and only you can make one. The app shows \

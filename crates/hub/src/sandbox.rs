@@ -10,7 +10,7 @@ use crate::place::{in_sandbox, is_inside, within};
 use crate::process::{Ids, Inside, LONGEST, read_tail};
 use base64::prelude::*;
 use hub_core::claude::ids_given;
-use hub_core::sandbox::{Fits, Found, free_name};
+use hub_core::sandbox::{Fits, Found, ITS_FILE, free_name};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -409,7 +409,12 @@ fn fits(all: &[Value], folder: &Path, name_for: &mut dyn FnMut(&Path) -> String)
         return Fits::NoClone(name);
     }
     let name = name_for(&top);
-    Fits::Nothing { top, name }
+    let has_file = top.join(ITS_FILE).is_file();
+    Fits::Nothing {
+        top,
+        name,
+        has_file,
+    }
 }
 
 /// The top of the repository that the folder is in, as `sbx create --clone` wants it: not of a worktree. `None` when it
@@ -690,10 +695,12 @@ mod tests {
         let odd = clone("-u", &repo);
         let extra = all.join("gone").display().to_string();
         let unsafe_one = serde_json::json!({"name":"u","mounts":[format!("{}:/run/sandbox/source:ro", repo.display()), format!("{extra}:/data")]});
-        let none = || Fits::Nothing {
+        let with_file = |has_file| Fits::Nothing {
             top: repo.clone(),
             name: "free".into(),
+            has_file,
         };
+        let none = || with_file(false);
         for (there, fit) in [
             (vec![], none()),
             (vec![clone("o", &other), reads, odd], none()),
@@ -714,6 +721,8 @@ mod tests {
         ] {
             assert_eq!(fits(&there, &repo, &mut |_| "free".into()), fit);
         }
+        std::fs::write(repo.join("sbxenv.yaml"), "").unwrap();
+        assert_eq!(fits(&[], &repo, &mut |_| "free".into()), with_file(true));
         let mut name = |_: &Path| String::new();
         assert_eq!(fits(&[], &all.join("gone"), &mut name), Fits::NoRepository);
         // What is to be made is for the whole repository, also from a folder in it or a worktree.

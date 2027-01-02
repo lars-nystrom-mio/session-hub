@@ -1254,6 +1254,27 @@ fn a_delivery_for_the_sandbox_never_starts_here_instead() {
 }
 
 #[test]
+fn a_sandbox_with_more_folders_is_used_when_none_leads_to_the_checkout() {
+    let t = by_choice();
+    choose(&t, None, Where::Sandbox);
+    let (mine, other) = (t.folder.0.join("mine"), t.folder.0.join("other"));
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(t.work().join("sbxenv.yaml"), "").unwrap();
+    let source = format!("{}:/run/sandbox/source:ro", t.work().display());
+    let writes = format!("{}:/c/mine", mine.display());
+    let reads = format!("{}:/c/other:ro", other.display());
+    t.made.mounts(&[&source, &writes, &reads]);
+    assert!(begin(&t, "two", "delivery").contains("Started two in the repository's sandbox"));
+    t.until(&named(&t, "two").unwrap().id, State::Idle);
+    let leads_there = format!("{}:/c/work", t.work().display());
+    t.made.mounts(&[&source, &writes, &leads_there]);
+    let said = begin(&t, "three", "delivery");
+    assert!(said.contains("may reach the person's own files"), "{said}");
+    assert!(named(&t, "three").is_none());
+}
+
+#[test]
 fn nothing_starts_when_the_turn_was_ended_meanwhile() {
     let t = by_choice();
     choose(&t, None, Where::Sandbox);
