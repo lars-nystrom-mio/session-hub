@@ -5,26 +5,24 @@
 use crate::archive::Archive;
 use crate::figures::note_hindrance;
 use crate::known::{Known, Telling};
-use crate::launch::Launch;
 use crate::log::Log;
+use crate::place::{NotStarted, Place, Ready, Site, Transcript, are_there, is_inside};
 use crate::process::{Output, Process};
 use crate::pulls::{Asker, pause};
-use crate::reach::{self, Place, Reach};
+use crate::reach::{self, Reach};
 use crate::roles::{MARK, TIDY, after_compact, along_the_way, for_the_person, wording};
 use crate::slack;
 use crate::store::{KINDS, Message as Said, Record, Report, Store, VERSION};
-use crate::terminal::{Went, hooks, open_ones, went};
+use crate::terminal::Went;
 use crate::timers::Running;
 use crate::tools::{Call, Desk, Tools};
 use crate::wording::{Versions, version_of};
-use crate::worktree::{Worktree, make, name_for, remove_if_merged};
+use crate::worktree::{Worktree, name_for};
 use base64::prelude::*;
 use hub_core::account::{Account, api_key};
-use hub_core::claude::{
-    claude_path, cost_in, ids_given, made_of, messages_given, projects_dir, transcript_in,
-};
+use hub_core::claude::made_of;
 use hub_core::commands::{Command, commands_of, is_clear, is_command, is_for_the_terminal};
-use hub_core::conversation::{CUT_OFF, Item, Kind, LOST, items_of, read_transcript};
+use hub_core::conversation::{CUT_OFF, Item, Kind, LOST, items_of};
 use hub_core::failure::Failure;
 use hub_core::figures::{Figures, Refusal, UNKNOWN};
 use hub_core::notes::{self, as_text};
@@ -45,11 +43,9 @@ use hub_core::wire::NewSession;
 use hub_core::wire::{Answer as Chosen, Outcome, Request};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::env::current_exe;
 use std::fs::File;
-use std::io::{BufReader, ErrorKind, Seek, SeekFrom};
 use std::ops::RangeInclusive;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -65,9 +61,6 @@ const TIME_TO_END: Duration = Duration::from_secs(8);
 /// What the person may choose. The window offers less, but the file can be written by hand.
 const IDLE_MINUTES: RangeInclusive<u64> = 1..=24 * 60;
 const SESSIONS: RangeInclusive<usize> = 1..=32;
-
-/// How long Claude Code gets to say what is open in terminals. A window gives up on the hub after longer than this.
-const TIME_TO_LOOK: Duration = Duration::from_secs(8);
 
 /// After this many tries a turn that never finishes is left to the person.
 const TRIES: u32 = 3;
@@ -211,16 +204,16 @@ pub struct Hub {
 
 impl Hub {
     pub fn start(config: Config) -> Result<Self, StartError> {
-        Self::start_in(Place::ThisPc, config)
+        Self::start_in(config, false)
     }
 
     /// With every session's tools as they are in a sandbox, for tests and `tools/real`. An organization's lists of MCP
     /// servers don't count for those, so the app must not use this for sessions on this computer.
     pub fn start_as_in_a_sandbox(config: Config) -> Result<Self, StartError> {
-        Self::start_in(Place::Sandbox, config)
+        Self::start_in(config, true)
     }
 
-    fn start_in(place: Place, config: Config) -> Result<Self, StartError> {
+    fn start_in(config: Config, as_in_a_sandbox: bool) -> Result<Self, StartError> {
         std::fs::create_dir_all(&config.data).map_err(StartError::Io)?;
         let lock = File::create(config.data.join("hub.lock")).map_err(StartError::Io)?;
         lock.try_lock().map_err(|e| match e {
@@ -257,7 +250,7 @@ impl Hub {
             asks_pulls: false,
             looked: None,
             tools,
-            place,
+            as_in_a_sandbox,
             slack: slack::start(desk),
             going: Going::default(),
             lock: lock.clone(),
@@ -337,8 +330,8 @@ struct Inner {
     /// When the person last looked at what needs them.
     looked: Option<Instant>,
     tools: Tools,
-    /// Where sessions run.
-    place: Place,
+    /// See `Hub::start_as_in_a_sandbox`.
+    as_in_a_sandbox: bool,
     /// Whoever works on an archive has it too, so that the next hub can't begin on the same one before that is done.
     lock: Arc<Lock>,
 }
@@ -653,11 +646,11 @@ impl Inner {
             let s = &self.sessions[at].record.session;
             let (id, name) = (s.id.clone(), name_for(&s.name, &s.id));
             let folder = self.original_folder(at);
-            let queue = self.queue.clone();
+            let (site, queue) = (self.site(at), self.queue.clone());
             self.sessions[at].record.figures.got_place(now());
             self.sessions[at].git = true;
             std::thread::spawn(move || {
-                let made = make(&folder, &name);
+                let made = site.make_worktree(&folder, &name);
                 let _ = queue.send(Message::Made(id, made));
             });
             return Ok(());
@@ -691,7 +684,9 @@ impl Inner {
     fn needs_worktree(&self, at: usize) -> bool {
         let r = &self.sessions[at];
         let made = r.record.worktree.as_ref();
-        r.record.session.role == Role::Delivery && !r.plain && made.is_none_or(|w| !w.path.is_dir())
+        r.record.session.role == Role::Delivery
+            && !r.plain
+            && made.is_none_or(|w| !self.site(at).has_worktree(w))
     }
 
     /// The folder that was asked for, which a delivery's worktree is made from.
@@ -725,14 +720,17 @@ impl Inner {
     /// Remove the worktrees of deliveries that are done, if their work is merged. One that isn't merged yet is tried
     /// again the next time a delivery ends.
     fn tidy(&mut self) {
-        for r in self.sessions.iter_mut().filter(|r| r.is_done()) {
-            let Some(w) = r.record.worktree.clone().filter(|w| w.path.is_dir()) else {
+        for at in 0..self.sessions.len() {
+            let site = self.site(at);
+            let r = &mut self.sessions[at];
+            let made = r.record.worktree.as_ref().filter(|_| r.is_done());
+            let Some(w) = made.filter(|w| !site.is_removed(w)).cloned() else {
                 continue;
             };
             r.git = true;
             let (id, queue) = (r.record.session.id.clone(), self.queue.clone());
             std::thread::spawn(move || {
-                let _ = queue.send(Message::Removed(id, remove_if_merged(&w)));
+                let _ = queue.send(Message::Removed(id, site.remove_if_merged(&w)));
             });
         }
     }
@@ -1198,11 +1196,7 @@ impl Inner {
         // It may have been stopped before it got its brief.
         let record = &self.sessions[at].record;
         let brief = &record.brief;
-        let given = || {
-            let transcript = transcript_in(&self.projects(), record.conversation());
-            let given = transcript.and_then(|t| messages_given(&t).ok());
-            given.is_some_and(|all| all.iter().any(|g| g.ends_with(brief)))
-        };
+        let given = || self.given(at).iter().any(|g| g.ends_with(brief));
         if (known == Some(false) || known.is_some() && record.begun_there && !given())
             && !brief.is_empty()
             && !texts.iter().any(|t| t.text.ends_with(brief))
@@ -1228,17 +1222,16 @@ impl Inner {
         if texts.is_empty() {
             return;
         }
-        let conversation = self.sessions[at].record.conversation();
-        let Some(transcript) = transcript_in(&self.projects(), conversation) else {
+        let Some(transcript) = self.transcript(at) else {
             return;
         };
-        let ids = ids_given(&transcript).unwrap_or_default();
+        let ids = transcript.ids();
         texts.retain(|t| !ids.contains(&t.id));
         // An older hub sent them without.
         let (mut old, new): (Vec<_>, Vec<_>) = texts.drain(..).partition(|t| t.id.is_empty());
         if !old.is_empty() {
             // The newest first, since the same may have been said before.
-            for g in self.given(at).iter().rev() {
+            for g in transcript.messages().iter().rev() {
                 let sent: Vec<&str> = old.iter().map(|t| t.text.as_str()).collect();
                 old.drain(made_of(g, &sent));
             }
@@ -1302,10 +1295,7 @@ impl Inner {
 
     /// The messages that Claude has written down.
     fn given(&self, at: usize) -> Vec<String> {
-        let conversation = self.sessions[at].record.conversation();
-        let transcript = transcript_in(&self.projects(), conversation);
-        let given = transcript.and_then(|t| messages_given(&t).ok());
-        given.unwrap_or_default()
+        self.transcript(at).map_or(vec![], |t| t.messages())
     }
 
     /// An orchestrator's process starts. A new conversation is given its notes and folders as they are. One that Claude
@@ -1384,9 +1374,23 @@ impl Inner {
         );
     }
 
-    fn projects(&self) -> PathBuf {
-        let config = self.config.claude_config.as_ref();
-        config.map_or_else(projects_dir, |c| c.join("projects"))
+    /// Where a session runs.
+    fn place(&self, at: usize) -> Place {
+        match self.as_in_a_sandbox {
+            true => Place::AsInASandbox,
+            false => self.sessions[at].record.runs_in,
+        }
+    }
+
+    /// How things are done there.
+    fn site(&self, at: usize) -> Site {
+        Site::of(self.place(at), &self.config)
+    }
+
+    /// Of the conversation that the session has now.
+    fn transcript(&self, at: usize) -> Option<Transcript> {
+        let conversation = self.sessions[at].record.conversation();
+        self.site(at).transcript(conversation)
     }
 
     fn set_state(&mut self, at: usize, state: State) {
@@ -1424,9 +1428,7 @@ impl Inner {
 
     fn create(&mut self, new: NewSession) -> Answer<String> {
         let name = check_name(&new.name)?;
-        if !new.folder.is_dir() {
-            return Err(format!("There is no folder {}.", new.folder.display()));
-        }
+        are_there([&new.folder])?;
         check_setups(&new.setup, new.for_sessions.as_ref())?;
         if let Some(p) = &new.parent {
             self.find(p)?;
@@ -1460,6 +1462,7 @@ impl Inner {
                 put_away: false,
                 needs: vec![],
             },
+            runs_in: Place::ThisPc,
             worktree: None,
             brief: new.brief,
             passed: Said::default(),
@@ -1645,9 +1648,7 @@ impl Inner {
         if self.sessions[at].is_child() {
             return Err("Only an orchestrator has several repositories.".into());
         }
-        if let Some(gone) = repos.iter().find(|f| !f.is_dir()) {
-            return Err(format!("There is no folder {}.", gone.display()));
-        }
+        are_there(&repos)?;
         let r = &mut self.sessions[at];
         r.record.session.repos = repos;
         // Claude Code only takes them when it starts.
@@ -1795,7 +1796,9 @@ impl Inner {
         self.sessions[me].record.session.plan = new;
         if first && self.sessions[me].record.session.state == State::Terminal {
             let went = self.went(me).conversations.into_iter();
-            let mut lengths = went.map(|c| (self.transcript_length(&c), c));
+            let site = self.site(me);
+            let length = |c: &str| site.transcript(c).map_or(0, |t| t.length());
+            let mut lengths = went.map(|c| (length(&c), c));
             let own = lengths.next().map_or(0, |(length, _)| length);
             let later = lengths.map(|(length, c)| (c, length)).collect();
             let record = &mut self.sessions[me].record;
@@ -2375,24 +2378,12 @@ impl Inner {
         if self.quitting {
             return Err("The hub is ending.".into());
         }
-        if transcript_in(&self.projects(), r.record.conversation()).is_none() {
+        if self.transcript(at).is_none() {
             return Err("There is no conversation to open yet. Write something first.".into());
         }
-        let (file, heard) = self.terminal_files(at);
-        let program = self
-            .config
-            .program
-            .clone()
-            .map_or_else(current_exe, Ok::<PathBuf, std::io::Error>);
-        let written = program.and_then(|p| std::fs::write(&file, hooks(&p, &heard).to_string()));
-        // What an earlier terminal told.
-        let written = written.and_then(|()| match std::fs::remove_file(&heard) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        });
-        written.map_err(|e| format!("The session's files could not be written: {e}"))?;
-        let mut run = self.with_launch(at, true, |l| l.in_terminal(&file))?;
-        run.config = self.config.claude_config.clone();
+        let ready = self.get_ready(at, true).map_err(|NotStarted(_, e)| e)?;
+        let record = &self.sessions[at].record;
+        let run = self.site(at).in_terminal(record, &ready)?;
         let run = serde_json::to_string(&run).map_err(|e| e.to_string())?;
         // Two processes must never write one conversation.
         if self.sessions[at].process.is_some() {
@@ -2405,7 +2396,7 @@ impl Inner {
     }
 
     fn now_in_terminal(&mut self, at: usize) {
-        let length = self.transcript_length(self.sessions[at].record.conversation());
+        let length = self.transcript(at).map_or(0, |t| t.length());
         let r = &mut self.sessions[at];
         (r.record.transcript_length, r.record.gate_from) = (length, length);
         r.record.gate_later.clear();
@@ -2416,42 +2407,16 @@ impl Inner {
         self.set_state(at, State::Terminal);
     }
 
-    /// The settings that a terminal gets, and the file where what it tells is written.
-    fn terminal_files(&self, at: usize) -> (PathBuf, PathBuf) {
-        let own = self.store.folder_of(&self.sessions[at].record.session.id);
-        (own.join("hooks.json"), own.join("heard.jsonl"))
-    }
-
     /// Where the conversation went in the terminal that it was last opened in.
     fn went(&self, at: usize) -> Went {
-        let (_, heard) = self.terminal_files(at);
-        went(&heard, self.sessions[at].record.conversation())
+        let record = &self.sessions[at].record;
+        let own = self.store.folder_of(&record.session.id);
+        self.site(at).went(&own, record.conversation())
     }
 
-    fn transcript_length(&self, conversation: &str) -> u64 {
-        let transcript = transcript_in(&self.projects(), conversation);
-        let about = transcript.and_then(|t| t.metadata().ok());
-        about.map_or(0, |m| m.len())
-    }
-
-    /// What a conversation has cost in the first `length` bytes of its transcript.
-    fn cost_in(&self, conversation: &str, length: u64) -> Option<u64> {
-        cost_in(&transcript_in(&self.projects(), conversation)?, length).ok()
-    }
-
-    /// What Claude Code has written down since the transcript had this length. The `/clear` that began it isn't counted.
-    fn said_since(&self, conversation: &str, length: u64) -> Vec<Item> {
-        let transcript = transcript_in(&self.projects(), conversation);
-        let new = transcript.and_then(|t| {
-            let mut file = File::open(t).ok()?;
-            file.seek(SeekFrom::Start(length)).ok()?;
-            Some(read_transcript(BufReader::new(file)))
-        });
-        let mut new: Vec<Item> = new.unwrap_or_default();
-        if length == 0 && new.first().is_some_and(|i| is_clear(&i.text, &[])) {
-            new.remove(0);
-        }
-        new
+    /// What the conversation has cost so far.
+    fn cost(&self, at: usize) -> Option<u64> {
+        self.transcript(at)?.cost(u64::MAX)
     }
 
     /// In a terminal the hub doesn't hear the person, but the transcript tells.
@@ -2460,14 +2425,15 @@ impl Inner {
         if record.session.state != State::Terminal {
             return false;
         }
-        let all = self.went(at).conversations;
+        let (all, site) = (self.went(at).conversations, self.site(at));
         let heard = |(i, c): (usize, &String)| {
             let later = record.gate_later.iter().find(|(l, _)| l == c);
             let from = match i {
                 0 => record.gate_from,
                 _ => later.map_or(0, |(_, length)| *length),
             };
-            has_the_person(&self.said_since(c, from))
+            let transcript = site.transcript(c);
+            transcript.is_some_and(|t| has_the_person(&t.said_since(from)))
         };
         all.iter().enumerate().any(heard)
     }
@@ -2478,12 +2444,10 @@ impl Inner {
         if self.sessions[at].record.session.state != State::Terminal {
             return Err("It isn't open in a terminal.".into());
         }
-        let claude = self.claude()?;
-        let config = self.config.claude_config.clone();
-        let (id, queue, reply) = (session.to_string(), self.queue.clone(), reply.clone());
+        let (site, id) = (self.site(at), session.to_string());
+        let (queue, reply) = (self.queue.clone(), reply.clone());
         std::thread::spawn(move || {
-            let open = open_ones(&claude, config.as_deref(), TIME_TO_LOOK);
-            let _ = queue.send(Message::Looked(id, open, reply));
+            let _ = queue.send(Message::Looked(id, site.open_ones(), reply));
         });
         Ok(())
     }
@@ -2513,14 +2477,16 @@ impl Inner {
             } else {
                 self.sessions[at].record.transcript_length
             };
-            let length = self.transcript_length(conversation);
-            let new = self.said_since(conversation, from);
+            let transcript = self.site(at).transcript(conversation);
+            let transcript = transcript.as_ref();
+            let length = transcript.map_or(0, |t| t.length());
+            let new = transcript.map_or(vec![], |t| t.said_since(from));
             // Claude Code counts from nothing again after a /clear.
             let before = match from {
                 0 => Some(0),
-                _ => self.cost_in(conversation, from),
+                _ => transcript.and_then(|t| t.cost(from)),
             };
-            let costs = before.zip(self.cost_in(conversation, u64::MAX));
+            let costs = before.zip(transcript.and_then(|t| t.cost(u64::MAX)));
             let cost = costs.map_or(0, |(before, after)| after.saturating_sub(before));
             if cleared {
                 // Claude Code may have no transcript of the last one, or one that nothing was said in.
@@ -2574,49 +2540,19 @@ impl Inner {
         Ok(())
     }
 
-    fn claude(&self) -> Answer<PathBuf> {
-        let claude = self.config.claude.clone().or_else(claude_path);
-        claude.ok_or("Claude Code was not found on PATH.".into())
-    }
-
-    /// Write the files that a session starts with, and give what it is started from.
-    fn with_launch<T>(
-        &mut self,
-        at: usize,
-        in_terminal: bool,
-        then: impl FnOnce(Launch) -> T,
-    ) -> Answer<T> {
+    /// What a session starts with. Nothing has changed when it is known at once that it can't.
+    fn get_ready(&mut self, at: usize, in_terminal: bool) -> Result<Ready, NotStarted> {
+        self.site(at).can_start(&self.sessions[at].record)?;
+        let resume = self.transcript(at).is_some();
+        let instructions = self.instructions(at, resume);
         let r = &self.sessions[at];
-        if !r.record.session.folder.is_dir() {
-            return Err(format!(
-                "The folder {} is gone.",
-                r.record.session.folder.display()
-            ));
-        }
-        let claude = self.claude()?;
-        let resume = transcript_in(&self.projects(), r.record.conversation()).is_some();
-        let told = self.instructions(at, resume);
-        let r = &self.sessions[at];
-        let (id, conversation) = (&r.record.session.id, r.record.conversation());
-        let settings = Reach::of(self.place, in_terminal).settings(self.tools.port, &r.token);
-        let own = self.store.folder_of(id);
-        let (role_file, mcp_file) = (own.join("role.txt"), own.join("mcp.json"));
-        std::fs::write(&role_file, told)
-            .and_then(|()| std::fs::write(&mcp_file, settings.to_string()))
-            .map_err(|e| format!("The session's files could not be written: {e}"))?;
-
-        Ok(then(Launch {
-            claude: &claude,
-            session: conversation.parse().map_err(|_| "Its record is damaged.")?,
+        let reach = Reach::of(self.place(at), in_terminal);
+        Ok(Ready {
             resume,
-            name: &r.record.session.name,
-            folder: &r.record.session.folder,
-            more_folders: &r.record.session.repos,
-            model: &r.record.session.setup.model,
-            permission_mode: r.record.session.setup.mode.word(),
-            role_file: &role_file,
-            mcp_file: &mcp_file,
-        }))
+            instructions,
+            tools: reach.settings(self.tools.port, &r.token),
+            own: self.store.folder_of(&r.record.session.id),
+        })
     }
 
     /// What a session is told when its process starts. A conversation that Claude has from before keeps the wording that
@@ -2659,17 +2595,10 @@ impl Inner {
     /// Start a process.
     fn launch(&mut self, at: usize) -> Answer<()> {
         self.sessions[at].record.figures.got_place(now());
-        let started = self.try_to_launch(at);
-        if started.is_err() {
-            // What went wrong is only in words, which can have a path in them.
-            let why = match &self.sessions[at].record.session.folder {
-                folder if !folder.is_dir() => Failure::Folder,
-                _ if self.claude().is_err() => Failure::Program,
-                _ => Failure::Start,
-            };
+        self.try_to_launch(at).map_err(|NotStarted(why, text)| {
             self.had_an_error(at, why);
-        }
-        started
+            text
+        })
     }
 
     fn had_an_error(&mut self, at: usize, why: Failure) {
@@ -2677,28 +2606,23 @@ impl Inner {
         self.save(at);
     }
 
-    fn try_to_launch(&mut self, at: usize) -> Answer<()> {
-        let (mut command, resume) = self.with_launch(at, false, |l| (l.command(), l.resume))?;
+    fn try_to_launch(&mut self, at: usize) -> Result<(), NotStarted> {
+        let ready = self.get_ready(at, false)?;
+        let resume = ready.resume;
         self.recall(at, resume);
         // The process counts on from here. What one that was killed had used since isn't part of it.
         let spent = match resume {
-            true => self.cost_in(self.sessions[at].record.conversation(), u64::MAX),
+            true => self.cost(at),
             false => Some(0),
         };
         let id = self.sessions[at].record.session.id.clone();
-        if let Some(c) = &self.config.claude_config {
-            command.env("CLAUDE_CONFIG_DIR", c);
-        }
-
         self.processes += 1;
         let (number, queue) = (self.processes, self.queue.clone());
-        let process = Process::start(command, move |o| {
+        let record = &self.sessions[at].record;
+        let process = self.site(at).start(record, &ready, move |o| {
             let _ = queue.send(Message::Output(id.clone(), number, o));
         });
-        let process = process.map_err(|e| {
-            self.note(at, &format!("did not start: {e}"));
-            format!("Claude Code did not start: {e}")
-        })?;
+        let process = process.inspect_err(|NotStarted(_, e)| self.note(at, e))?;
         let how = if resume { "resumed" } else { "started" };
         self.note(at, &format!("{how} as process {}", process.pid));
         let r = &mut self.sessions[at];
@@ -2727,7 +2651,7 @@ impl Inner {
         r.record.session.needs.clear();
         r.record.figures.called_off(&r.record.session);
         // What ran on in the background after the last turn is only in what it wrote as it ended.
-        let wrote = self.cost_in(self.sessions[at].record.conversation(), u64::MAX);
+        let wrote = self.cost(at);
         let r = &mut self.sessions[at];
         let late = wrote
             .zip(r.spent.take())
@@ -2907,6 +2831,7 @@ impl Inner {
     /// Claude Code asks for something. The person answers a permission request or a question.
     fn request(&mut self, at: usize, v: &Value) {
         let (id, q) = (v["request_id"].as_str().unwrap_or(""), &v["request"]);
+        let reach = Reach::of(self.place(at), false);
         let r = &mut self.sessions[at];
         if q["subtype"] == "hook_callback" && q["callback_id"] == COMPACTED {
             let notes = after_compact(&r.record.session.notes);
@@ -2928,7 +2853,7 @@ impl Inner {
             self.save(at);
             return;
         }
-        if q["subtype"] == "mcp_message" && Reach::of(self.place, false) == Reach::Stdio {
+        if q["subtype"] == "mcp_message" && reach == Reach::Stdio {
             if r.process.as_ref().is_none_or(Process::is_stopping) {
                 // Its input is closed, so it can't get an answer. It would take the call for cut off, and do it again.
                 return;
@@ -3917,14 +3842,6 @@ fn has_the_person(items: &[Item]) -> bool {
 fn now() -> u64 {
     let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH);
     since_1970.map_or(0, |d| d.as_micros() as u64)
-}
-
-/// Whether a folder is `outer` or somewhere in it, however the two are written.
-fn is_inside(folder: &Path, outer: &Path) -> bool {
-    match (folder.canonicalize(), outer.canonicalize()) {
-        (Ok(f), Ok(o)) => f.starts_with(o),
-        _ => false,
-    }
 }
 
 fn check_settings(s: &Settings) -> Answer<()> {

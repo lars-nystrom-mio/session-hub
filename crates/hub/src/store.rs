@@ -2,6 +2,7 @@
 //!
 //! A session that can't be read is left alone and doesn't take the others with it.
 use crate::known::{Known, Telling};
+use crate::place::Place;
 use crate::timers::Running;
 use crate::worktree::Worktree;
 use hub_core::commands::Command;
@@ -99,6 +100,9 @@ pub struct Record {
     pub created: u64,
     #[serde(flatten)]
     pub session: Session,
+    /// Where it runs. Left out for this PC, which is all that an older hub knows.
+    #[serde(default, skip_serializing_if = "Place::is_this_pc")]
+    pub runs_in: Place,
     /// A delivery's own, once it has been made. It may have been removed again.
     #[serde(default)]
     pub worktree: Option<Worktree>,
@@ -436,6 +440,7 @@ mod tests {
                 put_away: false,
                 needs: vec![],
             },
+            runs_in: Place::ThisPc,
             worktree: None,
             brief: "Do it\nwell".into(),
             passed: Message::new("[hub] Look", vec!["0a.png".into()]),
@@ -553,6 +558,31 @@ mod tests {
         old.as_object_mut().unwrap().remove("figures").unwrap();
         let old = serde_json::to_vec(&old).unwrap();
         assert_eq!(read_from(&old, &whole.session.id), Ok(whole));
+    }
+
+    #[test]
+    fn a_session_is_on_this_pc_only_when_its_record_says_so() {
+        let s = store();
+        let here = record(1);
+        // As an older hub wrote it, and as it still is.
+        let whole = serde_json::to_value(&here).unwrap();
+        assert!(whole.get("runs_in").is_none());
+        s.save(&here).unwrap();
+        for (i, place) in ["sandbox", "asInASandbox", "AsInASandbox", ""]
+            .iter()
+            .enumerate()
+        {
+            let other = record(i as u64 + 2);
+            let mut v = serde_json::to_value(&other).unwrap();
+            v["runs_in"] = (*place).into();
+            s.save(&other).unwrap();
+            let file = s.folder_of(&other.session.id).join("session.json");
+            std::fs::write(file, v.to_string()).unwrap();
+        }
+        let (found, problems) = s.load();
+        assert_eq!(found, [here]);
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        std::fs::remove_dir_all(s.sessions).unwrap();
     }
 
     #[test]
