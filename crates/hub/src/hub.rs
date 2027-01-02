@@ -3913,9 +3913,10 @@ impl Inner {
     fn tell_parent(&mut self, at: usize, what: &str, keeps: bool) {
         let s = &self.sessions[at].record.session;
         let text = format!(
-            "{MARK} Session {} {what}. It won't go on by itself. Write to it with message_session to have it go on, \
+            "{MARK} Session {} {} It won't go on by itself. Write to it with message_session to have it go on, \
              or tell the person if it keeps failing.{}",
             s.name,
+            with_full_stop(what),
             if keeps { KEPT } else { "" }
         );
         self.sessions[at].record.owes = false;
@@ -4121,6 +4122,11 @@ fn one_word(word: Option<&str>) -> &str {
     word.unwrap_or(UNKNOWN)
 }
 
+/// A reason can have its own already.
+fn with_full_stop(text: &str) -> String {
+    format!("{}.", text.strip_suffix('.').unwrap_or(text))
+}
+
 /// What the person sees when Claude never got so many messages, or when it isn't `known` whether it did.
 fn told_of_kept(n: usize, known: bool) -> Option<Item> {
     let text = match n {
@@ -4219,5 +4225,19 @@ fn check_setups(own: &Setup, for_sessions: Option<&Setup>) -> Answer<()> {
     match models.find(|m| !good(m)) {
         Some(m) => Err(format!("{m:?} is not the name of a model.")),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reason_gets_one_full_stop() {
+        assert_eq!(with_full_stop("It is gone."), "It is gone.");
+        assert_eq!(with_full_stop("It is gone"), "It is gone.");
+        // Other marks are left as they are.
+        assert_eq!(with_full_stop("Is it gone?"), "Is it gone?.");
+        assert_eq!(with_full_stop("It is gone…"), "It is gone….");
     }
 }

@@ -315,7 +315,8 @@ fn nothing_starts_when_it_is_not_certain() {
         assert!(failed.contains(why), "{does}: {failed}");
         assert_eq!(starts(), before);
         // The orchestrator hears why, in the hub's words.
-        let told = format!("[hub] Session two could not start: {failed}. It won't go on");
+        assert!(failed.ends_with('.'), "{failed}");
+        let told = format!("[hub] Session two could not start: {failed} It won't go on");
         wait_for("told", || {
             let items = t.items(&t.one);
             items
