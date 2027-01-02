@@ -516,6 +516,7 @@ fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec
         },
         for_sessions: None,
         deliveries_in: Default::default(),
+        asks: Default::default(),
         items_in: Default::default(),
         actual: None,
         state,

@@ -135,6 +135,7 @@ fn new_session(folder: &Folder) -> Request {
         },
         for_sessions: None,
         deliveries_in: Default::default(),
+        asks: Default::default(),
         brief: String::new(),
     })
 }

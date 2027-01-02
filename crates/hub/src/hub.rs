@@ -8,8 +8,8 @@ use crate::known::{Known, Telling};
 use crate::log::Log;
 use crate::not_there::{WHAT_IT_HAS, in_plan, not_there, which_item};
 use crate::place::{
-    NO_TERMINAL, NotSettled, NotStarted, Ready, Settled, Site, Starts, Transcript, are_there,
-    is_inside,
+    NEVER_ASKS, NO_TERMINAL, NotSettled, NotStarted, Ready, Settled, Site, Starts, Transcript,
+    are_there, is_inside,
 };
 use crate::process::{Ids, Output, Process};
 use crate::pulls::{Asker, pause};
@@ -36,7 +36,7 @@ use hub_core::pictures;
 use hub_core::plan::{self, Plan, Start};
 use hub_core::pull::{self, Pull, PullState, Status};
 use hub_core::question::{self, Question};
-use hub_core::sandbox::{Fits, Found, Where};
+use hub_core::sandbox::{Asks, Fits, Found, Where};
 use hub_core::search::{Most, before_compact, search};
 use hub_core::session::{
     self, Archived, Earlier, Mode, Need, Place, Reported, Role, Session, Setup, State, Update,
@@ -400,7 +400,11 @@ struct Run {
     /// Since when the process has had nothing to do.
     quiet_since: Instant,
     /// Settings that Claude Code hasn't agreed to yet: the request's id, and what to go back to if it refuses.
-    unsettled: Vec<(String, Setup)>,
+    unsettled: Vec<(String, (Setup, Asks))>,
+    /// Its process was started without permission prompts, which only happens in a sandbox.
+    never_asks: bool,
+    /// Its process has said what it runs with.
+    has_said: bool,
     /// The number of the last process.
     number: u64,
     /// What Claude Code says that the conversation has cost, in millionths of a dollar. `None` when a process went on
@@ -1209,6 +1213,10 @@ impl Inner {
                 let at = self.find(&session)?;
                 return self.leave_to_terminal(at).map(Some);
             }
+            Request::Asks { session, asks } => {
+                let at = self.find(&session)?;
+                self.choose_asks(at, asks)?;
+            }
             // These take too long for this thread, so `handle` has them.
             Request::FromTerminal { .. }
             | Request::Sandboxes { .. }
@@ -1704,6 +1712,7 @@ impl Inner {
                 setup: new.setup,
                 for_sessions: new.for_sessions,
                 deliveries_in: new.deliveries_in,
+                asks: new.asks,
                 items_in: BTreeMap::new(),
                 actual: None,
                 state: State::Stopped,
@@ -2510,15 +2519,55 @@ impl Inner {
 
     fn configure(&mut self, at: usize, setup: Setup, for_sessions: Option<Setup>) -> Answer<()> {
         check_setups(&setup, for_sessions.as_ref())?;
-        let r = &mut self.sessions[at];
-        r.record.session.for_sessions = for_sessions;
-        let before = std::mem::replace(&mut r.record.session.setup, setup.clone());
-        let mut asked = vec![];
-        if setup.model != before.model {
-            asked.push(json!({"subtype":"set_model","model":setup.model}));
+        let session = &mut self.sessions[at].record.session;
+        session.for_sessions = for_sessions;
+        let asks = session.asks;
+        self.run_with(at, setup, asks);
+        Ok(())
+    }
+
+    /// The person chooses whether a session in a sandbox asks for permission, or an orchestrator's deliveries there.
+    fn choose_asks(&mut self, at: usize, asks: Asks) -> Answer<()> {
+        let session = &mut self.sessions[at].record.session;
+        if session.role == Role::Orchestrator {
+            if asks.never() && self.config.sandboxes.is_none() {
+                return Err(NO_SBX.into());
+            }
+            session.asks = asks;
+            self.changed(at);
+            return Ok(());
         }
-        if setup.mode != before.mode {
-            asked.push(json!({"subtype":"set_permission_mode","mode":setup.mode.word()}));
+        if !session.runs_in.is_sandbox() {
+            return Err("Only a session in a sandbox can do without asking.".into());
+        }
+        let setup = session.setup.clone();
+        self.run_with(at, setup, asks);
+        Ok(())
+    }
+
+    /// Have a session go on with this, now if it can.
+    fn run_with(&mut self, at: usize, setup: Setup, asks: Asks) {
+        let site = self.site(at);
+        let r = &mut self.sessions[at];
+        let session = &mut r.record.session;
+        let mode = site.mode(session);
+        let before = (
+            std::mem::replace(&mut session.setup, setup),
+            std::mem::replace(&mut session.asks, asks),
+        );
+        let mut asked = vec![];
+        if session.setup.model != before.0.model {
+            asked.push(json!({"subtype":"set_model","model":session.setup.model}));
+        }
+        let new = site.mode(session);
+        if new == NEVER_ASKS && new != mode && !r.never_asks {
+            // Claude Code only does this when it was started so. It starts again as soon as it rests.
+            r.outdated = r.process.is_some();
+            if r.process.is_none() || session.state == State::Idle {
+                session.actual = None;
+            }
+        } else if new != mode {
+            asked.push(json!({"subtype":"set_permission_mode","mode":new}));
         }
         // Without a process there is nobody to ask, and the next one starts with it.
         for request in asked.into_iter().filter(|_| r.process.is_some()) {
@@ -2527,7 +2576,6 @@ impl Inner {
             r.unsettled.push((id, before.clone()));
         }
         self.changed(at);
-        Ok(())
     }
 
     /// So that its commands are known before the first message. The answer tells them to the windows.
@@ -2621,7 +2669,7 @@ impl Inner {
             return;
         }
         // Otherwise the next process would start with what this one refused.
-        r.record.session.setup = before;
+        (r.record.session.setup, r.record.session.asks) = before;
         self.changed(at);
         let why = response["error"]
             .as_str()
@@ -2646,9 +2694,18 @@ impl Inner {
         if v["subtype"] == "init" {
             actual.key = api_key(v);
         }
+        let asks_anyway = actual.mode != NEVER_ASKS;
         if session.actual.as_ref() != Some(&actual) {
             session.actual = Some(actual);
             self.changed(at);
+        }
+        let r = &mut self.sessions[at];
+        let said_before = r.has_said;
+        r.has_said |= v["subtype"] == "init";
+        let first = r.has_said && !said_before;
+        if first && r.never_asks && r.record.session.asks.never() && asks_anyway {
+            // It says nothing of it by itself.
+            self.add(at, vec![Item::new(Kind::Note, HELP, ASKS_ANYWAY)]);
         }
     }
 
@@ -2993,6 +3050,7 @@ impl Inner {
         self.processes += 1;
         let (number, queue) = (self.processes, self.queue.clone());
         let record = &self.sessions[at].record;
+        let never_asks = self.site(at).mode(&record.session) == NEVER_ASKS;
         let process = self.site(at).start(record, &ready, move |o| {
             let _ = queue.send(Message::Output(id.clone(), number, o));
         });
@@ -3009,6 +3067,7 @@ impl Inner {
         r.begun.clear();
         r.untouched = Some(resume);
         r.outdated = false;
+        (r.never_asks, r.has_said) = (never_asks, false);
         r.unsettled.clear();
         let mut request = json!({"subtype":"initialize"});
         if !r.is_child() {
@@ -3106,7 +3165,13 @@ impl Inner {
             // The error comes last, since a conversation that ends with one is shown as failed.
             let in_sandbox = self.sessions[at].record.session.runs_in.is_sandbox();
             let (why, said) = match why.split_once('\n') {
-                Some((how, said)) if in_sandbox => (how, from_sandbox(said)),
+                Some((how, said)) if in_sandbox => {
+                    let r = &self.sessions[at];
+                    // Claude Code names the mode's flag when it refuses it, as it does for root.
+                    let refused = r.never_asks && !r.has_said && said.contains(FLAG_OF_NEVER);
+                    let help = refused.then(|| Item::new(Kind::Note, HELP, REFUSED_NEVER));
+                    (how, from_sandbox(said).into_iter().chain(help).collect())
+                }
                 _ => (why, vec![]),
             };
             let error = Item::new(Kind::Error, "Claude stopped", why);
@@ -3782,6 +3847,7 @@ impl Inner {
             }
         }
         let mut setup = mine.for_sessions.unwrap_or(mine.setup);
+        let mut asks = mine.asks;
         if !arg("model").is_empty() {
             setup.model = arg("model").into();
         }
@@ -3801,6 +3867,8 @@ impl Inner {
                 );
             }
             setup.mode = mode;
+            // The orchestrator wants it stricter than not asking at all.
+            asks = Asks::AsChosen;
         }
         let other = |e| No(Refusal::Other, e);
         let sandbox = match to {
@@ -3828,6 +3896,7 @@ impl Inner {
             setup,
             for_sessions: None,
             deliveries_in: Where::ThisPc,
+            asks,
             brief: passed::unmarked(brief),
         };
         let id = self.create(new, sandbox).map_err(other)?;
@@ -4231,6 +4300,8 @@ impl Run {
             busy: false,
             plain: false,
             outdated: false,
+            never_asks: false,
+            has_said: false,
             began_with: vec![],
             copied: None,
             settled: false,
@@ -4391,6 +4462,15 @@ const NOT_CLEARED: &str = "The conversation was not cleared";
 
 /// The title of what the person can do about it.
 const HELP: &str = "What you can do";
+
+const FLAG_OF_NEVER: &str = "--dangerously-skip-permissions";
+
+const REFUSED_NEVER: &str = "Claude Code doesn't start without permission prompts in this sandbox, such as when it runs \
+                             as root there. Let this session ask for permission as chosen for it, or change the \
+                             sandbox, and then write to it.";
+
+const ASKS_ANYWAY: &str = "You have chosen that this session never asks for permission, but Claude Code's settings in \
+                           the sandbox don't allow that. So it asks.";
 
 fn from_sandbox(said: &str) -> Vec<Item> {
     match said.trim() {

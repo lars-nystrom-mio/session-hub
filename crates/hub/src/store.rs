@@ -446,6 +446,7 @@ mod tests {
                 },
                 for_sessions: None,
                 deliveries_in: Default::default(),
+                asks: Default::default(),
                 items_in: Default::default(),
                 actual: None,
                 state: State::Working,

@@ -19,6 +19,24 @@ impl Where {
     }
 }
 
+/// Whether the person is asked for permission by a session in a sandbox. Questions come all the same. It means nothing for
+/// one on this PC, which always goes by its mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Asks {
+    /// Only the sandbox limits what it does.
+    #[default]
+    Never,
+    /// As its mode says.
+    AsChosen,
+}
+
+impl Asks {
+    pub fn never(&self) -> bool {
+        *self == Asks::Never
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Fits {

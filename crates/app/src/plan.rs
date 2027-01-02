@@ -14,6 +14,7 @@ pub struct Worker {
     pub about: String,
     pub pull: PullRow,
     pub sandbox: bool,
+    pub never_asks: bool,
 }
 
 /// A session's pull request. Empty when it has none.
@@ -62,6 +63,8 @@ pub struct Row {
     pub pull: PullRow,
     /// It runs in a sandbox, or is to.
     pub sandbox: bool,
+    /// It doesn't ask for permission there.
+    pub never_asks: bool,
     /// The person can choose where it runs.
     pub places: bool,
     pub rail: Vec<RailPart>,
@@ -95,6 +98,7 @@ pub fn rows(
                 session: w.id.clone(),
                 pull: w.pull.clone(),
                 sandbox: w.sandbox,
+                never_asks: w.never_asks,
                 skipped: false,
                 ..row
             };
@@ -211,6 +215,7 @@ pub fn model(rows: &[Row]) -> ModelRc<PlanRow> {
         waits: r.waits,
         key: r.key.as_str().into(),
         sandbox: r.sandbox,
+        never_asks: r.never_asks,
         places: r.places,
         session: r.session.as_str().into(),
         pull: r.pull.view(),
@@ -238,6 +243,7 @@ mod tests {
             about: "Done: ok".into(),
             pull: PullRow::default(),
             sandbox: false,
+            never_asks: false,
         })
     }
 

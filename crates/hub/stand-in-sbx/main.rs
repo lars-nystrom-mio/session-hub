@@ -20,6 +20,8 @@
 //! | `slow` | it takes three seconds to answer what is left |
 //! | `very-slow` | half a minute |
 //! | `slow-ls` | `ls` takes two seconds, also for others |
+//! | `root` | Claude Code runs as root, and doesn't start without permission prompts |
+//! | `must-ask` | its settings there don't allow it to do without them, which it says nothing of |
 //! | `held` | what has a conversation can't be ended |
 //! | `cut` | the transcript is cut off on its way |
 //! | `no-answer` | the end script fails without an answer |
@@ -40,6 +42,11 @@ use std::path::Path;
 use std::process::{Command, Stdio, exit};
 use std::sync::mpsc::channel;
 use std::time::Duration;
+
+/// The word for what goes wrong.
+fn does_of(inside: &Path) -> String {
+    std::fs::read_to_string(inside.join("does")).unwrap_or_default()
+}
 
 fn main() {
     let all = std::env::temp_dir().join("sbx-stand-in");
@@ -188,6 +195,7 @@ fn start(inside: &Path, does: &str, conversation: &str, command: &[&str]) {
         .arg("--append-system-prompt-file")
         .arg(role)
         .env("CLAUDE_CONFIG_DIR", inside.join("claude"))
+        .env("STAND_IN_IS", does_of(inside))
         .stdin(Stdio::piped())
         .spawn();
     let mut child = child.unwrap();
