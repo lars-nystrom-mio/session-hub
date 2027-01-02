@@ -10,6 +10,7 @@ use crate::place::{in_sandbox, is_inside, within};
 use crate::process::{Ids, Inside, LONGEST, read_tail};
 use base64::prelude::*;
 use hub_core::claude::ids_given;
+use hub_core::sandbox::{Fits, Found, free_name};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -31,6 +32,8 @@ const WORKTREE: &str = include_str!("inside/worktree.sh");
 pub const PATIENCE: Duration = Duration::from_secs(90);
 /// How long `sbx ls` gets.
 const TIME_TO_LIST: Duration = Duration::from_secs(10);
+/// And when a window waits for it. Less than `Timing::patience` in `client.rs`, or the window takes the hub for gone.
+const TIME_TO_LOOK: Duration = Duration::from_secs(6);
 /// The largest transcript that is taken from a sandbox, in bytes, so that one can't fill the disk.
 const LARGEST: u64 = 512 * 1024 * 1024;
 /// Where sbx mounts the person's checkout for a sandbox that has a clone of it.
@@ -269,11 +272,8 @@ impl Sandbox {
 
     /// What sbx says of it, or `None` when there is no such sandbox. Starts nothing.
     fn listed(&self) -> Result<Option<Value>, Trouble> {
-        let mut c = Command::new(&self.sbx);
-        c.args(["ls", "--json"]);
-        without_key(&mut c);
-        let all = output_of(c, "sbx ls", TIME_TO_LIST).map_err(|e| trouble(Why::NotRun, e))?;
-        listed_in(&all, &self.name).map_err(|e| trouble(Why::NotRun, e))
+        let all = list(&self.sbx, TIME_TO_LIST).map_err(|e| trouble(Why::NotRun, e))?;
+        Ok(all.into_iter().find(|s| s["name"] == *self.name))
     }
 
     /// Run a script there, for this conversation.
@@ -293,6 +293,105 @@ impl Sandbox {
         hide_console(&mut c);
         c
     }
+}
+
+/// The sandbox that deliveries in each of these folders can run in, as sbx on this PC says. Starts none. Takes time.
+pub fn that_fit(sbx: &Path, folders: Vec<PathBuf>) -> Vec<Found> {
+    let (tx, rx) = channel();
+    let (sbx, asked) = (sbx.to_path_buf(), folders.clone());
+    // Not only sbx can be slow. A folder can be on a server that doesn't answer.
+    std::thread::spawn(move || drop(tx.send(find(&sbx, asked))));
+    let unknown = |folder| Found {
+        folder,
+        fits: Fits::Unknown,
+    };
+    let found = rx.recv_timeout(TIME_TO_LOOK + Duration::from_secs(1));
+    found.unwrap_or_else(|_| folders.into_iter().map(unknown).collect())
+}
+
+fn find(sbx: &Path, folders: Vec<PathBuf>) -> Vec<Found> {
+    let all = list(sbx, TIME_TO_LOOK);
+    let name = |s: &Value| s["name"].as_str().map(String::from);
+    let mut taken: Vec<_> = all.iter().flatten().filter_map(name).collect();
+    // Two folders may be in the same repository, and two repositories may have the same name.
+    let mut named: Vec<(PathBuf, String)> = vec![];
+    let mut name_for = |top: &Path| {
+        if let Some((_, name)) = named.iter().find(|(t, _)| t == top) {
+            return name.clone();
+        }
+        let name = free_name(top, &taken);
+        taken.push(name.clone());
+        named.push((top.into(), name.clone()));
+        name
+    };
+    let one = |folder: PathBuf| Found {
+        fits: match &all {
+            Ok(all) => fits(all, &folder, &mut name_for),
+            Err(_) => Fits::Unknown,
+        },
+        folder,
+    };
+    folders.into_iter().map(one).collect()
+}
+
+fn fits(all: &[Value], folder: &Path, name_for: &mut dyn FnMut(&Path) -> String) -> Fits {
+    let Some(top) = top_of(folder) else {
+        return Fits::NoRepository;
+    };
+    let named = |has: &dyn Fn(&Value) -> bool| -> Vec<String> {
+        let all = all.iter().filter(|s| has(&s["mounts"]));
+        let names = all.filter_map(|s| s["name"].as_str());
+        let names = names.filter(|n| Sandbox::is_name(n));
+        names.map(Into::into).collect()
+    };
+    let mut clones = named(&|mounts| clone_in(mounts, folder).is_some());
+    match clones.len() {
+        1 => return Fits::One(clones.remove(0)),
+        0 => {}
+        _ => return Fits::Several(clones),
+    }
+    let first_with = |has: &dyn Fn(&(PathBuf, String, bool)) -> bool| {
+        let any = |mounts: &Value| {
+            let mut mounts = mounts.as_array().into_iter().flatten();
+            mounts.any(|m| mount_in(m).is_some_and(|m| has(&m)))
+        };
+        named(&any).into_iter().next()
+    };
+    if let Some(name) =
+        first_with(&|(here, there, _)| there == SOURCE && within(folder, here).is_some())
+    {
+        return Fits::Unsafe(name);
+    }
+    // It can write in the folder itself.
+    if let Some(name) = first_with(&|(here, _, only_read)| !only_read && is_inside(folder, here)) {
+        return Fits::NoClone(name);
+    }
+    let name = name_for(&top);
+    Fits::Nothing { top, name }
+}
+
+/// The top of the repository that the folder is in, as `sbx create --clone` wants it: not of a worktree. `None` when it
+/// is in none.
+fn top_of(folder: &Path) -> Option<PathBuf> {
+    // A last separator is left out.
+    let folder: PathBuf = folder.components().collect();
+    let top = folder.ancestors().find(|f| f.join(".git").exists())?;
+    let of_worktree = || {
+        let link = std::fs::read_to_string(top.join(".git")).ok()?;
+        let its = top.join(link.strip_prefix("gitdir:")?.trim());
+        let all = its.parent().filter(|p| p.ends_with("worktrees"))?;
+        // Git writes C:/a.
+        Some(all.parent()?.parent()?.components().collect())
+    };
+    Some(of_worktree().unwrap_or_else(|| top.into()))
+}
+
+/// Every sandbox, as sbx on this PC says. Starts none. Takes time.
+fn list(sbx: &Path, patience: Duration) -> Result<Vec<Value>, String> {
+    let mut c = Command::new(sbx);
+    c.args(["ls", "--json"]);
+    without_key(&mut c);
+    list_in(&output_of(c, "sbx ls", patience)?)
 }
 
 /// Its exit code, or `None` when it had to be killed.
@@ -320,22 +419,23 @@ fn turn_in(name: &str) -> Arc<Mutex<()>> {
     all.entry(name.into()).or_default().clone()
 }
 
-/// From what sbx says is mounted in a sandbox: `<folder on this PC>:<folder in the sandbox>`, and `:ro` when it can only
-/// be read there. `None` unless it is certain that the folder is in a repository that the sandbox has a clone of, and
-/// that nothing there can write in the person's checkout.
+/// What sbx says of a mount: `<folder on this PC>:<folder in the sandbox>`, and `:ro` when it can only be read there.
+fn mount_in(m: &Value) -> Option<(PathBuf, String, bool)> {
+    let m = m.as_str()?;
+    let (m, only_read) = m.strip_suffix(":ro").map_or((m, false), |m| (m, true));
+    let (here, there) = m.rsplit_once(":/")?;
+    // Something after it that isn't known would hide what it is.
+    if there.contains(':') {
+        return None;
+    }
+    let there = format!("/{}", there.trim_end_matches('/'));
+    Some((PathBuf::from(here), there, only_read))
+}
+
+/// From what sbx says is mounted in a sandbox. `None` unless it is certain that the folder is in a repository that the
+/// sandbox has a clone of, and that nothing there can write in the person's checkout.
 fn clone_in(mounts: &Value, folder: &Path) -> Option<Cloned> {
-    let read = |m: &Value| {
-        let m = m.as_str()?;
-        let (m, only_read) = m.strip_suffix(":ro").map_or((m, false), |m| (m, true));
-        let (here, there) = m.rsplit_once(":/")?;
-        // Something after it that isn't known would hide what it is.
-        if there.contains(':') {
-            return None;
-        }
-        let there = format!("/{}", there.trim_end_matches('/'));
-        Some((PathBuf::from(here), there, only_read))
-    };
-    let all: Option<Vec<_>> = mounts.as_array()?.iter().map(read).collect();
+    let all: Option<Vec<_>> = mounts.as_array()?.iter().map(mount_in).collect();
     let all = all?;
     let mut sources = all.iter().filter(|(_, there, _)| there == SOURCE);
     let (repo, _, only_read) = sources.next()?;
@@ -430,14 +530,13 @@ fn take_answer(mut from: impl BufRead, to: &Path) -> Result<Option<Settled>, Why
 }
 
 /// From what `sbx ls --json` writes: a list, or an object with one in it.
-fn listed_in(all: &str, name: &str) -> Result<Option<Value>, String> {
+fn list_in(all: &str) -> Result<Vec<Value>, String> {
     let all: Value = serde_json::from_str(all).map_err(|_| "sbx ls gave no JSON")?;
     let list = match &all {
         Value::Object(o) => o.values().find_map(Value::as_array),
         v => v.as_array(),
     };
-    let list = list.ok_or("sbx ls gave no list")?;
-    Ok(list.iter().find(|s| s["name"] == name).cloned())
+    Ok(list.ok_or("sbx ls gave no list")?.clone())
 }
 
 #[cfg(test)]
@@ -475,15 +574,64 @@ mod tests {
     }
 
     #[test]
-    fn a_sandbox_is_found_by_its_whole_name() {
+    fn the_list_may_be_in_an_object() {
         let list = r#"[{"name":"one-two","status":"running"},{"name":"one","status":"stopped"}]"#;
         for all in [list, &format!("{{\"sandboxes\":{list}}}")] {
-            let one = listed_in(all, "one").unwrap().unwrap();
-            assert_eq!(one["status"], "stopped");
-            assert_eq!(listed_in(all, "two"), Ok(None));
+            assert_eq!(list_in(all).unwrap()[1]["status"], "stopped");
         }
-        assert!(listed_in("No sandboxes", "one").is_err());
-        assert!(listed_in("{}", "one").is_err());
+        assert!(list_in("No sandboxes").is_err());
+        assert!(list_in("{}").is_err());
+    }
+
+    #[test]
+    fn the_sandbox_that_fits_a_repository() {
+        let all = std::env::temp_dir().join(format!("fits-{}", Uuid::new_v4()));
+        let (repo, other) = (all.join("repo"), all.join("other"));
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        let sandbox = |name: &str, here: &Path, there: &str| serde_json::json!({"name":name,"mounts":[format!("{}:{there}", here.display())]});
+        let clone = |name: &str, of: &Path| sandbox(name, of, "/run/sandbox/source:ro");
+        let works = sandbox("works", &repo, "/c/repo");
+        let reads = sandbox("reads", &repo, "/c/repo:ro");
+        let odd = clone("-u", &repo);
+        let extra = all.join("gone").display().to_string();
+        let unsafe_one = serde_json::json!({"name":"u","mounts":[format!("{}:/run/sandbox/source:ro", repo.display()), format!("{extra}:/data")]});
+        let none = || Fits::Nothing {
+            top: repo.clone(),
+            name: "free".into(),
+        };
+        for (there, fit) in [
+            (vec![], none()),
+            (vec![clone("o", &other), reads, odd], none()),
+            (
+                vec![works.clone(), unsafe_one.clone()],
+                Fits::Unsafe("u".into()),
+            ),
+            (vec![unsafe_one, clone("a", &repo)], Fits::One("a".into())),
+            (vec![works.clone()], Fits::NoClone("works".into())),
+            (
+                vec![works.clone(), clone("a", &repo)],
+                Fits::One("a".into()),
+            ),
+            (
+                vec![clone("a", &repo), works, clone("b", &repo)],
+                Fits::Several(vec!["a".into(), "b".into()]),
+            ),
+        ] {
+            assert_eq!(fits(&there, &repo, &mut |_| "free".into()), fit);
+        }
+        let mut name = |_: &Path| String::new();
+        assert_eq!(fits(&[], &all.join("gone"), &mut name), Fits::NoRepository);
+        // What is to be made is for the whole repository, also from a folder in it or a worktree.
+        let (sub, tree) = (repo.join("sub"), all.join("tree"));
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        let link = format!("gitdir: {}/.git/worktrees/tree\n", repo.display());
+        std::fs::write(tree.join(".git"), link).unwrap();
+        for folder in [sub, tree, repo.join("")] {
+            assert_eq!(top_of(&folder).unwrap().as_os_str(), repo.as_os_str());
+        }
+        std::fs::remove_dir_all(all).unwrap();
     }
 
     #[test]

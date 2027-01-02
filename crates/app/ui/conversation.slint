@@ -102,9 +102,10 @@ export component Mono inherits Rectangle {
     }
 }
 
-component CopyButton inherits Rectangle {
+export component CopyButton inherits Rectangle {
     // Only a small picture, where there would otherwise be a word beside each answer.
     in property <bool> icon;
+    in property <color> behind: Look.bg;
     callback copy();
     property <bool> done;
     width: root.icon ? 26px : 60px;
@@ -124,7 +125,7 @@ component CopyButton inherits Rectangle {
         height: 14px;
         property <color> ink: touch.has-hover ? Look.text : Look.rail;
         Rectangle { x: 0px; y: 0px; width: 10px; height: 10px; border-width: 1.3px; border-radius: 2.5px; border-color: ink; }
-        Rectangle { x: 4px; y: 4px; width: 10px; height: 10px; border-width: 1.3px; border-radius: 2.5px; border-color: ink; background: Look.bg; }
+        Rectangle { x: 4px; y: 4px; width: 10px; height: 10px; border-width: 1.3px; border-radius: 2.5px; border-color: ink; background: root.behind; }
     }
     // No word here either: it would be on top of the time.
     if root.icon && root.done: Path {

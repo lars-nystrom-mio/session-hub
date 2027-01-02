@@ -1,6 +1,9 @@
 //! Saves the window as a picture, so that a program can look at it.
 use crate::App;
-use slint::{ComponentHandle, LogicalSize, Rgba8Pixel, SharedPixelBuffer, Timer, Weak};
+use slint::platform::WindowEvent;
+use slint::{
+    ComponentHandle, LogicalPosition, LogicalSize, Rgba8Pixel, SharedPixelBuffer, Timer, Weak,
+};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -16,28 +19,37 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// The cursor in the message box goes on blinking. It has fewer pixels than this, and anything else that moves more.
 const CURSOR: usize = 500;
 
-/// Save it when it has settled, and end the program.
-pub fn take(app: &App, file: PathBuf) {
+/// Save it when it has settled, and end the program. `pointed` is how far the mouse is from the right and the top.
+pub fn take(app: &App, file: PathBuf, pointed: Option<(f32, f32)>) {
     app.window().set_size(SIZE);
     // What has a height that isn't known at first moves a little in the beginning.
-    look(app.as_weak(), file, None, Instant::now());
+    look(app.as_weak(), file, pointed, None, Instant::now());
 }
 
 /// It has settled when two pictures in a row, taken a while apart, are the same but for the cursor.
-fn look(app: Weak<App>, file: PathBuf, before: Option<Picture>, since: Instant) {
+fn look(
+    app: Weak<App>,
+    file: PathBuf,
+    pointed: Option<(f32, f32)>,
+    before: Option<Picture>,
+    since: Instant,
+) {
     Timer::single_shot(LOOK, move || {
         let window = app.unwrap();
-        // Wherever the mouse happens to be, nothing is drawn as pointed at.
-        let _ = window
-            .window()
-            .dispatch_event_with_result(slint::platform::WindowEvent::PointerExited);
+        // Wherever the mouse happens to be, nothing else is drawn as pointed at.
+        let width = window.window().size().width as f32 / window.window().scale_factor();
+        let mouse = pointed.map_or(WindowEvent::PointerExited, |(right, y)| {
+            let position = LogicalPosition::new(width - right, y);
+            WindowEvent::PointerMoved { position }
+        });
+        let _ = window.window().dispatch_event_with_result(mouse);
         let now = match window.window().take_snapshot() {
             Ok(picture) => picture,
             Err(e) => fail(&e),
         };
         let settled = before.is_some_and(|b| differ(&now, &b) < CURSOR);
         if !settled && since.elapsed() < PATIENCE {
-            return look(app, file, Some(now), since);
+            return look(app, file, pointed, Some(now), since);
         }
         if let Err(e) = std::fs::write(&file, bmp(&now)) {
             fail(&e);

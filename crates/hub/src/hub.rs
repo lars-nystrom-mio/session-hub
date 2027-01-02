@@ -14,6 +14,7 @@ use crate::process::{Ids, Output, Process};
 use crate::pulls::{Asker, pause};
 use crate::reach::{self, Reach};
 use crate::roles::{MARK, TIDY, after_compact, along_the_way, for_the_person, wording};
+use crate::sandbox::that_fit;
 use crate::slack;
 use crate::store::{KINDS, Message as Said, Record, Report, Store, version_for};
 use crate::terminal::Went;
@@ -34,6 +35,7 @@ use hub_core::pictures;
 use hub_core::plan::{self, Plan, Start};
 use hub_core::pull::{self, Pull, PullState, Status};
 use hub_core::question::{self, Question};
+use hub_core::sandbox::Where;
 use hub_core::search::{Most, before_compact, search};
 use hub_core::session::{
     self, Archived, Earlier, Mode, Need, Place, Reported, Role, Session, Setup, State, Update,
@@ -61,6 +63,8 @@ const NOT_TOLD: &str = "Claude Code didn't tell the app all that happened in the
 /// How long a session gets to end by itself. Claude Code saves its transcript meanwhile.
 const TIME_TO_END: Duration = Duration::from_secs(8);
 
+const NO_SBX: &str = "Docker Sandboxes (sbx) isn't on this computer.";
+
 /// What the person may choose. The window offers less, but the file can be written by hand.
 const IDLE_MINUTES: RangeInclusive<u64> = 1..=24 * 60;
 const SESSIONS: RangeInclusive<usize> = 1..=32;
@@ -82,8 +86,8 @@ pub struct Config {
     pub idle: Option<Duration>,
     /// How to learn what has become of a pull request.
     pub ask_pull: Asker,
-    /// `None` refuses every session in a sandbox. The app gives none until it checks what a sandbox is signed in with
-    /// (#174) and the person can choose one (#175).
+    /// `None` refuses every session in a sandbox, and no window offers one. The app gives none until the hub checks what
+    /// a sandbox is signed in with (#174), and starts deliveries where the person has chosen (#175).
     pub sandboxes: Option<Sandboxes>,
     pub slack: slack::Place,
 }
@@ -899,6 +903,16 @@ impl Inner {
                     .and_then(|at| self.take_from_terminal(at, open));
                 let _ = reply.send(back.map(|()| None));
             }
+            Message::Ask(Request::Sandboxes { folders }, reply) => match &self.config.sandboxes {
+                Some(s) => {
+                    let sbx = s.sbx.clone();
+                    std::thread::spawn(move || {
+                        let found = serde_json::to_string(&that_fit(&sbx, folders));
+                        let _ = reply.send(found.map(Some).map_err(|e| e.to_string()));
+                    });
+                }
+                None => drop(reply.send(Err(NO_SBX.into()))),
+            },
             // Slack may take its time, so its own thread answers.
             Message::Ask(Request::Slack { keys }, reply) => {
                 let _ = self.slack.send(slack::News::Keys(keys, reply));
@@ -924,6 +938,7 @@ impl Inner {
                 let account = self.account.clone();
                 if (account == Account::default() || window(&Update::Account { account }))
                     && window(&self.told_settings())
+                    && (self.config.sandboxes.is_none() || window(&Update::Sandboxes))
                     && window(&Update::Slack {
                         going: self.going.clone(),
                     })
@@ -1054,6 +1069,14 @@ impl Inner {
                 let at = self.find(&session)?;
                 self.set_repos(at, repos)?;
             }
+            Request::Place {
+                session,
+                item,
+                place,
+            } => {
+                let at = self.find(&session)?;
+                self.choose_place(at, item.as_deref(), place)?;
+            }
             Request::Go {
                 session,
                 answers,
@@ -1154,7 +1177,10 @@ impl Inner {
                 return self.leave_to_terminal(at).map(Some);
             }
             // These take too long for this thread, so `handle` has them.
-            Request::FromTerminal { .. } | Request::Slack { .. } | Request::TrySlack => {}
+            Request::FromTerminal { .. }
+            | Request::Sandboxes { .. }
+            | Request::Slack { .. }
+            | Request::TrySlack => {}
             Request::Settings { settings } => self.set_settings(settings)?,
             Request::Ping => {}
             Request::Quit => {
@@ -1617,6 +1643,7 @@ impl Inner {
         if let Some(p) = &new.parent {
             self.find(p)?;
         }
+        self.may_choose(new.role, new.deliveries_in)?;
         let (id, created) = (Uuid::new_v4().to_string(), now());
         let sandbox = self.config.sandboxes.as_ref();
         let sandbox = sandbox.and_then(|s| s.for_sessions.clone());
@@ -1624,8 +1651,8 @@ impl Inner {
             Some(name) => Place::Sandbox(name),
             None => Place::ThisPc,
         };
-        let record = Record {
-            version: version_for(&runs_in),
+        let mut record = Record {
+            version: 0,
             created,
             session: Session {
                 id: id.clone(),
@@ -1637,6 +1664,8 @@ impl Inner {
                 runs_in,
                 setup: new.setup,
                 for_sessions: new.for_sessions,
+                deliveries_in: new.deliveries_in,
+                items_in: BTreeMap::new(),
                 actual: None,
                 state: State::Stopped,
                 under_way: false,
@@ -1677,6 +1706,7 @@ impl Inner {
             figures: Figures::of(new.role, created),
             item_waits: BTreeMap::new(),
         };
+        record.version = version_for(&record.session);
         let saved = self.store.save(&record);
         saved.map_err(|e| format!("The session could not be saved: {e}"))?;
         let run = Run::new(record);
@@ -1854,6 +1884,44 @@ impl Inner {
         r.outdated = r.process.is_some();
         self.changed(at);
         Ok(())
+    }
+
+    /// The person chooses where an orchestrator's deliveries run, or the one for this item in its plan.
+    fn choose_place(&mut self, at: usize, item: Option<&str>, to: Where) -> Answer<()> {
+        self.may_choose(self.sessions[at].record.session.role, to)?;
+        let record = &mut self.sessions[at].record;
+        let plan = record.session.plan.as_ref().filter(|p| !p.over);
+        let is_there = |key: &str| plan.is_some_and(|p| p.item(key).is_some());
+        match item {
+            Some(key) if !to.is_this_pc() && !is_there(key) => {
+                return Err("The plan has changed meanwhile.".into());
+            }
+            Some(_) => {}
+            // Nobody sees those of other items, so they would come back as a surprise.
+            None => {
+                let mut kept = std::mem::take(&mut record.session.items_in);
+                kept.retain(|key, _| is_there(key));
+                record.session.items_in = kept;
+            }
+        }
+        record.session.deliver_in(item, to);
+        record.version = version_for(&record.session);
+        self.changed(at);
+        Ok(())
+    }
+
+    fn may_choose(&self, role: Role, to: Where) -> Answer<()> {
+        if to.is_this_pc() {
+            return Ok(());
+        }
+        if role != Role::Orchestrator {
+            return Err("Only an orchestrator has deliveries.".into());
+        }
+        self.config
+            .sandboxes
+            .as_ref()
+            .map(|_| ())
+            .ok_or(NO_SBX.into())
     }
 
     /// The person agrees to the plan.
@@ -3588,6 +3656,7 @@ impl Inner {
             folder,
             setup,
             for_sessions: None,
+            deliveries_in: Where::ThisPc,
             brief: passed::unmarked(brief),
         };
         let id = self.create(new).map_err(other)?;

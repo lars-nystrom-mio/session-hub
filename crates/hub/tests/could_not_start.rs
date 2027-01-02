@@ -39,6 +39,7 @@ impl Trial {
                 mode: Mode::Manual,
             },
             for_sessions: None,
+            deliveries_in: Default::default(),
             brief: String::new(),
         };
         let id = hub.ask(Request::Create(new)).unwrap().unwrap();

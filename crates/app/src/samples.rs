@@ -1,6 +1,7 @@
 //! Made-up conversations for looking at the window without Claude Code. `session-hub --samples` shows them.
 use crate::clock;
 use crate::pictures::Found;
+use crate::window::name_of;
 use chrono::TimeZone;
 use hub_core::account::{Account, Limit, Window};
 use hub_core::commands::Command;
@@ -10,11 +11,13 @@ use hub_core::notes::{About, Note};
 use hub_core::plan::{Gate, Plan};
 use hub_core::pull::{Pull, PullState, Review};
 use hub_core::question::{self, Question};
+use hub_core::sandbox::{Fits, Found as SandboxFound};
 use hub_core::search::{self, Hit};
 use hub_core::session::{Earlier, Mode, Need, Place, Reported, Role, Session, Setup, State};
 use hub_core::steps::{Progress, Step};
 use hub_core::used::Used;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 pub struct Sample {
     pub session: Session,
@@ -57,6 +60,18 @@ const VAT_STEPS: [&str; 14] = [
     "Answer the review",
     "Merge and clean up",
 ];
+
+/// Every repository has one but this, as `sbx` would say.
+pub fn sandbox_of(folder: PathBuf) -> SandboxFound {
+    let fits = match name_of(&folder) {
+        name if name == "stock" => Fits::Nothing {
+            top: folder.clone(),
+            name,
+        },
+        name => Fits::One(name),
+    };
+    SandboxFound { folder, fits }
+}
 
 /// Items in the long conversation, which shows whether the window stays quick.
 const LONG: usize = 40_000;
@@ -500,6 +515,8 @@ fn sample(name: &str, role: Role, parent: Option<&str>, state: State, items: Vec
             mode: Mode::Manual,
         },
         for_sessions: None,
+        deliveries_in: Default::default(),
+        items_in: Default::default(),
         actual: None,
         state,
         under_way: false,

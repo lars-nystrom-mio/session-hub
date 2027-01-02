@@ -7,7 +7,8 @@ use hub::store::{IN_A_SANDBOX, Record, Store};
 use hub_core::claude::messages_given;
 use hub_core::conversation::{Item, Kind};
 use hub_core::pull::{PullState, Status};
-use hub_core::session::{Mode, Role, Session, Setup, State};
+use hub_core::sandbox::{Fits, Found, Where};
+use hub_core::session::{Mode, Role, Session, Setup, State, Update};
 use hub_core::wire::{NewSession, Request};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -74,6 +75,7 @@ impl Try {
             folder: work,
             setup,
             for_sessions: None,
+            deliveries_in: Default::default(),
             brief: String::new(),
         }));
         Try {
@@ -895,4 +897,78 @@ fn a_repository_inside_the_cloned_one_is_refused() {
         all.iter().any(|i| i.text.contains(why)).then_some(())
     });
     assert_eq!(t.asked("start") + t.asked("made top"), 0);
+}
+
+#[test]
+fn the_person_chooses_where_deliveries_run() {
+    let mut t = Try::new();
+    let place = |t: &Try, item: Option<&str>, place| {
+        t.ask(Request::Place {
+            session: t.one.clone(),
+            item: item.map(Into::into),
+            place,
+        })
+    };
+    let plan = json!({"title":"Shop","items":[{"repo":"shop","id":"1","title":"Pay","start":"now"},{"repo":"shop","id":"2","title":"Ship","start":"now"}]});
+    t.send(&t.one, &format!("call plan {plan}"));
+    let keys = wait_for("planned", || {
+        let plan = t.record(&t.one).session.plan?;
+        Some(plan.items.iter().map(|i| i.key()).collect::<Vec<_>>())
+    });
+    place(&t, Some(&keys[0]), Where::Sandbox).unwrap();
+    assert!(place(&t, Some("another#9"), Where::Sandbox).is_err());
+    // Taking a choice back is never refused.
+    place(&t, Some("another#9"), Where::ThisPc).unwrap();
+    let all_of = |t: &Try| {
+        let one = t.record(&t.one);
+        let s = &one.session;
+        let of = |item: Option<&str>| s.delivers_in(item);
+        let all = [of(None), of(Some(&keys[0])), of(Some(&keys[1]))];
+        (one.version, all)
+    };
+    let (here, there) = (Where::ThisPc, Where::Sandbox);
+    assert_eq!(all_of(&t), (IN_A_SANDBOX, [here, there, here]));
+    // It is still so after a new plan, and a new hub.
+    t.until(&t.one, State::Idle);
+    t.send(&t.one, &format!("call plan {plan}"));
+    t.until(&t.one, State::Idle);
+    t.again();
+    assert_eq!(all_of(&t), (IN_A_SANDBOX, [here, there, here]));
+    place(&t, None, there).unwrap();
+    place(&t, Some(&keys[1]), here).unwrap();
+    assert_eq!(all_of(&t), (IN_A_SANDBOX, [there, there, here]));
+    place(&t, Some(&keys[0]), here).unwrap();
+    place(&t, None, here).unwrap();
+    assert_eq!(all_of(&t), (1, [here, here, here]));
+
+    // Without sbx the choice can only be taken back.
+    place(&t, None, there).unwrap();
+    t.end();
+    t.hub = Some(start(&t.folder, None));
+    assert!(place(&t, Some(&keys[0]), there).is_err());
+    place(&t, None, here).unwrap();
+    assert!(t.ask(Request::Sandboxes { folders: vec![] }).is_err());
+}
+
+#[test]
+fn a_window_learns_which_sandbox_fits() {
+    let t = Try::new();
+    let (tell, told) = std::sync::mpsc::channel();
+    let hub = t.hub.as_ref().unwrap();
+    hub.subscribe(move |u| {
+        let _ = tell.send(matches!(u, Update::Sandboxes));
+        *u != Update::All
+    });
+    assert!(told.iter().any(|sandboxes| sandboxes));
+    let other = t.folder.0.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let folders = vec![t.work(), other.clone()];
+    let found = t.ask(Request::Sandboxes { folders }).unwrap().unwrap();
+    let found: Vec<Found> = serde_json::from_str(&found).unwrap();
+    let (work, name) = (t.work(), t.made.name.clone());
+    let one = |folder, fits| Found { folder, fits };
+    assert_eq!(
+        found,
+        [one(work, Fits::One(name)), one(other, Fits::NoRepository)]
+    );
 }

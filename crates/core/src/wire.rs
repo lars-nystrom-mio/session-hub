@@ -6,6 +6,7 @@
 //! The two may be of different versions for a while. Each leaves out what it doesn't understand, so something new must
 //! not be needed by the other end.
 use crate::notes::Note;
+use crate::sandbox::Where;
 use crate::session::{Role, Setup, Update};
 use crate::settings::Settings;
 use crate::slack::Keys;
@@ -32,6 +33,9 @@ pub struct NewSession {
     pub setup: Setup,
     /// Only for an orchestrator. Without it, its sessions get the same setup as itself.
     pub for_sessions: Option<Setup>,
+    /// As in `Session`.
+    #[serde(default, skip_serializing_if = "Where::is_this_pc")]
+    pub deliveries_in: Where,
     /// What it was started to do. Empty for one that the person started.
     pub brief: String,
 }
@@ -65,6 +69,16 @@ pub enum Request {
         setup: Setup,
         for_sessions: Option<Setup>,
     },
+    /// Where an orchestrator's deliveries run from now on, or the one for this item in its plan.
+    Place {
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<String>,
+        place: Where,
+    },
+    /// Ask sbx which sandbox goes with each of these folders. The reply is a list of `Found`, as JSON, and takes a
+    /// moment.
+    Sandboxes { folders: Vec<PathBuf> },
     /// An orchestrator's repositories besides its own folder. It can only start sessions in these.
     Repos {
         session: String,
@@ -198,6 +212,14 @@ mod tests {
                 session: "s".into(),
                 name: "Beställningar".into(),
             },
+            Request::Place {
+                session: "s".into(),
+                item: Some("shop#12".into()),
+                place: Where::Sandbox,
+            },
+            Request::Sandboxes {
+                folders: vec!["C:\\a b".into()],
+            },
             Request::Archive {
                 session: "s".into(),
             },
@@ -218,6 +240,7 @@ mod tests {
                     mode: Mode::AcceptEdits,
                 },
                 for_sessions: None,
+                deliveries_in: Where::Sandbox,
                 brief: String::new(),
             }),
         ] {

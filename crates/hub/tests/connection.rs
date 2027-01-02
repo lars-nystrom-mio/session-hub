@@ -103,6 +103,7 @@ impl Window {
                     | Update::Removed { .. }
                     | Update::Archived { .. }
                     | Update::Slack { .. }
+                    | Update::Sandboxes
                     | Update::Ending,
                 ) => {}
             }
@@ -133,6 +134,7 @@ fn new_session(folder: &Folder) -> Request {
             mode: Mode::Manual,
         },
         for_sessions: None,
+        deliveries_in: Default::default(),
         brief: String::new(),
     })
 }

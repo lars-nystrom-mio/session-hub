@@ -64,6 +64,27 @@ export component Chevron inherits Rectangle {
     }
 }
 
+// The mark of what runs in a sandbox.
+export component Cube inherits Path {
+    width: 12.65px;
+    height: 12.65px;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    commands: "M 6 0.9 L 11 3.5 L 11 8.5 L 6 11.1 L 1 8.5 L 1 3.5 Z M 1 3.5 L 6 6 L 11 3.5 M 6 6 L 6 11.1";
+    stroke: Look.dim;
+    stroke-width: 1.27px;
+}
+
+// Something to do, in the middle of text.
+export component Act inherits Text {
+    callback clicked();
+    color: touch.has-hover ? Look.text : Look.accent;
+    font-size: Look.small;
+    accessible-role: button;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 // Named after the standard one, which it replaces.
 export component Button inherits Rectangle {
     in property <string> text;
