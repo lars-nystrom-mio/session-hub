@@ -917,6 +917,8 @@ fn the_person_chooses_where_deliveries_run() {
     });
     place(&t, Some(&keys[0]), Where::Sandbox).unwrap();
     assert!(place(&t, Some("another#9"), Where::Sandbox).is_err());
+    // Taking a choice back is never refused.
+    place(&t, Some("another#9"), Where::ThisPc).unwrap();
     let all_of = |t: &Try| {
         let one = t.record(&t.one);
         let s = &one.session;

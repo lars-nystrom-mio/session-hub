@@ -1384,8 +1384,13 @@ impl Window {
         let of_plan = session.plan.as_ref();
         let mut items = of_plan.map_or(vec![], |p| plan::rows(p, works_on, finished));
         let over = of_plan.is_some_and(|p| p.over);
+        let taken = |key: &str| {
+            let mut all = self.entries.iter().rev().filter(own).map(|e| &e.session);
+            let last = all.find(|s| s.role == Role::Delivery && s.item.as_deref() == Some(key));
+            last.is_some_and(|s| s.can_go_on() || s.is_finished())
+        };
         for r in &mut items {
-            if r.session.is_empty() && !r.skipped && !over {
+            if !r.skipped && !over && !taken(&r.key) {
                 r.sandbox = !session.delivers_in(Some(&r.key)).is_this_pc();
                 r.places = self.has_sbx || r.sandbox;
             }
@@ -2848,7 +2853,7 @@ mod tests {
 
     #[test]
     fn a_sandbox_can_only_be_chosen_where_there_is_sbx() {
-        let (app, _) = crate::modules::without_screen();
+        let (app, pass) = crate::modules::without_screen();
         let asked = Rc::new(RefCell::new(vec![]));
         let heard = asked.clone();
         let ask = move |r: Request, _| {
@@ -2865,9 +2870,10 @@ mod tests {
             tell(Update::Whole { session, failed });
         }
         let mut one = all
-            .into_iter()
+            .iter()
             .find(|s| s.name == "Remote runs cleanup")
-            .unwrap();
+            .unwrap()
+            .clone();
         let places = || -> Vec<(bool, bool)> {
             let rows = app.get_plan_items();
             rows.iter().map(|r| (r.places, r.sandbox)).collect()
@@ -2880,6 +2886,17 @@ mod tests {
         assert!(app.get_can_place() && app.get_new_can_place() && !app.get_sandbox());
         // Three have a session, and the last is skipped.
         let (no, can, there) = ((false, false), (true, false), (true, true));
+        assert_eq!(places(), [no, no, no, can, can, no]);
+        // An exploration for an item doesn't deliver it.
+        let mut explores = all
+            .iter()
+            .find(|s| s.role == Role::Exploration)
+            .unwrap()
+            .clone();
+        explores.parent = Some("Remote runs cleanup".into());
+        explores.item = Some("session-board#98".into());
+        tell(Update::Changed { session: explores });
+        with(|w| w.choose("Remote runs cleanup"));
         assert_eq!(places(), [no, no, no, can, can, no]);
         // Nothing is looked for before it is chosen.
         app.invoke_look_for_place(false);
@@ -2919,6 +2936,19 @@ mod tests {
         with(|w| w.event(Event::Connected("1".into())));
         tell(Update::Sandboxes);
         assert_eq!(asked.take(), if is_full { vec![stock()] } else { vec![] });
+        // And for another folder, once it is written.
+        pass(700);
+        asked.take();
+        for folder in ["C:\\Workspace\\sh", "C:\\Workspace\\shop"] {
+            app.set_new_folder(folder.into());
+            pass(300);
+            assert!(asked.borrow().is_empty());
+        }
+        pass(700);
+        let shop = Request::Sandboxes {
+            folders: vec!["C:\\Workspace\\shop".into()],
+        };
+        assert_eq!(asked.take(), if is_full { vec![shop] } else { vec![] });
 
         // Another hub has none. What was chosen can still be seen and changed.
         with(|w| w.event(Event::Connected("1".into())));

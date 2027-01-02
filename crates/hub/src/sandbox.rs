@@ -297,6 +297,19 @@ impl Sandbox {
 
 /// The sandbox that deliveries in each of these folders can run in, as sbx on this PC says. Starts none. Takes time.
 pub fn that_fit(sbx: &Path, folders: Vec<PathBuf>) -> Vec<Found> {
+    let (tx, rx) = channel();
+    let (sbx, asked) = (sbx.to_path_buf(), folders.clone());
+    // Not only sbx can be slow. A folder can be on a server that doesn't answer.
+    std::thread::spawn(move || drop(tx.send(find(&sbx, asked))));
+    let unknown = |folder| Found {
+        folder,
+        fits: Fits::Unknown,
+    };
+    let found = rx.recv_timeout(TIME_TO_LOOK + Duration::from_secs(1));
+    found.unwrap_or_else(|_| folders.into_iter().map(unknown).collect())
+}
+
+fn find(sbx: &Path, folders: Vec<PathBuf>) -> Vec<Found> {
     let all = list(sbx, TIME_TO_LOOK);
     let name = |s: &Value| s["name"].as_str().map(String::from);
     let mut taken: Vec<_> = all.iter().flatten().filter_map(name).collect();

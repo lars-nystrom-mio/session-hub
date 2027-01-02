@@ -52,6 +52,18 @@ export component App inherits Window {
     in property <PlaceView> new-place;
     callback choose-new-place(sandbox: bool);
     callback look-for-new-place(again: bool);
+    // Not for each letter.
+    changed new-folder => {
+        if (root.new-sandbox) {
+            folder-written.running = true;
+            folder-written.restart();
+        }
+    }
+    folder-written := Timer {
+        interval: 600ms;
+        running: false;
+        triggered => { self.running = false; root.look-for-new-place(false); }
+    }
     in property <[string]> recent-folders;
     in property <bool> can-browse;
     in property <bool> starting;

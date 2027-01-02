@@ -202,7 +202,11 @@ impl Session {
     /// Choose where an orchestrator's deliveries run, or the one for this item.
     pub fn deliver_in(&mut self, item: Option<&str>, to: Where) {
         match item {
-            None => self.deliveries_in = to,
+            None => {
+                self.deliveries_in = to;
+                // Or they would differ again after the next choice for all.
+                self.items_in.retain(|_, own| *own != to);
+            }
             Some(key) if to == self.deliveries_in => drop(self.items_in.remove(key)),
             Some(key) => drop(self.items_in.insert(key.into(), to)),
         }

@@ -636,6 +636,8 @@ mod tests {
             (None, Where::Sandbox, IN_A_SANDBOX),
             (Some("shop#2"), Where::ThisPc, IN_A_SANDBOX),
             (None, Where::ThisPc, VERSION),
+            (None, Where::Sandbox, IN_A_SANDBOX),
+            (Some("shop#2"), Where::Sandbox, IN_A_SANDBOX),
         ] {
             one.session.deliver_in(item, to);
             assert_eq!(one.session.delivers_in(item), to);
@@ -644,6 +646,7 @@ mod tests {
             let bytes = serde_json::to_vec(&one).unwrap();
             assert_eq!(read_from(&bytes, &one.session.id).as_ref(), Ok(&one));
         }
+        assert!(one.session.items_in.is_empty());
     }
 
     #[test]

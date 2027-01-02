@@ -1889,16 +1889,21 @@ impl Inner {
     /// The person chooses where an orchestrator's deliveries run, or the one for this item in its plan.
     fn choose_place(&mut self, at: usize, item: Option<&str>, to: Where) -> Answer<()> {
         self.may_choose(self.sessions[at].record.session.role, to)?;
-        if let Some(key) = item {
-            let plan = self.sessions[at].record.session.plan.as_ref();
-            if plan.is_none_or(|p| p.over || p.item(key).is_none()) {
+        let record = &mut self.sessions[at].record;
+        let plan = record.session.plan.as_ref().filter(|p| !p.over);
+        let is_there = |key: &str| plan.is_some_and(|p| p.item(key).is_some());
+        match item {
+            Some(key) if !to.is_this_pc() && !is_there(key) => {
                 return Err("The plan has changed meanwhile.".into());
             }
-            if self.is_taken(at, key) {
-                return Err("A delivery works on it already.".into());
+            Some(_) => {}
+            // Nobody sees those of other items, so they would come back as a surprise.
+            None => {
+                let mut kept = std::mem::take(&mut record.session.items_in);
+                kept.retain(|key, _| is_there(key));
+                record.session.items_in = kept;
             }
         }
-        let record = &mut self.sessions[at].record;
         record.session.deliver_in(item, to);
         record.version = version_for(&record.session);
         self.changed(at);
