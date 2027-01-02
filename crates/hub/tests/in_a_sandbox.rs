@@ -513,6 +513,10 @@ fn what_comes_while_the_sandbox_is_seen_to_goes_on_by_itself() {
     assert_eq!(last.title, "Claude stopped");
     assert!(!t.record(&two).in_turn);
     let after = last.at;
+    // Not from the hub that ended, which would have had to start it.
+    assert!(!t.items(&t.one).iter().any(stopped));
+    assert!(!t.record(&t.one).in_turn);
+    assert_eq!(t.record(&t.one).unheard.len(), 1);
     t.made.does("");
     t.again();
     wait_for("told", || t.items(&t.one).iter().any(stopped).then_some(()));

@@ -1196,8 +1196,9 @@ impl Inner {
             Request::Ping => {}
             Request::Quit => {
                 self.log.note("hub is ending");
-                (0..self.sessions.len()).for_each(|at| self.give_up_sandbox(at));
+                // First, so that nothing is started for what this gives: orchestrators hear of it from the next hub.
                 self.quitting = true;
+                (0..self.sessions.len()).for_each(|at| self.give_up_sandbox(at));
                 self.tell(&Update::Ending);
                 (0..self.sessions.len()).for_each(|at| self.stop(at));
             }
@@ -3023,7 +3024,8 @@ impl Inner {
         let r = &mut self.sessions[at];
         // Something was said to it while it was ending.
         let more = !r.waiting.is_empty();
-        if !self.quitting {
+        // The next hub goes on with what this one has asked to end.
+        if !self.quitting || !asked_to {
             r.record.running.end();
             r.record.figures.turn_over();
         }
