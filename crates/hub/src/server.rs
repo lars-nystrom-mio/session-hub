@@ -43,7 +43,20 @@ impl Server {
     /// `version` is what windows hear that this hub is.
     pub fn start(config: Config, version: &'static str) -> Result<Self, StartError> {
         let address_file = config.data.join(ADDRESS_FILE);
-        let hub = Arc::new(Hub::start(config)?);
+        Self::around(Hub::start(config)?, address_file, version)
+    }
+
+    /// See `Hub::start_as_in_a_sandbox`.
+    pub fn start_as_in_a_sandbox(
+        config: Config,
+        version: &'static str,
+    ) -> Result<Self, StartError> {
+        let address_file = config.data.join(ADDRESS_FILE);
+        Self::around(Hub::start_as_in_a_sandbox(config)?, address_file, version)
+    }
+
+    fn around(hub: Hub, address_file: PathBuf, version: &'static str) -> Result<Self, StartError> {
+        let hub = Arc::new(hub);
         let listener = TcpListener::bind("127.0.0.1:0").map_err(StartError::Io)?;
         let address = Address {
             port: listener.local_addr().map_err(StartError::Io)?.port(),

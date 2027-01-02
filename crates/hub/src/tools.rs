@@ -1,6 +1,7 @@
-//! The hub's own tools, which sessions reach over MCP. Each session has a token that says who is calling.
+//! The hub's own tools, which sessions reach over MCP. Over HTTP each session has a token that says who is calling.
 //!
-//! This part speaks HTTP and JSON-RPC and knows what the tools look like. What they do is in `hub`.
+//! This part speaks HTTP and JSON-RPC and knows what the tools look like. What they do is in `hub`, and which sessions
+//! come another way is in `reach`.
 use crate::store::KINDS;
 use hub_core::session::Role;
 use serde_json::{Value, json};
@@ -60,13 +61,6 @@ impl Drop for Tools {
     }
 }
 
-/// The MCP settings for one session's Claude Code.
-pub fn settings(port: u16, token: &str) -> Value {
-    // Without `alwaysLoad` Claude Code hides the tools until the model searches for them.
-    json!({"mcpServers":{"hub":{"type":"http","alwaysLoad":true,"url":format!("http://127.0.0.1:{port}/mcp"),
-        "headers":{"Authorization":format!("Bearer {token}")}}}})
-}
-
 fn answer(mut request: Request, desk: &impl Desk) {
     let header = |name: &'static str| {
         let found = request.headers().iter().find(|h| h.field.equiv(name));
@@ -88,9 +82,10 @@ fn answer(mut request: Request, desk: &impl Desk) {
             let mut body = vec![];
             let _ = request.as_reader().take(LARGEST).read_to_end(&mut body);
             match serde_json::from_slice::<Value>(&body) {
-                // A notification. There is nothing to say to it.
-                Ok(q) if q["id"].is_null() => (202, String::new()),
-                Ok(q) => (200, reply(&q, role, &token, desk).to_string()),
+                Ok(q) => match reply(&q, role, |call| desk.call(&token, call)) {
+                    Some(answer) => (200, answer.to_string()),
+                    None => (202, String::new()),
+                },
                 Err(_) => (400, String::new()),
             }
         }
@@ -102,7 +97,15 @@ fn answer(mut request: Request, desk: &impl Desk) {
     let _ = request.respond(response);
 }
 
-fn reply(q: &Value, role: Role, token: &str, desk: &impl Desk) -> Value {
+/// The answer to a JSON-RPC message, however it came. `None` for a notification, which has nothing to be told.
+pub fn reply(
+    q: &Value,
+    role: Role,
+    call: impl FnOnce(Call) -> Result<String, String>,
+) -> Option<Value> {
+    if q["id"].is_null() {
+        return None;
+    }
     let params = &q["params"];
     let result = match q["method"].as_str().unwrap_or("") {
         "initialize" => {
@@ -112,22 +115,21 @@ fn reply(q: &Value, role: Role, token: &str, desk: &impl Desk) -> Value {
         "ping" => json!({}),
         "tools/list" => json!({"tools":tools_for(role)}),
         "tools/call" => {
-            let outcome = desk.call(
-                token,
-                Call {
-                    tool: params["name"].as_str().unwrap_or("").into(),
-                    input: params["arguments"].clone(),
-                },
-            );
+            let outcome = call(Call {
+                tool: params["name"].as_str().unwrap_or("").into(),
+                input: params["arguments"].clone(),
+            });
             let failed = outcome.is_err();
             let text = outcome.unwrap_or_else(|e| e);
             json!({"content":[{"type":"text","text":text}],"isError":failed})
         }
         _ => {
-            return json!({"jsonrpc":"2.0","id":q["id"],"error":{"code":-32601,"message":"not supported"}});
+            return Some(
+                json!({"jsonrpc":"2.0","id":q["id"],"error":{"code":-32601,"message":"not supported"}}),
+            );
         }
     };
-    json!({"jsonrpc":"2.0","id":q["id"],"result":result})
+    Some(json!({"jsonrpc":"2.0","id":q["id"],"result":result}))
 }
 
 pub fn tools_for(role: Role) -> Value {

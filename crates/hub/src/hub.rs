@@ -9,12 +9,13 @@ use crate::launch::Launch;
 use crate::log::Log;
 use crate::process::{Output, Process};
 use crate::pulls::{Asker, pause};
+use crate::reach::{self, Place, Reach};
 use crate::roles::{MARK, TIDY, after_compact, along_the_way, for_the_person, wording};
 use crate::slack;
 use crate::store::{KINDS, Message as Said, Record, Report, Store, VERSION};
 use crate::terminal::{Went, hooks, open_ones, went};
 use crate::timers::Running;
-use crate::tools::{Call, Desk, Tools, settings};
+use crate::tools::{Call, Desk, Tools};
 use crate::wording::{Versions, version_of};
 use crate::worktree::{Worktree, make, name_for, remove_if_merged};
 use base64::prelude::*;
@@ -205,6 +206,16 @@ pub struct Hub {
 
 impl Hub {
     pub fn start(config: Config) -> Result<Self, StartError> {
+        Self::start_in(Place::ThisPc, config)
+    }
+
+    /// With every session's tools as they are in a sandbox, for tests and `tools/real`. An organization's lists of MCP
+    /// servers don't count for those, so the app must not use this for sessions on this computer.
+    pub fn start_as_in_a_sandbox(config: Config) -> Result<Self, StartError> {
+        Self::start_in(Place::Sandbox, config)
+    }
+
+    fn start_in(place: Place, config: Config) -> Result<Self, StartError> {
         std::fs::create_dir_all(&config.data).map_err(StartError::Io)?;
         let lock = File::create(config.data.join("hub.lock")).map_err(StartError::Io)?;
         lock.try_lock().map_err(|e| match e {
@@ -240,6 +251,7 @@ impl Hub {
             asks_pulls: false,
             looked: None,
             tools,
+            place,
             slack: slack::start(desk),
             going: Going::default(),
             lock,
@@ -312,6 +324,8 @@ struct Inner {
     /// When the person last looked at what needs them.
     looked: Option<Instant>,
     tools: Tools,
+    /// Where sessions run.
+    place: Place,
     lock: File,
 }
 
@@ -2237,7 +2251,7 @@ impl Inner {
             _ => Ok(()),
         });
         written.map_err(|e| format!("The session's files could not be written: {e}"))?;
-        let mut run = self.with_launch(at, |l| l.in_terminal(&file))?;
+        let mut run = self.with_launch(at, true, |l| l.in_terminal(&file))?;
         run.config = self.config.claude_config.clone();
         let run = serde_json::to_string(&run).map_err(|e| e.to_string())?;
         // Two processes must never write one conversation.
@@ -2426,7 +2440,12 @@ impl Inner {
     }
 
     /// Write the files that a session starts with, and give what it is started from.
-    fn with_launch<T>(&mut self, at: usize, then: impl FnOnce(Launch) -> T) -> Answer<T> {
+    fn with_launch<T>(
+        &mut self,
+        at: usize,
+        in_terminal: bool,
+        then: impl FnOnce(Launch) -> T,
+    ) -> Answer<T> {
         let r = &self.sessions[at];
         if !r.record.session.folder.is_dir() {
             return Err(format!(
@@ -2439,7 +2458,7 @@ impl Inner {
         let told = self.instructions(at, resume);
         let r = &self.sessions[at];
         let (id, conversation) = (&r.record.session.id, r.record.conversation());
-        let settings = settings(self.tools.port, &r.token);
+        let settings = Reach::of(self.place, in_terminal).settings(self.tools.port, &r.token);
         let own = self.store.folder_of(id);
         let (role_file, mcp_file) = (own.join("role.txt"), own.join("mcp.json"));
         std::fs::write(&role_file, told)
@@ -2512,7 +2531,7 @@ impl Inner {
     }
 
     fn try_to_launch(&mut self, at: usize) -> Answer<()> {
-        let (mut command, resume) = self.with_launch(at, |l| (l.command(), l.resume))?;
+        let (mut command, resume) = self.with_launch(at, false, |l| (l.command(), l.resume))?;
         self.recall(at, resume);
         // The process counts on from here. What one that was killed had used since isn't part of it.
         let spent = match resume {
@@ -2743,6 +2762,19 @@ impl Inner {
             self.save(at);
             return;
         }
+        if q["subtype"] == "mcp_message" && Reach::of(self.place, false) == Reach::Stdio {
+            if r.process.as_ref().is_none_or(Process::is_stopping) {
+                // Its input is closed, so it can't get an answer. It would take the call for cut off, and do it again.
+                return;
+            }
+            let role = r.record.session.role;
+            if let Some(answer) = reach::answer(q, role, |call| self.tool(at, &call)) {
+                self.sessions[at].write(&json!({"type":"control_response","response":
+                    {"subtype":"success","request_id":id,"response":answer}}));
+                return;
+            }
+        }
+        let r = &mut self.sessions[at];
         if q["subtype"] != "can_use_tool" {
             r.write(&json!({"type":"control_response","response":
                 {"subtype":"error","request_id":id,"error":"not supported by this host"}}));

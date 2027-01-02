@@ -3,10 +3,10 @@
 The hub's tests run against a stand-in, which does what we believe that Claude Code does. These tools show what it really does: they run the Claude Code that is installed, with a made-up model on the same computer. No sign-in is needed and no plan is used. They need Windows and Python 3.12 or later, and CI doesn't run them.
 
 ```
-cargo build --locked && python tools/real/check.py
+cargo build --locked && cargo build --locked -p hub --example as-in-a-sandbox && python tools/real/check.py
 ```
 
-The check takes about 15 seconds and ends with 1 if something failed. It sends a message through a real hub, restarts the hub, and shows what Claude Code wrote in the transcript. It also has Claude Code by itself write a file. With pywinpty it opens the same conversation in a terminal too. This puts pywinpty in `target` and nowhere else on the computer:
+The check takes about 30 seconds and ends with 1 if something failed. It sends a message through a real hub, restarts the hub, and shows what Claude Code wrote in the transcript. A session uses the hub's tools in both ways, also with a list of MCP servers that denies them. It also has Claude Code by itself write a file. With pywinpty it opens the same conversation in a terminal too. This puts pywinpty in `target` and nowhere else on the computer:
 
 ```
 python -m pip install --target target/real/pip pywinpty==3.1.2
@@ -32,7 +32,7 @@ with Scratch() as scratch:
 | --- | --- |
 | `Scratch` | The folders, the environment and the model. `scratch.model.requests` has all that Claude Code sent, `scratch.transcript(id)` what it wrote down. |
 | `Claude` | Claude Code with `-p`, as the hub runs it. Takes more arguments, and `conversation=` to go on with one. |
-| `Hub` | The hub that `cargo build` made. `ask` takes every request in `crates/core/src/wire.rs`. `quit` and `kill` end it in two ways. |
+| `Hub` | The hub that `cargo build` made. `ask` takes every request in `crates/core/src/wire.rs`. `quit` and `kill` end it in two ways. With `AS_IN_A_SANDBOX` as the program, sessions have their tools over stdin and stdout. |
 | `Terminal` | Claude Code in a terminal that nobody sees: `type` into it, and read `text()`. |
 
 The message picks what the model does: `tool <name> <JSON>` calls a tool, also one of the hub's, `slow` takes two seconds, and anything else gets an answer that repeats it. For more, change `answer` in `model.py`.

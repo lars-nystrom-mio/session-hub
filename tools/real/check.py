@@ -1,13 +1,13 @@
 """A short check that the real Claude Code still does what the hub needs. See README.md.
 
-  cargo build --locked && python tools/real/check.py [--keep]
+  cargo build --locked && cargo build --locked -p hub --example as-in-a-sandbox && python tools/real/check.py [--keep]
 """
 import json
 import re
 import subprocess
 import sys
 
-from real import PYWINPTY, Claude, Hub, Scratch, Terminal
+from real import AS_IN_A_SANDBOX, PYWINPTY, Claude, Hub, Scratch, Terminal
 
 SAID = 'hello\n\n  from "C:\\new\\thing" å'
 failed = []
@@ -57,6 +57,48 @@ def through_a_hub(scratch):
     return hub, session
 
 
+def uses_tools(scratch, hub, session, text):
+    """Whether a session can have the person see this as its step, and Claude Code has the tool's answer."""
+    hub.send(session, "tool mcp__hub__steps " + json.dumps({"steps": [{"text": text, "state": "now"}]}))
+    hub.idle(session)
+    shown = hub.record(session).get("steps", [])
+    # The answer comes before the step is in another turn.
+    results = [line for line in scratch.transcript(hub.conversation(session)) if "tool_result" in json.dumps(line)]
+    answered = results and "The person sees the list." in json.dumps(results[-1])
+    return bool(answered and [step["text"] for step in shown] == [text])
+
+
+def settings_of(scratch, session):
+    return json.loads((scratch.data / "sessions" / session / "mcp.json").read_text())["mcpServers"]["hub"]
+
+
+def the_tools(scratch, hub, session):
+    """Over HTTP on this PC and over stdin and stdout in a sandbox, in the same conversation, and with a list that the
+    hub isn't on. Gives a hub as it was."""
+    check("a session uses the hub's tools over HTTP", uses_tools(scratch, hub, session, "over HTTP"))
+    check("which is the only way in the app", settings_of(scratch, session)["type"] == "http")
+    hub.quit()
+    hub = Hub(scratch, AS_IN_A_SANDBOX)
+    check("the conversation goes on with them over stdin and stdout", uses_tools(scratch, hub, session, "over stdio"))
+    server = settings_of(scratch, session)
+    check("and has no token then", server["type"] == "sdk" and "Bearer" not in json.dumps(server))
+    hub.quit()
+
+    file = scratch.config / "settings.json"
+    before = file.read_text()
+    file.write_text(json.dumps(json.loads(before) | {"deniedMcpServers": [{"serverName": "hub"}]}))
+    hub = Hub(scratch)
+    check("a list that denies them holds over HTTP", not uses_tools(scratch, hub, session, "denied"))
+    shown = (scratch.data / "sessions" / session / "conversation.jsonl").read_text(encoding="utf-8")
+    check("and the person is told that they are missing", "The hub's tools are missing" in shown)
+    hub.quit()
+    hub = Hub(scratch, AS_IN_A_SANDBOX)
+    check("but not over stdin and stdout (see docs/architecture.md)", uses_tools(scratch, hub, session, "not in lists"))
+    hub.quit()
+    file.write_text(before)
+    return Hub(scratch), session
+
+
 def by_itself(scratch):
     claude = Claude(scratch)
     file = scratch.work / "made-up.txt"
@@ -87,7 +129,7 @@ def in_a_terminal(scratch, hub, session):
 with Scratch(keep="--keep" in sys.argv[1:]) as scratch:
     print("Claude Code", subprocess.run([scratch.claude, "--version"], env=scratch.env, cwd=scratch.work,
                                         capture_output=True, text=True, timeout=30).stdout.strip())
-    in_a_terminal(scratch, *through_a_hub(scratch))
+    in_a_terminal(scratch, *the_tools(scratch, *through_a_hub(scratch)))
     by_itself(scratch)
     check("every request had the made-up key", scratch.model.requests and not scratch.model.refused)
     check("none of them names the person's own folder", not names(scratch.real_home, scratch.model.requests))
