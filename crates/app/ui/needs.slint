@@ -50,7 +50,6 @@ component Option inherits Rectangle {
     accessible-label: o.label;
     accessible-checked: o.picked;
     accessible-action-default => { root.pick(); }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.pick(); } }
     HorizontalLayout {
         padding: 6px;
         spacing: 9px;
@@ -78,11 +77,13 @@ component Option inherits Rectangle {
                 text: a.text;
                 default-color: a.advice ? Look.accent : Look.dim;
                 default-font-size: Look.small;
-                link-color: Look.accent;
+                link-color: self.default-color;
                 min-width: 0px;
             }
         }
     }
+    // On top, since a styled text takes the clicks on it.
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.pick(); } }
 }
 
 export component NeedCard inherits Rectangle {

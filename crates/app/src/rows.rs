@@ -3,7 +3,7 @@ use crate::color::colored;
 use crate::feed::{Answered, Change, Feed, Fold, Part, Row, Steps};
 use crate::{Cell, Line, Piece, RowKind, RowView, TableRow, Tone, Went, clock, pictures, words};
 use hub_core::conversation::{Item, Kind};
-use hub_core::markdown::{Block, typed};
+use hub_core::markdown::{self, Block, typed};
 use hub_core::passed;
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, StyledText, VecModel};
 use std::borrow::Cow;
@@ -207,23 +207,27 @@ fn pieces(words: &str) -> Vec<Piece> {
     cut_to_fit(words, typed(words))
 }
 
-/// The same for a question, which `blocks` are made from.
+/// The same for a question, which `blocks` are made from. All of it is shown, since the person is about to answer it.
 pub fn pieces_of(words: &str, blocks: Vec<Block>) -> ModelRc<Piece> {
+    if words.len() > SHOWN {
+        return model(std::iter::once(as_it_is(words)));
+    }
     model(cut_to_fit(words, blocks).into_iter())
 }
 
 /// A sentence or two about something, which nothing goes missing in.
 pub fn remark(text: &str) -> StyledText {
-    match &typed(text)[..] {
-        [
-            Block::Text {
-                md,
-                marker,
-                quote: false,
-                ..
-            },
-        ] if marker.is_empty() => styled(md),
-        _ => StyledText::from_plain_text(text),
+    match markdown::remark(text) {
+        Some(md) => styled(&md),
+        None => StyledText::from_plain_text(text),
+    }
+}
+
+fn as_it_is(words: &str) -> Piece {
+    Piece {
+        styled: StyledText::from_plain_text(words),
+        kind: RowKind::Text,
+        ..Default::default()
     }
 }
 
@@ -238,11 +242,7 @@ fn cut_to_fit(words: &str, blocks: Vec<Block>) -> Vec<Piece> {
     // The middle of code can be left out without harm to the rest.
     let (code, shown) = code.fold((0, 0), |(c, s), n| (c + n, s + n.min(SHOWN)));
     if blocks.is_empty() || words.len() - code > SHOWN || shown > 3 * SHOWN {
-        return vec![Piece {
-            styled: StyledText::from_plain_text(&shortened(words)),
-            kind: RowKind::Text,
-            ..Default::default()
-        }];
+        return vec![as_it_is(&shortened(words))];
     }
     let piece = |b: Block| {
         let b = match b {

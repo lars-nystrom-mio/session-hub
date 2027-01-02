@@ -71,6 +71,26 @@ pub fn asked(src: &str) -> Vec<Block> {
     all
 }
 
+/// A sentence or two with Markdown in it. `None` if it is more than that, or has a link, which would hide where it goes.
+pub fn remark(src: &str) -> Option<String> {
+    match &typed(src)[..] {
+        [
+            Block::Text {
+                md,
+                marker,
+                quote: false,
+                ..
+            },
+        ] if marker.is_empty() && !has_link(md) => Some(md.clone()),
+        _ => None,
+    }
+}
+
+fn has_link(md: &str) -> bool {
+    let is_link = |e| matches!(e, Event::Start(Tag::Link { .. }));
+    Parser::new_ext(md, options()).any(is_link)
+}
+
 fn has_bold(md: &str) -> bool {
     Parser::new_ext(md, options()).any(|e| matches!(e, Event::Start(Tag::Strong)))
 }
@@ -145,6 +165,8 @@ fn guarded(src: &str) -> String {
                 '\\' | '<' | '&' => true,
                 // As in `src/*.rs`.
                 '*' if before == '/' => true,
+                // As in `src/__tests__/a.rs`.
+                '_' => matches!(before, '_' | '/' | '\\') || after.starts_with(['_', '/']),
                 // The backslash took away what the mark would do.
                 _ if before == '\\' => c.is_ascii_punctuation(),
                 '!' => after.starts_with('['),
@@ -448,6 +470,10 @@ mod tests {
         );
         assert_eq!(asked("- a?"), [t("a?", 0, "•")]);
         assert_eq!(asked(""), []);
+        assert_eq!(remark("Has `a`"), Some("Has `a`".into()));
+        for plain in ["- a", "a\n\nb", "See [a](https://e.com)", "> a"] {
+            assert_eq!(remark(plain), None);
+        }
     }
 
     #[test]
@@ -490,6 +516,8 @@ mod tests {
             "src/*.rs and docs/*.md",
             r"\*not\* \`code\`",
             "a_b_c, ~5 to ~7",
+            "src/__tests__/old.rs, __init__.py and lib/_old_/a",
+            r"lib\_old_\a",
         ] {
             assert_eq!(shown(same), same);
         }

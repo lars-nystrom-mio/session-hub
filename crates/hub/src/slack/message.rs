@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 const PART: usize = 2900;
 /// What is longer than this many parts can't be answered there.
 const PARTS: usize = 5;
+/// What questions may take together, so that there is room for their choices.
+const BLOCKS: usize = 20;
 /// Of a button and of a choice.
 const LABEL: usize = 75;
 /// Slack's most in one list of choices.
@@ -155,7 +157,10 @@ pub fn answered(s: &Session, ask: &Ask, said: &Said) -> Value {
     }
     // The choices that weren't taken are of no use any more.
     for (question, answer) in &said.answers {
-        blocks.extend(question_of(&cut(question, PART)));
+        blocks.extend(question_of(
+            &cut(question, PART),
+            BLOCKS / said.answers.len(),
+        ));
         let answer = cut(answer, PART);
         blocks.push(rich(vec![plain_part("You answered: "), bold(&answer)]));
     }
@@ -213,7 +218,7 @@ fn body(ask: &Ask) -> Option<Vec<Value>> {
                 if all_asked.len() > 1 {
                     all.push(rich(vec![bold(&format!("Question {}", n + 1))]));
                 }
-                all.extend(question_of(&q.text));
+                all.extend(question_of(&q.text, BLOCKS / all_asked.len()));
                 for (n, c) in q.choices.iter().enumerate() {
                     let mut one = vec![bold(&format!("{}. {}", n + 1, c.label))];
                     if !c.about.is_empty() {
@@ -395,9 +400,9 @@ fn plain_part(text: &str) -> Value {
 
 /// A question as in the window: what is asked in bold, and lists and code as such. One that is too long for that is
 /// shown as it was written.
-fn question_of(text: &str) -> Vec<Value> {
+fn question_of(text: &str, most: usize) -> Vec<Value> {
     let blocks: Vec<_> = asked(text).iter().filter_map(drawn).collect();
-    if blocks.is_empty() || blocks.len() > 20 || blocks.iter().any(|b| size_of(b) > PART) {
+    if blocks.is_empty() || blocks.len() > most || blocks.iter().any(|b| size_of(b) > PART) {
         return parts(text, letters)
             .iter()
             .map(|p| rich(vec![plain_part(p)]))
@@ -407,7 +412,12 @@ fn question_of(text: &str) -> Vec<Value> {
 }
 
 fn drawn(block: &Block) -> Option<Value> {
-    Some(match block {
+    let some = |all: Vec<Value>| (!all.is_empty()).then(|| rich(all));
+    match block {
+        Block::Text {
+            md, quote: true, ..
+        } => Some(json!({"type":"rich_text","elements":[
+            {"type":"rich_text_quote","elements":inline(md, false)}]})),
         Block::Text {
             md, indent, marker, ..
         } => {
@@ -416,17 +426,27 @@ fn drawn(block: &Block) -> Option<Value> {
                 let before = "\u{a0}".repeat(4 * *indent as usize);
                 all.insert(0, plain_part(&format!("{before}{marker} ")));
             }
-            rich(all)
+            some(all)
         }
-        Block::Heading { md, .. } => rich(inline(md, true)),
-        Block::Code { text, .. } => json!({"type":"rich_text","elements":[
-            {"type":"rich_text_preformatted","elements":[plain_part(text)]}]}),
+        Block::Heading { md, .. } => some(inline(md, true)),
+        Block::Code { text, .. } => Some(json!({"type":"rich_text","elements":[
+            {"type":"rich_text_preformatted","elements":[plain_part(text)]}]})),
         Block::Table { rows } => {
-            let rows: Vec<_> = rows.iter().map(|r| r.join(" | ")).collect();
-            rich(vec![plain_part(&rows.join("\n"))])
+            let mut all = vec![];
+            for (n, row) in rows.iter().enumerate() {
+                for (at, cell) in row.iter().enumerate() {
+                    match (n, at) {
+                        (0, 0) => {}
+                        (_, 0) => all.push(json!({"type":"text","text":"\n"})),
+                        _ => all.push(plain_part(" | ")),
+                    }
+                    all.extend(inline(cell, n == 0));
+                }
+            }
+            some(all)
         }
-        Block::Rule => return None,
-    })
+        Block::Rule => None,
+    }
 }
 
 /// The marks in a text become styles. A link shows where it goes, and can't be pressed.
@@ -783,7 +803,7 @@ mod tests {
 
         let text =
             "Read `a*b` <!here> now? It takes [a day](https://e.com).\n\n- One\n\n```\nsbx ls\n```";
-        let blocks: Value = question_of(text).into();
+        let blocks: Value = question_of(text, 20).into();
         check(&blocks);
         let t = |text: &str| json!({"type":"text","text":text});
         let styled = |text: &str, style| json!({"type":"text","text":text,"style":style});
@@ -797,9 +817,25 @@ mod tests {
         assert_eq!(inside(0)["elements"], first);
         assert_eq!(inside(1)["elements"], json!([t("• "), t("One")]));
         assert_eq!(inside(2)["type"], "rich_text_preformatted");
-        let long = question_of(&"x ".repeat(2000));
+        let long = question_of(&"x ".repeat(2000), 20);
         check(&long.clone().into());
         assert_eq!(long.len(), 2);
+
+        let text = "#\n\n> Old\n\n| a | b |\n|---|---|\n| C:\\new | **x** <b> |";
+        let blocks: Value = question_of(text, 20).into();
+        check(&blocks);
+        assert_eq!(blocks.as_array().unwrap().len(), 2);
+        assert_eq!(blocks[0]["elements"][0]["type"], "rich_text_quote");
+        assert_eq!(texts(&blocks[1]).concat(), "a | b\nC:\\new | x <b>");
+
+        // Much in each of several questions doesn't keep the person from answering there.
+        let list = format!("Which?\n\n{}", "- one\n".repeat(9));
+        let choices: Vec<_> = (0..4).map(|n| json!({"label":n.to_string()})).collect();
+        let one = json!({"question":list,"options":choices});
+        let n = need("AskUserQuestion", json!({"questions":[one, one, one, one]}));
+        let (_, blocks) = of(&s, &Ask::Need(&n), How::Answer);
+        check(&blocks);
+        assert_eq!(ids(&blocks).last(), Some(&"send"));
     }
 
     #[test]
