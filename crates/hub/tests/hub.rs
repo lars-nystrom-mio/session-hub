@@ -1767,31 +1767,60 @@ fn work_that_never_finishes_is_not_tried_for_ever() {
     quit(&hub);
 }
 
-#[test]
-fn what_waited_when_the_hub_gave_up_goes_along_with_the_next_message() {
-    let folder = Folder::new();
-    let hub = hub_in(&folder);
+/// A hub that has given up on a turn, with "go ahead" behind it. `first` is what was said before.
+fn given_up(folder: &Folder, first: &str) -> (Hub, String) {
+    let hub = hub_in(folder);
     let mut window = Window::on(&hub);
-    let id = create(&hub, session_in(&folder)).unwrap();
+    let id = create(&hub, session_in(folder)).unwrap();
+    send(&hub, &id, first).unwrap();
+    window.until("idle", |w| {
+        w.state == State::Idle && w.last().kind == Kind::Assistant
+    });
     send(&hub, &id, "slow").unwrap();
     window.until("writing", |w| !w.live.is_empty());
     send(&hub, &id, "go ahead").unwrap();
-    let mut files = files_of(&folder, &id);
+    let mut files = files_of(folder, &id);
     let mut record: serde_json::Value = serde_json::from_str(&files[0].1).unwrap();
     record["resumed"] = 3.into();
     files[0].1 = record.to_string();
     kill(&hub, &files);
-
-    let hub = hub_in(&folder);
+    let hub = hub_in(folder);
     let mut window = Window::on(&hub);
     window.until("given up", |w| {
         w.items.last().is_some_and(|i| i.kind == Kind::Error)
     });
+    (hub, id)
+}
+
+#[test]
+fn what_the_person_went_on_without_is_not_sent_later() {
+    let folder = Folder::new();
+    let (hub, id) = given_up(&folder, "hello");
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
+    type_there(&hub, &mut window, &id, &["done here"]);
+    take_back(&hub, &id).unwrap();
+    window.until("back", |w| w.state == State::Stopped);
+    assert!(window.items.iter().any(|i| i.text.contains("isn't sent")));
+    send(&hub, &id, "thanks").unwrap();
+    window.until_said("You said: thanks");
+    quit(&hub);
+    assert!(!given(&folder, &id).iter().any(|g| g.contains("go ahead")));
+}
+
+#[test]
+fn what_waited_when_the_hub_gave_up_goes_along_with_the_next_message() {
+    let folder = Folder::new();
+    // Its timer comes back with the process, and begins a turn before anything is sent.
+    let (hub, id) = given_up(&folder, "job");
+    let mut window = Window::on(&hub);
+    window.until("there", |w| !w.items.is_empty());
     // The process is there before the message, since the person looked at the commands.
     hub.ask(Request::Wake {
         session: id.clone(),
     })
     .unwrap();
+    window.until_said("You said: woke up");
     send(&hub, &id, "hello").unwrap();
     window.until("answered", |w| {
         w.state == State::Idle && w.last().text.ends_with("hello")

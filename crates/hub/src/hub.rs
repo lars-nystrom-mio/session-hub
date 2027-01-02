@@ -1472,6 +1472,7 @@ impl Inner {
         if r.is_child() {
             return self.start_afresh(at, Afresh::default());
         }
+        self.let_go(at);
         self.sessions[at].record.session.fresh = true;
         let sent = self.send(at, Kind::Report, TIDY);
         if sent.is_err() {
@@ -2346,6 +2347,7 @@ impl Inner {
                 let theirs = new.iter().filter(said).count() as u32;
                 r.record.figures.count(|c| c.direct += theirs);
             }
+            self.let_go(at);
             self.add(at, vec![Item::new(Kind::Note, "", "In a terminal")]);
             self.add(at, new);
             // Only now, so that a crash can't lose any of it.
@@ -3280,7 +3282,9 @@ impl Inner {
         r.at_work = false;
         // When the hub ends it cuts turns short, and the next one goes by the transcript.
         if !self.quitting {
-            if r.follows {
+            if r.untouched.is_some() {
+                // Claude Code began this turn itself, and what is kept goes along with the next message.
+            } else if r.follows {
                 let given = v["user_message_uuids"].as_array();
                 let given = given.into_iter().flatten().filter_map(Value::as_str);
                 let given: Vec<&str> = given.collect();
@@ -3290,9 +3294,13 @@ impl Inner {
                 let answered = r.record.unanswered.len().saturating_sub(r.waiting.len());
                 r.record.unanswered.drain(..answered);
             }
-            let record = &mut self.sessions[at].record;
             // Messages that came during the turn and get one of their own.
-            record.in_turn = !record.unanswered.is_empty();
+            let waits = match r.untouched {
+                Some(_) => !r.waiting.is_empty(),
+                None => !r.record.unanswered.is_empty(),
+            };
+            let record = &mut r.record;
+            record.in_turn = waits;
             // It has its instructions and its brief.
             record.begun_there = false;
             if v["is_error"] != true {
@@ -3328,10 +3336,10 @@ impl Inner {
     fn follow(&mut self, at: usize, v: &Value) {
         let r = &mut self.sessions[at];
         let state = v["state"].as_str().unwrap_or("");
+        r.follows = true;
         let Some(id) = v["command_uuid"].as_str() else {
             return;
         };
-        r.follows = true;
         if self.quitting || matches!(state, "queued" | "started") {
             return;
         }
@@ -3352,8 +3360,23 @@ impl Inner {
             self.add(at, vec![Item::new(Kind::Error, title, why)]);
         }
         if over {
-            self.set_state(at, State::Idle);
+            if self.sessions[at].record.session.needs.is_empty() {
+                self.set_state(at, State::Idle);
+            }
             self.tell_if_silent(at);
+        }
+    }
+
+    /// The person has gone on without what they wrote and Claude never got, so it must not be done later. What comes from
+    /// the hub is still news.
+    fn let_go(&mut self, at: usize) {
+        let kept = &mut self.sessions[at].record.unanswered;
+        let before = kept.len();
+        kept.retain(|u| u.text.starts_with(MARK));
+        if kept.len() < before {
+            let why = "What you wrote before this and Claude never got isn't sent any more.";
+            self.add(at, vec![Item::new(Kind::Note, "", why)]);
+            self.save(at);
         }
     }
 
